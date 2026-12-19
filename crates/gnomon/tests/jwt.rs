@@ -1001,8 +1001,11 @@ async fn child_verifies_a_token_of_each_jwks_issuer() {
     let key = SigningKey::es256("k1");
     let server = JwksServer::start(&[&key]).await;
     let by_name = server.url.replace("127.0.0.1", "localhost");
+    let mut by_address = issuer_at("https://by-address.test", &server.url);
+    // So a `kid` the cache lacks makes it fetch the set again at once.
+    by_address["jwks_refresh_cooldown_seconds"] = json!(0);
     let v = verifier(vec![
-        issuer_at("https://by-address.test", &server.url),
+        by_address,
         issuer_at("https://by-name.test", &by_name),
         issuer_at("https://remote.test", "https://vendor.invalid/jwks.json"),
         issuer_at("https://loopback-tls.test", "https://localhost:9/jwks.json"),
@@ -1011,6 +1014,12 @@ async fn child_verifies_a_token_of_each_jwks_issuer() {
 
     verify(&v, &token("https://by-address.test")).await.unwrap();
     verify(&v, &token("https://by-name.test")).await.unwrap();
+    // A refresh uses the same rule as the first fetch.
+    let rotated = SigningKey::es256("k2");
+    server.serve_keys(&[&key, &rotated]);
+    let claims = claims("https://by-address.test", AUD, TENANT, &["support"]);
+    verify(&v, &rotated.sign(&claims)).await.unwrap();
+    assert_eq!(server.hits(), 3);
     // The proxy refuses these two, so their keys do not arrive.
     for iss in ["https://remote.test", "https://loopback-tls.test"] {
         assert_eq!(
