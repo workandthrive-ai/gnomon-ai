@@ -154,6 +154,7 @@ mod tests {
             base_url: BaseUrl::try_from("https://openrouter.ai/api/v1".to_owned()).unwrap(),
             model: "example/example-model".into(),
             api_key_env: None,
+            allow_plain_http: false,
         };
         OpenAi::new(&config, key).unwrap()
     }

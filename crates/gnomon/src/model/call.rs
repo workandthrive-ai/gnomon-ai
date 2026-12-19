@@ -19,7 +19,7 @@ use super::{
     ReplyUsage, schema,
 };
 use crate::StageUsage;
-use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig};
+use crate::config::{ChatAdapter, ChatModelConfig, ConfigError, ModelsConfig, check_plain_http};
 
 /// A call the Pipeline makes to a chat model. The configuration names each
 /// in snake case, such as `mention_extraction`.
@@ -166,6 +166,7 @@ impl Models {
             let Some(config) = config else {
                 return Err(ConfigError::new(format_args!("models.{role} is missing")));
             };
+            check_plain_http(role, &config.base_url, config.allow_plain_http)?;
             // It names the setting and not the variable, whose name could be
             // a key put there by mistake.
             let refused = |problem| {

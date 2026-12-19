@@ -143,7 +143,7 @@ impl TryFrom<String> for JwksUrl {
     }
 }
 
-fn is_loopback(url: &reqwest::Url) -> bool {
+pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {
     use std::net::IpAddr;
     match url.host_str() {
         Some("localhost") => true,

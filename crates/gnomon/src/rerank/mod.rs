@@ -24,7 +24,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::config::{ConfigError, DEFAULT_REQUEST_TIMEOUT, RerankAdapter, RerankerConfig};
+use crate::config::{
+    ConfigError, DEFAULT_REQUEST_TIMEOUT, RerankAdapter, RerankerConfig, check_plain_http,
+};
 use crate::model::HttpError;
 use crate::model::http::{self, Http, HttpRequest};
 use crate::tokens::{BYTES_PER_TOKEN, tokens, trimmed};
@@ -223,6 +225,7 @@ pub(crate) fn reranker_with_http(
     key: impl Fn(&str) -> Option<String>,
     http: Http,
 ) -> Result<Arc<dyn Reranker>, ConfigError> {
+    check_plain_http("reranker", &config.base_url, config.allow_plain_http)?;
     let refused = |problem| {
         ConfigError::new(format_args!(
             "the variable that models.reranker.api_key_env names {problem}"

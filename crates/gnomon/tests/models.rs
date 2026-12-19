@@ -1884,3 +1884,126 @@ async fn an_embedder_and_a_reranker_report_what_their_endpoint_asks_and_its_cap(
     assert_eq!(ranked, expected);
     assert!(!expected.is_transient());
 }
+
+/// Run by the next test in a process of its own, with a proxy in its
+/// environment. On its own it does nothing.
+#[tokio::test]
+async fn child_calls_every_endpoint() {
+    let Ok(here) = std::env::var("CHILD_LOOPBACK_ENDPOINT") else {
+        return;
+    };
+    let by_name = here.replace("127.0.0.1", "localhost");
+    // `main` is on this host and `small` is not, so one client serves both.
+    let config = Config::from_value(
+        json!({"models": {
+            "main": {"adapter": "anthropic", "base_url": here, "model": "m"},
+            "small": {
+                "adapter": "openai", "base_url": "http://vendor.invalid/v1", "model": "m",
+                "allow_plain_http": true
+            },
+            "embedder": {
+                "adapter": "openai", "base_url": by_name, "model": "m",
+                "max_batch": 2, "max_input_tokens": 100
+            },
+            "reranker": {
+                "adapter": "cohere", "base_url": here, "model": "m",
+                "max_documents": 2, "max_input_tokens": 100
+            }
+        }}),
+        [],
+    )
+    .unwrap();
+    let roles = Roles::from_config(&config.models, Callbacks::default(), |_| None).unwrap();
+    let texts = ["a".to_owned()];
+    let to_small = ModelRequest {
+        role: ModelRole::Small,
+        ..model_request("Ada")
+    };
+
+    // Every endpoint answers with an error. Only where each request went
+    // matters.
+    let _ = ended(roles.models.complete(&model_request("Ada"))).await;
+    let _ = ended(roles.models.complete(&to_small)).await;
+    let _ = ended(
+        roles
+            .embedder
+            .as_ref()
+            .unwrap()
+            .embed(&texts, InputKind::Query),
+    )
+    .await;
+    let _ = ended(roles.reranker.as_ref().unwrap().rerank("Ada", &texts)).await;
+}
+
+/// A server that answers each request with a 400 and keeps its first line. It
+/// returns its URL and those lines.
+async fn refusing() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = lines.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut sent = [0; 4096];
+            let read = stream.read(&mut sent).await.unwrap();
+            let request = String::from_utf8_lossy(&sent[..read]);
+            seen.lock()
+                .unwrap()
+                .push(request.lines().next().unwrap_or_default().to_owned());
+            let refusal = response("400 Bad Request", "", "{}");
+            stream.write_all(refusal.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            while stream.read(&mut sent).await.is_ok_and(|read| read > 0) {}
+        }
+    });
+    (url, lines)
+}
+
+/// reqwest takes a proxy from the environment for every host, loopback ones
+/// too. An `http` request to this host would then leave it unencrypted, with
+/// the key and the text (ADR-0053).
+#[tokio::test]
+async fn a_proxy_in_the_environment_gets_no_http_request_to_a_loopback_host() {
+    let (endpoint, reached) = refusing().await;
+    let (proxy, proxied) = refusing().await;
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", "child_calls_every_endpoint", "--nocapture"])
+        .env("CHILD_LOOPBACK_ENDPOINT", endpoint)
+        .env("HTTP_PROXY", proxy);
+    // Whatever else the suite's environment says about proxies. reqwest
+    // ignores `HTTP_PROXY` in a CGI process, which has `REQUEST_METHOD`.
+    for variable in [
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "REQUEST_METHOD",
+    ] {
+        child.env_remove(variable);
+    }
+
+    let output = tokio::task::spawn_blocking(move || child.output().unwrap())
+        .await
+        .unwrap();
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(
+        *reached.lock().unwrap(),
+        [
+            "POST /v1/messages HTTP/1.1",
+            "POST /embeddings HTTP/1.1",
+            "POST /rerank HTTP/1.1"
+        ]
+    );
+    // The proxy is in effect: it gets the request to the other host.
+    assert_eq!(
+        *proxied.lock().unwrap(),
+        ["POST http://vendor.invalid/v1/chat/completions HTTP/1.1"]
+    );
+}

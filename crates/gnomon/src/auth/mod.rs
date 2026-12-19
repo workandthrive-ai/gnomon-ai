@@ -80,6 +80,7 @@ use crate::TenantId;
 use crate::config::ConfigError;
 use crate::model::http::client_builder;
 
+pub(crate) use issuer::is_loopback;
 pub use issuer::{
     DEFAULT_JWKS_CACHE_SECONDS, DEFAULT_JWKS_REFRESH_COOLDOWN_SECONDS, DEFAULT_TENANT_CLAIM,
     IssuerConfig, JwksUrl, MAX_JWKS_CACHE_SECONDS, MIN_SECRET_BYTES, SigningAlgorithm,

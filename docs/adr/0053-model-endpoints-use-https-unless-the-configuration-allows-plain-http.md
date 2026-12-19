@@ -4,9 +4,9 @@ status: accepted
 
 # A model endpoint is reached over https unless the configuration allows plain http
 
-A base URL may use `http://` to any host today. The API key and the Episode text then cross the network unencrypted, and ADR-0024 makes someone reading network traffic gnomon's concern (#148).
+A base URL could use `http://` to any host. The API key and the Episode text then crossed the network unencrypted, and ADR-0024 makes someone reading network traffic gnomon's concern (#148).
 
-The base URL of a chat role, the embedder and the reranker uses `https`. `http` is accepted for a loopback host, and where that endpoint's configuration sets `allow_plain_http = true`. Any other `http` URL is refused when the configuration is loaded.
+The base URL of a chat role, the embedder and the reranker uses `https`. `http` is accepted for a loopback host, and where that endpoint's configuration sets `allow_plain_http = true`. Any other `http` URL is refused when the configuration is loaded, and when a client is built from a configuration made in code.
 
 We chose this because it matches the other connections. The Store verifies TLS unless the deployment turns it off (ADR-0021), and a JWKS URL is `https` or a loopback `http`. The setting is for a model server on a private network, such as `http://ollama:11434`, which is not a loopback host.
 
@@ -18,7 +18,6 @@ We chose this because it matches the other connections. The Store verifies TLS u
 
 ## Consequences
 
-None of this is built.
-
 - A deployment whose base URL is `http` to a host that is not loopback stops starting until it sets `allow_plain_http`.
 - A consumer's own model client, embedder or reranker, including a callback, makes its own connections and is not covered.
+- An `http` request to a loopback host takes no proxy from the environment (#148). `HTTP_PROXY` and `ALL_PROXY` would otherwise send it, with the key and the text, to the proxy in clear text. Every other model request follows the environment as before, so an allowed `http` URL to another host goes through such a proxy unless `NO_PROXY` names the host.

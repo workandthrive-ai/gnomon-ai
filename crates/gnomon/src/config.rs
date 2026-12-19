@@ -90,7 +90,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::auth::{IssuerConfig, validate_issuers};
+use crate::auth::{IssuerConfig, is_loopback, validate_issuers};
 use crate::model::{Call, ModelRole};
 
 /// The prefix of a variable that the overlay reads.
@@ -788,6 +788,25 @@ impl ModelsConfig {
     pub fn request_timeout(&self) -> Duration {
         Duration::from_secs(self.request_timeout_seconds.get())
     }
+
+    /// [`check_plain_http`] on each endpoint the configuration has.
+    fn check_plain_http(&self) -> Result<(), ConfigError> {
+        for (role, model) in [
+            (ModelRole::Main, &self.main),
+            (ModelRole::Small, &self.small),
+        ] {
+            if let Some(model) = model {
+                check_plain_http(role, &model.base_url, model.allow_plain_http)?;
+            }
+        }
+        if let Some(embedder) = &self.embedder {
+            check_plain_http("embedder", &embedder.base_url, embedder.allow_plain_http)?;
+        }
+        if let Some(reranker) = &self.reranker {
+            check_plain_http("reranker", &reranker.base_url, reranker.allow_plain_http)?;
+        }
+        Ok(())
+    }
 }
 
 impl Default for ModelsConfig {
@@ -825,8 +844,15 @@ pub struct EmbedderConfig {
     /// The API the endpoint has.
     pub adapter: EmbedAdapter,
     /// The URL that `embeddings` is added to, such as
-    /// `https://api.openai.com/v1` or `https://openrouter.ai/api/v1`.
+    /// `https://api.openai.com/v1` or `https://openrouter.ai/api/v1`. It is
+    /// `https`, or `http` to a loopback host, unless
+    /// [`allow_plain_http`](Self::allow_plain_http) is set.
     pub base_url: BaseUrl,
+    /// Whether `base_url` may use `http` to a host that is not loopback,
+    /// which sends the key and the text unencrypted (ADR-0053). It defaults
+    /// to false.
+    #[serde(default)]
+    pub allow_plain_http: bool,
     /// The model's name, as the endpoint knows it.
     pub model: String,
     /// The environment variable that holds the key, or `None` for an
@@ -881,8 +907,15 @@ pub struct RerankerConfig {
     /// The API the endpoint has.
     pub adapter: RerankAdapter,
     /// The URL that `rerank` is added to, such as `https://api.cohere.com/v2`
-    /// or `https://openrouter.ai/api/v1`.
+    /// or `https://openrouter.ai/api/v1`. It is `https`, or `http` to a
+    /// loopback host, unless [`allow_plain_http`](Self::allow_plain_http) is
+    /// set.
     pub base_url: BaseUrl,
+    /// Whether `base_url` may use `http` to a host that is not loopback,
+    /// which sends the key and the text unencrypted (ADR-0053). It defaults
+    /// to false.
+    #[serde(default)]
+    pub allow_plain_http: bool,
     /// The model's name, as the endpoint knows it. A TEI server serves one
     /// model and takes none. Every other adapter needs it.
     #[serde(default)]
@@ -926,8 +959,14 @@ pub struct ChatModelConfig {
     /// The API the endpoint has.
     pub adapter: ChatAdapter,
     /// The URL the adapter adds its path to. [`ChatAdapter`] says what each one
-    /// needs.
+    /// needs. It is `https`, or `http` to a loopback host, unless
+    /// [`allow_plain_http`](Self::allow_plain_http) is set.
     pub base_url: BaseUrl,
+    /// Whether `base_url` may use `http` to a host that is not loopback,
+    /// which sends the key and the text unencrypted (ADR-0053). It defaults
+    /// to false.
+    #[serde(default)]
+    pub allow_plain_http: bool,
     /// The model's name, as the endpoint knows it.
     pub model: String,
     /// The environment variable that holds the key, or `None` for an
@@ -985,6 +1024,26 @@ impl TryFrom<String> for BaseUrl {
         }
         Ok(BaseUrl(url))
     }
+}
+
+/// Refuses `base_url` when it would send the key and the text unencrypted: it
+/// is `http`, its host is not loopback, and `allowed`, the endpoint's
+/// `allow_plain_http`, is false (ADR-0053). `endpoint` is its key under
+/// `models`.
+pub(crate) fn check_plain_http(
+    endpoint: impl fmt::Display,
+    base_url: &BaseUrl,
+    allowed: bool,
+) -> Result<(), ConfigError> {
+    let plain = reqwest::Url::parse(base_url.as_str())
+        .is_ok_and(|url| url.scheme() == "http" && !is_loopback(&url));
+    if !plain || allowed {
+        return Ok(());
+    }
+    Err(ConfigError::new(format_args!(
+        "models.{endpoint}.base_url must be an https URL, or an http URL for a loopback host, \
+         unless models.{endpoint}.allow_plain_http is true"
+    )))
 }
 
 /// The name of an environment variable that holds a key. It has only
@@ -1083,6 +1142,7 @@ impl Config {
                 without_value(&e.inner().to_string())
             ))
         })?;
+        config.models.check_plain_http()?;
         config.check_request_timeout()?;
         config.check_scope_lock_timeout()?;
         validate_issuers(&config.issuers)?;
