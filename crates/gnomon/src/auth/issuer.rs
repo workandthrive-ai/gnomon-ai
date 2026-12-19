@@ -122,9 +122,10 @@ impl JwksUrl {
         reqwest::Url::parse(&self.0).is_ok_and(|url| is_loopback(&url))
     }
 
-    /// Whether the scheme is `http`, which only a loopback URL may have.
-    pub(crate) fn is_plain_http(&self) -> bool {
-        reqwest::Url::parse(&self.0).is_ok_and(|url| url.scheme() == "http")
+    /// Whether the scheme is `https`. Any other URL is an `http` one, which
+    /// only a loopback host may have.
+    pub(crate) fn is_https(&self) -> bool {
+        reqwest::Url::parse(&self.0).is_ok_and(|url| url.scheme() == "https")
     }
 }
 

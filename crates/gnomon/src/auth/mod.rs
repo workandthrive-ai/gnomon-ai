@@ -351,10 +351,11 @@ impl Verifier {
                     config.algorithms.clone(),
                     config.cache_ttl(),
                     config.cooldown(),
-                    if url.is_plain_http() {
-                        direct.clone()
-                    } else {
+                    // Only a URL known to be `https` may go through a proxy.
+                    if url.is_https() {
                         http.clone()
+                    } else {
+                        direct.clone()
                     },
                 ))),
                 (None, Some(variable)) => {
