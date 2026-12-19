@@ -625,6 +625,36 @@ async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
             "must be of type integer",
         ),
         (
+            json!({"type": "integer", "maximum": 150}),
+            json!(2),
+            json!(151.5),
+            "must be of type integer and at most 150",
+        ),
+        (
+            json!({"type": "integer", "minimum": 0, "exclusiveMaximum": 10}),
+            json!(2),
+            json!("secret"),
+            "must be of type integer and at least 0 and less than 10",
+        ),
+        (
+            json!({"type": "array", "minItems": 1}),
+            json!([1]),
+            json!("secret"),
+            "must be of type array and have at least 1 items",
+        ),
+        (
+            json!({"type": "string", "enum": ["a", "b"]}),
+            json!("a"),
+            json!(1),
+            "must be of type string and one of [\"a\",\"b\"]",
+        ),
+        (
+            json!({"type": "string", "const": "a"}),
+            json!("a"),
+            json!(1),
+            "must be of type string and equal to \"a\"",
+        ),
+        (
             json!({"type": ["string", "null"]}),
             json!(null),
             json!(1),
@@ -804,6 +834,25 @@ async fn a_long_enum_in_an_any_of_does_not_hide_a_broken_bound() {
     let repair = repair(schema, json!({"value": 151})).await;
 
     assert_names(&repair, "/value must be at most 150");
+}
+
+/// An `enum` is cut before a bound, so a long one hides none. A violation is
+/// still at most 500 characters.
+#[tokio::test]
+async fn a_long_enum_beside_a_type_does_not_hide_a_bound() {
+    let names: Vec<String> = (0..60).map(|i| format!("name{i:05}")).collect();
+    let schema = json!({"type": "object", "properties": {
+        "value": {"type": "string", "enum": names, "maxLength": 9}
+    }});
+
+    let repair = repair(schema, json!({"value": 1})).await;
+
+    let violation = "/value must be of type string and at most 9 characters long \
+                     and one of [\"name00000\"";
+    assert_names(&repair, violation);
+    let start = repair.find("/value").unwrap();
+    let end = repair.find("...").unwrap() + "...".len();
+    assert_eq!(repair[start..end].chars().count(), 500, "{repair}");
 }
 
 /// The reply was written for the last of these, and breaks only its bound.
