@@ -1965,45 +1965,51 @@ async fn refusing() -> (String, Arc<Mutex<Vec<String>>>) {
 /// the key and the text (ADR-0053).
 #[tokio::test]
 async fn a_proxy_in_the_environment_gets_no_http_request_to_a_loopback_host() {
-    let (endpoint, reached) = refusing().await;
-    let (proxy, proxied) = refusing().await;
-    let mut child = Command::new(std::env::current_exe().unwrap());
-    child
-        .args(["--exact", "child_calls_every_endpoint", "--nocapture"])
-        .env("CHILD_LOOPBACK_ENDPOINT", endpoint)
-        .env("HTTP_PROXY", proxy);
-    // Whatever else the suite's environment says about proxies. reqwest
-    // ignores `HTTP_PROXY` in a CGI process, which has `REQUEST_METHOD`.
-    for variable in [
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-        "REQUEST_METHOD",
-    ] {
-        child.env_remove(variable);
+    // Each variable that names a proxy for an `http` request.
+    for variable in ["HTTP_PROXY", "ALL_PROXY"] {
+        let (endpoint, reached) = refusing().await;
+        let (proxy, proxied) = refusing().await;
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", "child_calls_every_endpoint", "--nocapture"])
+            .env("CHILD_LOOPBACK_ENDPOINT", endpoint);
+        // Whatever else the suite's environment says about proxies. reqwest
+        // ignores `HTTP_PROXY` in a CGI process, which has `REQUEST_METHOD`.
+        for other in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "REQUEST_METHOD",
+        ] {
+            child.env_remove(other);
+        }
+        child.env(variable, proxy);
+
+        let output = tokio::task::spawn_blocking(move || child.output().unwrap())
+            .await
+            .unwrap();
+
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{variable}: {text}");
+        assert_eq!(
+            *reached.lock().unwrap(),
+            [
+                "POST /v1/messages HTTP/1.1",
+                "POST /embeddings HTTP/1.1",
+                "POST /rerank HTTP/1.1"
+            ],
+            "{variable}"
+        );
+        // The proxy is in effect: it gets the request to the other host.
+        assert_eq!(
+            *proxied.lock().unwrap(),
+            ["POST http://vendor.invalid/v1/chat/completions HTTP/1.1"],
+            "{variable}"
+        );
     }
-
-    let output = tokio::task::spawn_blocking(move || child.output().unwrap())
-        .await
-        .unwrap();
-
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}");
-    assert_eq!(
-        *reached.lock().unwrap(),
-        [
-            "POST /v1/messages HTTP/1.1",
-            "POST /embeddings HTTP/1.1",
-            "POST /rerank HTTP/1.1"
-        ]
-    );
-    // The proxy is in effect: it gets the request to the other host.
-    assert_eq!(
-        *proxied.lock().unwrap(),
-        ["POST http://vendor.invalid/v1/chat/completions HTTP/1.1"]
-    );
 }
