@@ -51,7 +51,9 @@
 //!
 //! # Keys
 //!
-//! A JWKS is fetched by URL with no redirect, a time limit and a size limit,
+//! A JWKS is fetched by URL with no redirect, a time limit and a size limit.
+//! An `http` URL, which names a loopback host, goes through no proxy set in
+//! the environment, and an `https` URL follows the environment. The set is
 //! cached for the issuer's `jwks_cache_seconds`, and read again when a token
 //! names a `kid` the cache lacks, at most once for each
 //! `jwks_refresh_cooldown_seconds`. A rotation takes effect with no restart.
@@ -324,9 +326,16 @@ impl Verifier {
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Verifier, ConfigError> {
         validate_issuers(issuers)?;
-        let http = client_builder()?
-            .build()
-            .map_err(|_| ConfigError::new("the HTTP client cannot be built"))?;
+        let build = |builder: reqwest::ClientBuilder| {
+            builder
+                .build()
+                .map_err(|_| ConfigError::new("the HTTP client cannot be built"))
+        };
+        let http = build(client_builder()?)?;
+        // For an `http` URL, whose host is this one. A proxy set in the
+        // environment would take the request off the host unencrypted, and
+        // could answer it with keys of its own.
+        let direct = build(client_builder()?.no_proxy())?;
         let mut built = HashMap::new();
         for (i, config) in issuers.iter().enumerate() {
             let source = match (&config.jwks_url, &config.hs256_secret_env) {
@@ -342,7 +351,11 @@ impl Verifier {
                     config.algorithms.clone(),
                     config.cache_ttl(),
                     config.cooldown(),
-                    http.clone(),
+                    if url.is_plain_http() {
+                        direct.clone()
+                    } else {
+                        http.clone()
+                    },
                 ))),
                 (None, Some(variable)) => {
                     let secret = env(variable.as_str()).ok_or_else(|| {
