@@ -64,7 +64,8 @@ fn is_wrapped(schema: &Value) -> bool {
 
 /// `schema` as OpenAI's strict mode takes it: [`spread`], with every object
 /// closed and every property required, and each optional one a union with
-/// null. A schema with an `anyOf` at its root is sent as the one property of
+/// null. A `const` is sent as an `enum` of that one value, because OpenAI does
+/// not list `const` as supported. A schema with an `anyOf` at its root is sent as the one property of
 /// an object. [`from_openai`] turns a reply back.
 pub(super) fn for_openai(schema: &Value) -> Value {
     let mut schema = if is_wrapped(schema) {
@@ -74,6 +75,11 @@ pub(super) fn for_openai(schema: &Value) -> Value {
     };
     change_each(&mut schema, &|schema| {
         close(schema);
+        // This replaces an `enum` beside it, which the value must satisfy too.
+        // Where they disagree no value does, and `check` refuses the reply.
+        if let Some(constant) = schema.remove("const") {
+            schema.insert("enum".to_owned(), json!([constant]));
+        }
         let Some(Value::Object(mut properties)) = schema.remove("properties") else {
             return;
         };

@@ -248,6 +248,37 @@ mod tests {
     }
 
     #[test]
+    fn a_const_is_sent_as_an_enum_of_one_value_and_still_checked() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "const": "hired"},
+                "rank": {"const": 1, "enum": [1, 2]},
+                "moves": {"type": "array", "items": {"anyOf": [{"const": "in"}, {"const": "out"}]}},
+                "const": {"type": "boolean"}
+            },
+            "required": ["kind", "moves", "const"]
+        });
+
+        let sent = adapter(None).request(&request(schema.clone()));
+
+        assert_eq!(
+            sent.body["response_format"]["json_schema"]["schema"]["properties"],
+            json!({
+                "kind": {"type": "string", "enum": ["hired"]},
+                "rank": {"anyOf": [{"enum": [1]}, {"type": "null"}]},
+                "moves": {"type": "array", "items": {"anyOf": [{"enum": ["in"]}, {"enum": ["out"]}]}},
+                "const": {"type": "boolean"}
+            })
+        );
+        let content = json!({"kind": "fired", "rank": 2, "moves": ["up"], "const": true});
+        let violations = read(&schema, &content).1.unwrap_err();
+        for place in ["/kind", "/rank", "/moves/0"] {
+            assert!(violations.contains(place), "{violations}");
+        }
+    }
+
+    #[test]
     fn an_endpoint_with_no_key_is_sent_none() {
         let sent = adapter(None).request(&request(kind_schema()));
         assert!(sent.headers.is_empty());

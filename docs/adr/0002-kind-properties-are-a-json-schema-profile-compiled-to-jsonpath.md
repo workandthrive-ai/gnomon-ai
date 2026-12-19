@@ -35,6 +35,7 @@ The Anthropic adapter also removes `minimum`, `maximum`, `exclusiveMinimum`, `ex
 
 The OpenAI adapter asks for strict mode, and also makes these changes:
 
+- A `const` is sent as an `enum` with that one value, in place of any `enum` beside it, because OpenAI's structured outputs guide does not list `const` as supported (#153).
 - Every property is required, and a `required` entry that names no property is dropped. An optional property becomes an `anyOf` of its schema and `{"type": "null"}`.
 - A schema with an `anyOf` at its root is sent as the one property, `reply`, of an object that requires it, because OpenAI's root must be an object.
 - The adapter reads the model's reply back into the shape of the original schema. It takes the reply out of that object. It leaves out each optional property that is null, because to the Store a null would end the property. It also leaves out a null on an optional property whose own schema allows null, because strict mode cannot tell the two apart.
