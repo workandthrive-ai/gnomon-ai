@@ -648,10 +648,10 @@ impl<'a> Violation<'a> {
     }
 }
 
-/// The words for a value of none of `types`, the `type` of `schema`. They give
-/// the other rules of `schema` that a value of one of them must satisfy, apart
-/// from an `anyOf`, because the model may never have been sent them. An
-/// `enum` is last, so that a cut takes it before a bound.
+/// The words for a value of none of `types`, the `type` of `schema`. They also
+/// give the `const` and `enum` of `schema`, and each of its bounds that holds a
+/// value of one of `types`, because the model may never have been sent them.
+/// An `enum` is last, so that a cut takes it before a bound.
 fn type_rule(schema: &Value, types: &Value) -> String {
     let types: Vec<&str> = strings(Some(types)).collect();
     let mut rules = vec![format!("must be of type {}", types.join(" or "))];
@@ -761,8 +761,8 @@ fn find<'a>(
     if let Some(types) = schema.get("type")
         && !strings(Some(types)).any(|name| has_type(value, name))
     {
-        // The value may break other rules too. [`type_rule`] names them in
-        // the words for this one.
+        // The value may break other rules too. None is added, but the words
+        // for this one give the bounds, `const` and `enum` ([`type_rule`]).
         return broken.add(schema, at, Rule::Type(types), misfits(size(value)));
     }
     if let Some(allowed @ Value::Array(values)) = schema.get("enum")

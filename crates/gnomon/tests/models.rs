@@ -637,6 +637,12 @@ async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
             "must be of type integer and at least 0 and less than 10",
         ),
         (
+            json!({"type": ["integer", "null"], "maximum": 150}),
+            json!(null),
+            json!("secret"),
+            "must be of type integer or null and at most 150",
+        ),
+        (
             json!({"type": "array", "minItems": 1}),
             json!([1]),
             json!("secret"),
