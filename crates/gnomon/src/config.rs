@@ -1027,7 +1027,7 @@ impl TryFrom<String> for BaseUrl {
 }
 
 /// Refuses `base_url` when it would send the key and the text unencrypted: it
-/// is `http`, its host is not loopback, and `allowed`, the endpoint's
+/// is not `https`, its host is not loopback, and `allowed`, the endpoint's
 /// `allow_plain_http`, is false (ADR-0053). `endpoint` is its key under
 /// `models`.
 pub(crate) fn check_plain_http(
@@ -1035,9 +1035,11 @@ pub(crate) fn check_plain_http(
     base_url: &BaseUrl,
     allowed: bool,
 ) -> Result<(), ConfigError> {
-    let plain = reqwest::Url::parse(base_url.as_str())
-        .is_ok_and(|url| url.scheme() == "http" && !is_loopback(&url));
-    if !plain || allowed {
+    // A URL that does not parse is refused. `BaseUrl` parsed it already, so
+    // this only keeps the check from passing one by default.
+    let protected = reqwest::Url::parse(base_url.as_str())
+        .is_ok_and(|url| url.scheme() == "https" || is_loopback(&url));
+    if protected || allowed {
         return Ok(());
     }
     Err(ConfigError::new(format_args!(
