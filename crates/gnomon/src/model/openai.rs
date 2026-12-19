@@ -267,7 +267,10 @@ mod tests {
             json!({
                 "kind": {"type": "string", "enum": ["hired"]},
                 "rank": {"anyOf": [{"enum": [1]}, {"type": "null"}]},
-                "moves": {"type": "array", "items": {"anyOf": [{"enum": ["in"]}, {"enum": ["out"]}]}},
+                "moves": {
+                    "type": "array",
+                    "items": {"anyOf": [{"enum": ["in"]}, {"enum": ["out"]}]}
+                },
                 "const": {"type": "boolean"}
             })
         );
@@ -276,6 +279,24 @@ mod tests {
         for place in ["/kind", "/rank", "/moves/0"] {
             assert!(violations.contains(place), "{violations}");
         }
+    }
+
+    /// The copies of the large `enum` would pass what spreading may add.
+    #[test]
+    fn a_const_is_replaced_in_and_beside_an_any_of_too_large_to_spread() {
+        let large = "x".repeat(100 * 1024);
+        let schema = json!({"type": "object", "properties": {"kind": {
+            "const": "a",
+            "enum": ["a", large],
+            "anyOf": [{"const": "a"}, {"const": "b"}, {"const": "c"}]
+        }}, "required": ["kind"]});
+
+        let sent = adapter(None).request(&request(schema));
+
+        assert_eq!(
+            sent.body["response_format"]["json_schema"]["schema"]["properties"]["kind"],
+            json!({"enum": ["a"], "anyOf": [{"enum": ["a"]}, {"enum": ["b"]}, {"enum": ["c"]}]})
+        );
     }
 
     #[test]

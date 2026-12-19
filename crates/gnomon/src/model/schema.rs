@@ -64,22 +64,18 @@ fn is_wrapped(schema: &Value) -> bool {
 
 /// `schema` as OpenAI's strict mode takes it: [`spread`], with every object
 /// closed and every property required, and each optional one a union with
-/// null. A `const` is sent as an `enum` of that one value, because OpenAI does
-/// not list `const` as supported. A schema with an `anyOf` at its root is sent as the one property of
-/// an object. [`from_openai`] turns a reply back.
+/// null. No `const` is sent ([`consts_to_enums`]). A schema with an `anyOf` at
+/// its root is sent as the one property of an object. [`from_openai`] turns a
+/// reply back.
 pub(super) fn for_openai(schema: &Value) -> Value {
     let mut schema = if is_wrapped(schema) {
         spread(&json!({"type": "object", "properties": {REPLY: schema}, "required": [REPLY]}))
     } else {
         spread(schema)
     };
+    consts_to_enums(&mut schema);
     change_each(&mut schema, &|schema| {
         close(schema);
-        // This replaces an `enum` beside it, which the value must satisfy too.
-        // Where they disagree no value does, and `check` refuses the reply.
-        if let Some(constant) = schema.remove("const") {
-            schema.insert("enum".to_owned(), json!([constant]));
-        }
         let Some(Value::Object(mut properties)) = schema.remove("properties") else {
             return;
         };
@@ -93,6 +89,25 @@ pub(super) fn for_openai(schema: &Value) -> Value {
         schema.insert("properties".to_owned(), properties.into());
     });
     schema
+}
+
+/// Puts an `enum` of one value in place of each `const`, in `schema` and each
+/// schema inside it, because OpenAI does not list `const` as supported. It
+/// goes into an `anyOf` that [`spread`] left as it is, which [`change_each`]
+/// does not.
+///
+/// The new `enum` replaces one beside the `const`, which the value must
+/// satisfy too. Where the two disagree, no value satisfies both, so [`check`]
+/// refuses any reply.
+fn consts_to_enums(schema: &mut Value) {
+    if let Value::Object(schema) = schema {
+        if let Some(constant) = schema.remove("const") {
+            schema.insert("enum".to_owned(), json!([constant]));
+        }
+        for schema in inside(schema) {
+            consts_to_enums(schema);
+        }
+    }
 }
 
 /// A reply to [`for_openai`]'s schema, as a reply to `schema` itself: out of

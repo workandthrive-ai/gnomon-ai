@@ -28,7 +28,7 @@ Both adapters make these changes:
 
 - A keyword beside an `anyOf`, except `description`, is merged into each schema of that `anyOf`. `properties`, `required` and `items` are combined. For any other keyword, the schema inside keeps its own value.
 - This is done because Anthropic refuses `type` or `properties` beside an `anyOf`. It is also done because an object that names some properties beside the `anyOf` and others inside it could hold neither set once it is closed.
-- The copies add at most 256 KiB to a schema in all. An `anyOf` that would pass that is left as it is. The schemas inside it also get none of the other changes below.
+- The copies add at most 256 KiB to a schema in all. An `anyOf` that would pass that is left as it is. The schemas inside it also get none of the other changes below, except that the OpenAI adapter still replaces each `const` there.
 - Every schema for objects gets `additionalProperties: false`, because the code records that both vendors refuse an open object.
 
 The Anthropic adapter also removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems` and `maxItems`. The Consequences above name the numeric and length bounds. The bounds on an array's length go too. The OpenAI adapter keeps all of them.
