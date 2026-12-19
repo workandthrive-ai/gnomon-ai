@@ -251,8 +251,10 @@ impl Models {
     /// the reply and its violations added to the messages. Limits on how many
     /// violations are given, and how long each is, keep the repair short. A
     /// second such reply fails with
-    /// [`ModelError::InvalidReply`]. `format` is not checked here. The Store
-    /// checks it on every write (ADR-0002).
+    /// [`ModelError::InvalidReply`]. An `enum` or `const` string in other
+    /// capitals is no violation, and the value returned has the schema's
+    /// spelling. `format` is not checked here. The Store checks it on every
+    /// write (ADR-0002).
     ///
     /// A transient failure is retried within the [`AttemptBudget`]. Any
     /// other is returned at once.
@@ -394,6 +396,7 @@ impl Retries {
 fn read<T: DeserializeOwned>(reply: &str, schema: &Value) -> Result<T, String> {
     let value: Value = serde_json::from_str(reply)
         .map_err(|_| "the reply must be JSON and nothing else".to_owned())?;
+    let value = schema::respell(schema, &value);
     schema::check(schema, &value)?;
     serde_json::from_value(value)
         .map_err(|_| "the reply does not fit the type the call returns".to_owned())

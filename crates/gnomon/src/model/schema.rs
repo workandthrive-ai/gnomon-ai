@@ -136,7 +136,7 @@ pub(super) fn from_openai(schema: &Value, reply: &str) -> String {
     inside
         .into_iter()
         .chain([&written])
-        .min_by_key(|value| distance(&schema, &without_nulls(&schema, value, false)))
+        .min_by_key(|value| distance_once_spelled(&schema, &without_nulls(&schema, value, false)))
         .map_or(Value::Null, |value| without_nulls(&schema, value, true))
         .to_string()
 }
@@ -186,7 +186,7 @@ fn without_nulls(schema: &Value, value: &Value, others: bool) -> Value {
         .into_iter()
         .flatten()
         .map(|schema| (schema, without_nulls(schema, &value, false)))
-        .min_by_key(|(schema, value)| distance(schema, value));
+        .min_by_key(|(schema, value)| distance_once_spelled(schema, value));
     // Only `others` takes more work, so it does not double at each level.
     match nearest {
         Some((schema, _)) if others => without_nulls(schema, &value, true),
@@ -374,6 +374,77 @@ fn is_object(schema: &Map<String, Value>) -> bool {
     match schema.get("type") {
         None => schema.contains_key("properties"),
         types => strings(types).any(|name| name == "object"),
+    }
+}
+
+/// `value`, a reply to `schema`, with each string that an `enum` or `const`
+/// holds in other capitals spelled as it is there. A vendor can change those
+/// capitals, and the Store compares them exactly.
+pub(super) fn respell(schema: &Value, value: &Value) -> Value {
+    spelled(&as_sent(schema), value)
+}
+
+/// How far `value` is from `schema`, a schema in [`as_sent`], once its
+/// capitals are put right, as [`respell`] does before [`check`].
+fn distance_once_spelled(schema: &Value, value: &Value) -> Distance {
+    distance(schema, &spelled(schema, value))
+}
+
+/// [`respell`] for a `schema` in [`as_sent`]. A string is changed only when
+/// it matches exactly one allowed value ignoring capitals.
+fn spelled(schema: &Value, value: &Value) -> Value {
+    let value = match value {
+        Value::Object(object) => {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            let spell = |(name, value): (&String, &Value)| {
+                let property = properties.and_then(|properties| properties.get(name));
+                let value = property.map_or_else(|| value.clone(), |p| spelled(p, value));
+                (name.clone(), value)
+            };
+            Value::Object(object.iter().map(spell).collect())
+        }
+        Value::Array(elements) => match schema.get("items") {
+            Some(items) => elements.iter().map(|e| spelled(items, e)).collect(),
+            None => value.clone(),
+        },
+        Value::String(text) => allowed_spelling(schema, text).into(),
+        scalar => scalar.clone(),
+    };
+    let Some(Value::Array(schemas)) = schema.get("anyOf") else {
+        return value;
+    };
+    // The value was written for a schema it is nearest to once spelled as
+    // that schema spells. When those disagree, it is left as it is.
+    let each: Vec<(Distance, Value)> = schemas
+        .iter()
+        .map(|schema| {
+            let spelled = spelled(schema, &value);
+            (distance(schema, &spelled), spelled)
+        })
+        .collect();
+    let least = each.iter().map(|(distance, _)| *distance).min();
+    let mut nearest = each
+        .into_iter()
+        .filter(|(distance, _)| Some(*distance) == least)
+        .map(|(_, spelled)| spelled);
+    match nearest.next() {
+        Some(first) if nearest.all(|other| other == first) => first,
+        _ => value,
+    }
+}
+
+/// `text`, or the one string that the `const`, or else the `enum`, of
+/// `schema` allows and that differs from it only in capitals.
+fn allowed_spelling<'a>(schema: &'a Value, text: &'a str) -> &'a str {
+    let allowed = schema.get("const").or_else(|| schema.get("enum"));
+    let lowercase = text.to_lowercase();
+    if strings(allowed).any(|allowed| allowed == text) {
+        return text;
+    }
+    let mut matches = strings(allowed).filter(|allowed| allowed.to_lowercase() == lowercase);
+    match (matches.next(), matches.next()) {
+        (Some(only), None) => only,
+        _ => text,
     }
 }
 

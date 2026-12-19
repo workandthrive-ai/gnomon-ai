@@ -820,6 +820,77 @@ async fn accepted(schema: Value, reply: &'static str) -> Value {
         .unwrap()
 }
 
+/// `accepted` scripts one reply, so none of these uses the repair.
+#[tokio::test]
+async fn a_string_that_differs_only_in_capitals_takes_the_schemas_spelling() {
+    let schema = json!({"type": "object", "properties": {
+        "label": {"type": "string", "enum": ["Hired", "Fired"]},
+        "decision": {"const": "Merge"},
+        "tags": {"type": "array", "items": {"enum": ["Ärzte"]}},
+        "name": {"type": "string"}
+    }});
+    let reply = r#"{"label":"hired","decision":"MERGE","tags":["äRZTE"],"name":"hired"}"#;
+
+    let got = accepted(schema, reply).await;
+
+    assert_eq!(
+        got,
+        json!({"label": "Hired", "decision": "Merge", "tags": ["Ärzte"], "name": "hired"})
+    );
+}
+
+#[tokio::test]
+async fn an_any_of_schema_is_chosen_whatever_the_capitals_of_the_reply() {
+    let kind = |name: &str, role: &str| {
+        json!({
+            "type": "object",
+            "properties": {"kind": {"const": name}, "role": {"enum": [role]}},
+            "required": ["kind", "role"]
+        })
+    };
+    let schema = json!({"type": "object", "properties": {"nodes": {
+        "type": "array",
+        "items": {"anyOf": [kind("Person", "Chair"), kind("Company", "chair")]}
+    }}});
+    let reply = r#"{"nodes":[{"kind":"company","role":"CHAIR"},{"kind":"PERSON","role":"chair"}]}"#;
+
+    let got = accepted(schema, reply).await;
+
+    assert_eq!(
+        got,
+        json!({"nodes": [
+            {"kind": "Company", "role": "chair"},
+            {"kind": "Person", "role": "Chair"}
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn values_that_differ_only_in_capitals_are_matched_exactly() {
+    let one_enum = json!({"enum": ["Yes", "yes"]});
+    let two_schemas = json!({"anyOf": [{"const": "Yes"}, {"const": "yes"}]});
+    for answer in [one_enum, two_schemas] {
+        let schema = json!({"type": "object", "properties": {"answer": answer}});
+
+        let got = accepted(schema.clone(), r#"{"answer":"yes"}"#).await;
+
+        assert_eq!(got, json!({"answer": "yes"}));
+        let repair = repair(schema, json!({"answer": "YES"})).await;
+        assert_names(&repair, "/answer");
+    }
+}
+
+#[tokio::test]
+async fn a_string_that_differs_in_more_than_capitals_is_repaired() {
+    let schema = json!({"type": "object", "properties": {"label": {"enum": ["Hired"]}}});
+
+    for label in ["hire", "Hired ", "h1red"] {
+        let repair = repair(schema.clone(), json!({"label": label})).await;
+
+        assert_names(&repair, r#"/label must be one of ["Hired"]"#);
+    }
+}
+
 #[track_caller]
 fn assert_names(repair: &str, violation: &str) {
     assert!(

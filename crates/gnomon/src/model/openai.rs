@@ -369,6 +369,29 @@ mod tests {
         assert_eq!(reply, json!({"place": {"lat": 91}}).to_string());
     }
 
+    /// Were the schema chosen before the capitals are put right, both would
+    /// fit as badly, and the null that the second requires would be lost.
+    #[test]
+    fn a_null_is_kept_for_the_any_of_schema_that_the_reply_names_in_other_capitals() {
+        let kind = |name: &str, required: Value| {
+            json!({
+                "type": "object",
+                "properties": {"kind": {"const": name}, "end": {"type": ["string", "null"]}},
+                "required": required
+            })
+        };
+        let schema = json!({"type": "object", "properties": {"node": {"anyOf": [
+            kind("Person", json!(["kind"])),
+            kind("Company", json!(["kind", "end"]))
+        ]}}});
+        let body = completion(&json!({"node": {"kind": "company", "end": null}}));
+
+        let reply = parse_as(schema, 200, &body).unwrap();
+
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply, json!({"node": {"kind": "company", "end": null}}));
+    }
+
     /// What becomes of a reply: this adapter reads it, and it is checked.
     /// Returns the reply as read and what the check says.
     fn read(schema: &Value, content: &Value) -> (Value, Result<(), String>) {
