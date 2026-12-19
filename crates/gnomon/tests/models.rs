@@ -820,7 +820,7 @@ async fn accepted(schema: Value, reply: &'static str) -> Value {
         .unwrap()
 }
 
-/// `accepted` scripts one reply, so none of these uses the repair.
+/// `accepted` scripts one reply, so this uses no repair.
 #[tokio::test]
 async fn a_string_that_differs_only_in_capitals_takes_the_schemas_spelling() {
     let schema = json!({"type": "object", "properties": {

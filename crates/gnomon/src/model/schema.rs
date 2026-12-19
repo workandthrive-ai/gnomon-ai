@@ -415,15 +415,15 @@ fn spelled(schema: &Value, value: &Value) -> Value {
     };
     // The value was written for a schema it is nearest to once spelled as
     // that schema spells. When those disagree, it is left as it is.
-    let each: Vec<(Distance, Value)> = schemas
+    let candidates: Vec<(Distance, Value)> = schemas
         .iter()
         .map(|schema| {
             let spelled = spelled(schema, &value);
             (distance(schema, &spelled), spelled)
         })
         .collect();
-    let least = each.iter().map(|(distance, _)| *distance).min();
-    let mut nearest = each
+    let least = candidates.iter().map(|(distance, _)| *distance).min();
+    let mut nearest = candidates
         .into_iter()
         .filter(|(distance, _)| Some(*distance) == least)
         .map(|(_, spelled)| spelled);
