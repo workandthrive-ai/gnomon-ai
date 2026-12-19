@@ -7,6 +7,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue, 
 use serde_json::{Value, json};
 
 use super::{ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, deadline};
+use crate::auth::is_loopback;
 use crate::config::ConfigError;
 
 /// How long opening a connection may take.
@@ -139,12 +140,22 @@ pub(super) struct HttpModelClient<A> {
 #[derive(Debug, Clone)]
 pub(crate) struct Http {
     client: reqwest::Client,
+    /// For an `http` request to a loopback host. A proxy set in the
+    /// environment would carry its key and text off this host unencrypted
+    /// (ADR-0053), so [`client`] gives this one none.
+    loopback: reqwest::Client,
     timeout: Duration,
 }
 
 impl Http {
+    /// Sends every request with `client`, for a test that brings its own.
+    #[cfg(test)]
     pub(crate) fn new(client: reqwest::Client, timeout: Duration) -> Http {
-        Http { client, timeout }
+        Http {
+            loopback: client.clone(),
+            client,
+            timeout,
+        }
     }
 
     /// One attempt at `request`. It ends after the timeout, from connecting
@@ -152,8 +163,14 @@ impl Http {
     /// ([`deadline`]).
     pub(crate) fn post(&self, request: HttpRequest) -> reqwest::RequestBuilder {
         let HttpRequest { url, headers, body } = request;
-        let mut post = self
-            .client
+        let plain_loopback =
+            reqwest::Url::parse(&url).is_ok_and(|url| url.scheme() == "http" && is_loopback(&url));
+        let client = if plain_loopback {
+            &self.loopback
+        } else {
+            &self.client
+        };
+        let mut post = client
             .post(url)
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string())
@@ -168,10 +185,16 @@ impl Http {
 /// An HTTP client for the adapters, whose attempts end after `timeout`. It
 /// opens no connection.
 pub(crate) fn client(timeout: Duration) -> Result<Http, ConfigError> {
-    client_builder()?
-        .build()
-        .map(|client| Http::new(client, timeout))
-        .map_err(|_| ConfigError::new("the HTTP client cannot be built"))
+    let build = |builder: reqwest::ClientBuilder| {
+        builder
+            .build()
+            .map_err(|_| ConfigError::new("the HTTP client cannot be built"))
+    };
+    Ok(Http {
+        client: build(client_builder()?)?,
+        loopback: build(client_builder()?.no_proxy())?,
+        timeout,
+    })
 }
 
 pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder, ConfigError> {
@@ -579,6 +602,7 @@ mod tests {
             base_url: BaseUrl::try_from("http://vendor.example".to_owned()).unwrap(),
             model: "claude-opus-5-5".into(),
             api_key_env: None,
+            allow_plain_http: false,
         };
         HttpModelClient {
             api: Anthropic::new(&config, Some("sk-secret")).unwrap(),
@@ -710,12 +734,14 @@ mod tests {
                 "main": {
                     "adapter": "anthropic",
                     "base_url": "http://main.example",
+                    "allow_plain_http": true,
                     "model": "main-model",
                     "api_key_env": "MAIN_KEY"
                 },
                 "small": {
                     "adapter": "openai",
                     "base_url": "http://small.example/v1",
+                    "allow_plain_http": true,
                     "model": "small-model",
                     "api_key_env": "SMALL_KEY"
                 },

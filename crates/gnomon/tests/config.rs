@@ -8,8 +8,10 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use gnomon::config::{ChatAdapter, Config};
+use gnomon::config::{BaseUrl, ChatAdapter, Config, ConfigError};
+use gnomon::embed::embedder;
 use gnomon::model::{Call, ModelRole, Models};
+use gnomon::rerank::reranker;
 use serde_json::{Value, json};
 
 const TOML: &str = r#"
@@ -122,6 +124,130 @@ fn a_file_is_read_with_the_processs_environment_over_it() {
         ]),
         "other"
     );
+}
+
+/// Each table that says where a model is reached.
+const ENDPOINTS: [&str; 4] = ["main", "small", "embedder", "reranker"];
+
+/// [`dict`] with an embedder and a reranker, so that every one of
+/// [`ENDPOINTS`] is there.
+fn every_endpoint() -> Value {
+    let mut dict = dict();
+    dict["models"]["embedder"] = json!({
+        "adapter": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "vendor/embed",
+        "max_batch": 8,
+        "max_input_tokens": 512
+    });
+    dict["models"]["reranker"] = json!({
+        "adapter": "tei",
+        "base_url": "https://rerank.example",
+        "max_documents": 8,
+        "max_input_tokens": 512
+    });
+    dict
+}
+
+/// A base URL over plain `http` would send the key and the text unencrypted
+/// (ADR-0053).
+#[test]
+fn http_to_a_host_that_is_not_loopback_is_refused_unless_the_endpoint_allows_it() {
+    for endpoint in ENDPOINTS {
+        for url in [
+            "http://ollama:11434/v1",
+            "http://10.0.0.5/v1",
+            "http://localhost.example/v1",
+            "HTTP://models.example/secret-path",
+        ] {
+            let mut dict = every_endpoint();
+            dict["models"][endpoint]["base_url"] = json!(url);
+
+            let error = error_of(dict.clone(), env([]));
+            for setting in ["base_url", "allow_plain_http"] {
+                let setting = format!("models.{endpoint}.{setting}");
+                assert!(error.contains(&setting), "{setting} is not in: {error}");
+            }
+            assert!(!error.contains("secret-path"), "{error}");
+
+            dict["models"][endpoint]["allow_plain_http"] = json!(false);
+            error_of(dict.clone(), env([]));
+            dict["models"][endpoint]["allow_plain_http"] = json!(true);
+            Config::from_value(dict, []).unwrap();
+        }
+    }
+}
+
+#[test]
+fn https_and_http_to_a_loopback_host_need_no_setting() {
+    for endpoint in ENDPOINTS {
+        for url in [
+            "https://ollama:11434/v1",
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:11434",
+            "http://127.8.9.10",
+            "http://[::1]:11434/v1",
+        ] {
+            let mut dict = every_endpoint();
+            dict["models"][endpoint]["base_url"] = json!(url);
+            Config::from_value(dict, []).unwrap_or_else(|e| panic!("{endpoint} {url}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn a_gnomon_variable_allows_plain_http() {
+    let mut dict = every_endpoint();
+    dict["models"]["reranker"]["base_url"] = json!("http://rerank:8080");
+
+    let allow = env([("GNOMON_MODELS__RERANKER__ALLOW_PLAIN_HTTP", "true")]);
+    Config::from_value(dict, allow).unwrap();
+}
+
+/// A consumer who builds the configuration in code does not load it, so the
+/// client build refuses it.
+#[test]
+fn a_client_is_not_built_for_plain_http_that_the_configuration_does_not_allow() {
+    let key = |_: &str| Some("sk-test".to_owned());
+    let plain = || BaseUrl::try_from("http://ollama:11434/v1".to_owned()).unwrap();
+    let built = || Config::from_value(every_endpoint(), []).unwrap().models;
+    let refused = |error: ConfigError, endpoint: &str| {
+        let error = error.to_string();
+        for setting in ["base_url", "allow_plain_http"] {
+            let setting = format!("models.{endpoint}.{setting}");
+            assert!(error.contains(&setting), "{setting} is not in: {error}");
+        }
+    };
+
+    for endpoint in ["main", "small"] {
+        let mut models = built();
+        let model = match endpoint {
+            "main" => models.main.as_mut().unwrap(),
+            _ => models.small.as_mut().unwrap(),
+        };
+        model.base_url = plain();
+        refused(Models::from_config(&models, key).err().unwrap(), endpoint);
+
+        let model = match endpoint {
+            "main" => models.main.as_mut().unwrap(),
+            _ => models.small.as_mut().unwrap(),
+        };
+        model.allow_plain_http = true;
+        Models::from_config(&models, key).unwrap();
+    }
+
+    let mut config = built().embedder.unwrap();
+    config.base_url = plain();
+    refused(embedder(&config, key).err().unwrap(), "embedder");
+    config.allow_plain_http = true;
+    embedder(&config, key).unwrap();
+
+    let mut config = built().reranker.unwrap();
+    config.base_url = plain();
+    refused(reranker(&config, key).err().unwrap(), "reranker");
+    config.allow_plain_http = true;
+    reranker(&config, key).unwrap();
 }
 
 #[test]

@@ -19,7 +19,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::{ConfigError, DEFAULT_REQUEST_TIMEOUT, EmbedAdapter, EmbedderConfig};
+use crate::config::{
+    ConfigError, DEFAULT_REQUEST_TIMEOUT, EmbedAdapter, EmbedderConfig, check_plain_http,
+};
 use crate::model::http::Http;
 use crate::model::{HttpError, ReplyUsage, http};
 
@@ -138,6 +140,7 @@ pub(crate) fn embedder_with_http(
     key: impl Fn(&str) -> Option<String>,
     http: Http,
 ) -> Result<Arc<dyn Embedder>, ConfigError> {
+    check_plain_http("embedder", &config.base_url, config.allow_plain_http)?;
     let refused = |problem| {
         ConfigError::new(format_args!(
             "the variable that models.embedder.api_key_env names {problem}"

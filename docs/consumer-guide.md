@@ -188,6 +188,20 @@ The bindings start no worker, timer or connection keepalive of their own. Everyt
 
 To call `run_queue` from a function with a time limit, set `deadline_ms` plus `queue_grace` below that limit, with room for the function's own work. A larger grace finishes more stages and spends fewer model calls twice, and a call lasts longer. A grace of 0 keeps each call inside its deadline and leaves a cut-off stage to its lease.
 
+## Model endpoints
+
+The `base_url` of each chat model, the embedder and the reranker uses `https`, or `http` to a loopback host (ADR-0053). To reach a model server over plain `http` at another address, such as one in another container, set `allow_plain_http = true` in its table:
+
+```toml
+[models.main]
+adapter = "openai"
+base_url = "http://ollama:11434/v1"
+allow_plain_http = true
+model = "your-main-model"
+```
+
+The key and the Episode text then travel unencrypted, so use it only on a network you trust. A proxy set with `HTTP_PROXY` or `ALL_PROXY` gets such a request unless `NO_PROXY` names the host. An `http` request to a loopback host never goes to a proxy. A callback makes its own connections, so none of this applies to it.
+
 ## Connections and the pool
 
 A client opens no connection when you create it. Create one per process, at module scope, and reuse it for every request. The pool opens a connection when a call needs one and none is free, and runs nothing between calls. The `[pool]` section of the configuration sets it, in seconds:

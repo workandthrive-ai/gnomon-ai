@@ -139,6 +139,7 @@ mod tests {
             base_url: BaseUrl::try_from(base_url.to_owned()).unwrap(),
             model: "claude-opus-5-5".into(),
             api_key_env: None,
+            allow_plain_http: false,
         };
         Anthropic::new(&config, Some("sk-secret")).unwrap()
     }

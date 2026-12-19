@@ -26,6 +26,7 @@ Report these as well, though ADR-0024 does not cover them:
 - the server or MCP endpoint accepting a token it should refuse (ADR-0018, ADR-0019), or reaching a Store call without a verified token;
 - a way past the server's gate. Every HTTP, MCP and stdio call passes it: the token, the rate limiter and the Tenant are checked, and only then does the call run. Over HTTP and stdio the body is read after those checks, and over MCP the token is checked before the request is read. A way past any step counts (ADR-0030);
 - a token, a claim from a token the server refused, a model API key or Episode text written to a log or an error response;
+- a built-in chat model, embedder or reranker client that sends its key or Episode text unencrypted to another host when its table does not set `allow_plain_http`, or an `http` request to a loopback host that goes to a proxy (ADR-0053);
 - the private text of a database error, such as a host, a table or a value, in a response where the server should show a fixed detail (ADR-0030);
 - a way around one of the server's own bounds, such as a bounded operation that runs past its request deadline or a cap that lets more requests run than `server.max_requests_in_flight` (ADR-0030);
 - Episode content that makes the Pipeline cross a Tenant or Scope boundary or reveal a secret.
@@ -34,6 +35,7 @@ These are outside gnomon's defences, by ADR-0024, and are not vulnerabilities in
 
 - a volume attack that a TLS-terminating proxy should stop. That means many requests or connections from one client or address, slow clients spread over many connections, and plain HTTP on a port exposed with no proxy. The proxy owns TLS and per-client limits (ADR-0024, ADR-0030, and the README's section on running the server);
 - anything that needs the database login role or the schema owner;
+- traffic to a model endpoint whose configuration sets `allow_plain_http`, and the connections of your own model client, embedder, reranker or callback (ADR-0053);
 - erased bytes that remain in WAL, backups, replicas or on disk;
 - a deployment's own replacements of `gnomon.tenant_id()`, `gnomon.allowed_scopes()`, `gnomon.writable_scopes()` or `gnomon.user_id()`.
 
