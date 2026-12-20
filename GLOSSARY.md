@@ -102,6 +102,10 @@ _Avoid_: claim, assertion, observation
 One Episode's statement of where the Valid time of an existing Contribution begins or ends. It gives no value.
 _Avoid_: bound, date fix, date statement
 
+**Borrowed bound**:
+A bound of Valid time that gnomon takes from one Episode's statement and applies to another Episode's. It holds only while an Episode that supplied it remains. Unlike a Bound statement, the Episode it applies to never said it.
+_Avoid_: copied bound, inherited bound
+
 **Authority**:
 The rank a consumer gives an Episode, used to choose between values that different Episodes state for the same property.
 _Avoid_: rank, weight, priority, trust
