@@ -33,16 +33,17 @@ SQL is not mutated by this job.
 The job is a matrix of 4 shards, `mutants (0)` to `mutants (3)`, so that a large diff finishes inside
 the time limit (#607). `--shard k/4` gives a shard every fourth mutant of the diff, so the four
 together test each mutant once. They get the same diff and arguments, and a shard that fails does not
-cancel the others. To change the count, change the list in the job's matrix.
+cancel the others. To change the count, change the list in the job's matrix, then the counts this
+page and [Mutation testing](mutation.md) name.
 
 When the pull request changes no source file of `gnomon`, `gnomon-server` or `gnomon-model`, each
-shard says so in its summary and passes without installing or building anything. Otherwise the
-survivors are in four places: each shard's summary on the run's page lists the survivors and
-timeouts of its shard, or says it has none, and the shard fails when it has either. A shard that did
-not test every mutant of its own says so, and never that there are no survivors. The mutation step
-has 30 minutes and the job 40, so a shard stopped for time still reports what it found. Each shard
-builds and runs the unmutated baseline for itself, about 4 minutes. A shard with no mutant, as when
-the diff has fewer than 4, builds nothing.
+shard says so in its summary and passes without installing or building anything. Otherwise each
+shard's summary on the run's page lists its own survivors and timeouts, or says it has none. Read all
+four. A shard with a survivor or a timeout fails. A shard that did not test every mutant of its own
+says so, and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a
+shard stopped for time still reports what it found. Each shard builds and runs the unmutated baseline
+for itself, about 4 minutes. A shard with no mutant, as when the diff has fewer than 4, builds
+nothing.
 
 The job sets up what `test-pg17` does, since a mutant's test files can be any of the suite's: the
 Supabase CLI, uv and the database image. mise installs
@@ -51,8 +52,10 @@ cargo-mutants version also changes [Mutation testing](mutation.md).
 
 ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
 the job's 95th percentile time stayed under 20 minutes with no timeout. The job's time is that of its
-slowest shard, and a timeout is one in any shard. Adding it to the ruleset is the owner's step, and
-takes the four shard names.
+slowest shard, and a timeout in any shard counts. Adding it to the ruleset is the owner's step. The
+ruleset cannot require the shard names: on a merge group GitHub skips the job without expanding its
+matrix, so no check has those names and the merge queue would wait for them. Require one more job
+instead, which needs `mutants` and fails when a shard did.
 
 ## Releases and tools
 

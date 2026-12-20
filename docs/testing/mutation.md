@@ -438,5 +438,5 @@ released file never changes.
 ## In a ticket
 
 A ticket's closing comment reports the named mutation's failing run (`docs/agents/orchestration.md`)
-and the survivors in the lines the branch changed, as the shards of the `mutants` job list them. A sweep also
-reports its summary before and after.
+and the survivors in the lines the branch changed, as the shards of the `mutants` job list them. A
+sweep also reports its summary before and after.
