@@ -603,6 +603,7 @@ mod tests {
             model: "claude-opus-5-5".into(),
             api_key_env: None,
             allow_plain_http: false,
+            max_output_tokens: None,
         };
         HttpModelClient {
             api: Anthropic::new(&config, Some("sk-secret")).unwrap(),

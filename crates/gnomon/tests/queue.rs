@@ -459,6 +459,32 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
     );
 }
 
+/// An operator can raise `max_output_tokens` while attempts are left, so a
+/// cut-off reply does not fail the stage for good before the last one.
+#[tokio::test]
+async fn a_cut_off_reply_leaves_the_stage_to_the_queue_until_its_last_attempt() {
+    let w = World::new().await;
+    let model = Script::failing(|| ModelError::CutOff);
+    let timing = Timing {
+        max_attempts: 2,
+        ..fast()
+    };
+    let p = pipeline(&model, timing, settings());
+    let episode = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+
+    let first = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+    assert_eq!((first.stages, first.retried, first.failed), (1, 1, 0));
+    let record = &w.stage_records_of(SCOPE, episode).await[0];
+    assert_eq!(record.status, StageStatus::Retry);
+    assert_eq!(record.last_error.as_ref().unwrap().code, "model.cut_off");
+
+    let last = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+    assert_eq!((last.stages, last.retried, last.failed), (1, 0, 1));
+    let record = &w.stage_records_of(SCOPE, episode).await[0];
+    assert_eq!(record.status, StageStatus::Failed);
+    assert_eq!(model.calls(), 2);
+}
+
 #[tokio::test]
 async fn a_refusal_is_never_retried() {
     let w = World::new().await;

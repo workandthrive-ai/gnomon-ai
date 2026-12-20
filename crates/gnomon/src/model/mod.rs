@@ -172,8 +172,9 @@ pub enum ModelError {
         /// header.
         retry_after: Option<Duration>,
     },
-    /// The reply was cut off because it reached `max_tokens`.
-    #[error("the reply was cut off by max_tokens")]
+    /// The reply was cut off because it reached the limit on output tokens,
+    /// which is the role's `max_output_tokens` when that is set.
+    #[error("the reply was cut off by the output token limit")]
     CutOff,
     /// The model, or its vendor's filter, refused to answer. The same request
     /// would be refused again.
@@ -200,15 +201,17 @@ pub enum ModelError {
 
 impl ModelError {
     /// Whether the same request can succeed if it is sent again: after a
-    /// network error, a 429 that reports no spend or quota cap, a 5xx or a
-    /// reply that was cut off.
+    /// network error, a 429 that reports no spend or quota cap or a 5xx. A
+    /// reply that was cut off is not, because the same limit would cut it off
+    /// again.
     pub fn is_transient(&self) -> bool {
         match self {
-            ModelError::Network { .. } | ModelError::CutOff => true,
+            ModelError::Network { .. } => true,
             ModelError::Status { status, code, .. } => {
                 http::is_transient_status(*status, code.as_deref())
             }
-            ModelError::Refused { .. }
+            ModelError::CutOff
+            | ModelError::Refused { .. }
             | ModelError::InvalidReply { .. }
             | ModelError::UnexpectedResponse(_) => false,
         }
