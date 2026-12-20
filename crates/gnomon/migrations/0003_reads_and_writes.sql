@@ -2143,6 +2143,8 @@ create function gnomon.borrow_bound(
   as $$
   declare
     t constant timestamptz := transaction_timestamp();
+    -- The groups of the source's bound statements that a ranked merge holds.
+    v_held constant uuid[] := gnomon.held_bound_groups(p_tenant_id, p_scope, p_source_id, t);
     n bigint;
   begin
     with counting as (
@@ -2170,13 +2172,8 @@ create function gnomon.borrow_bound(
       from there x
       join gnomon.bound_statement b
         on b.tenant_id = p_tenant_id and b.contribution_id = x.id and b.side = x.side
-      join gnomon.episode se on se.tenant_id = b.tenant_id and se.id = b.episode_id
-      join gnomon.episode ce on ce.tenant_id = p_tenant_id and ce.id = x.episode_id
       where b.bound_at = p_bound and b.recorded_at <= t
-        and (b.borrowed or b.merge_rule <> 'ranked'
-             or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
-                 and b.statement_group <> all (
-                   gnomon.held_bound_groups(p_tenant_id, p_scope, p_source_id, t))))
+        and (b.borrowed or b.merge_rule <> 'ranked' or b.statement_group <> all (v_held))
         and not exists (select from gnomon.episode_retraction r
                         where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
                           and r.recorded_at <= t)
@@ -2329,8 +2326,7 @@ create function gnomon.write_patch_as(
         or exists (select from jsonb_each(p_borrow) b where b.key not in ('from', 'to'))
         or exists (
           select from jsonb_each(p_borrow) b
-          where jsonb_typeof(b.value) <> 'object'
-            or coalesce(b.value ->> 'side', '') not in ('from', 'to')
+          where coalesce(b.value ->> 'side', '') not in ('from', 'to')
             or coalesce(b.value ->> 'version', '')
                !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
         )
@@ -2338,21 +2334,17 @@ create function gnomon.write_patch_as(
         raise exception using errcode = '9GW01',
           message = 'a borrowed bound is {"from" or "to": {"version": id, "side": "from" or "to"}}';
       end if;
-      if p_kind is not null then
-        raise exception using errcode = '9GW01',
-          message = 'a Correction borrows no bound';
-      end if;
       select case p_borrow -> 'from' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
              x.versioned_id
         into v_from_at, v_from_source
         from gnomon.version x
-        where p_borrow ? 'from' and x.tenant_id = p_tenant_id and x.scope = v_scope
+        where x.tenant_id = p_tenant_id and x.scope = v_scope
           and x.id = (p_borrow -> 'from' ->> 'version')::uuid and x.recorded_to = 'infinity';
       select case p_borrow -> 'to' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
              x.versioned_id
         into v_to_at, v_to_source
         from gnomon.version x
-        where p_borrow ? 'to' and x.tenant_id = p_tenant_id and x.scope = v_scope
+        where x.tenant_id = p_tenant_id and x.scope = v_scope
           and x.id = (p_borrow -> 'to' ->> 'version')::uuid and x.recorded_to = 'infinity';
       if (p_borrow ? 'from' and v_from_source is null) or (p_borrow ? 'to' and v_to_source is null)
       then

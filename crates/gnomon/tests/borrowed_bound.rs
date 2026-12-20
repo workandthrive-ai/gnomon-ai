@@ -253,6 +253,41 @@ impl World {
             .get(0)
     }
 
+    /// The Episodes that own a borrowed bound statement of the side, with the
+    /// precision of each, sorted by Episode.
+    async fn borrowed_precisions(&self, side: &str) -> Vec<(EpisodeId, String)> {
+        let admin = self.db.admin().await;
+        admin
+            .query_typed(
+                "select distinct episode_id, bound_precision::text from gnomon.bound_statement
+                 where borrowed and side = $1 order by episode_id",
+                &[(&side, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (EpisodeId(r.get(0)), r.get(1)))
+            .collect()
+    }
+
+    /// States a bound as a caller does, through the Store.
+    async fn state(&self, edge: EdgeId, episode: EpisodeId, side: BoundSide, bound: Bound) {
+        let version = self.version(edge, 2020).await;
+        self.caller()
+            .state_edge_bound(
+                self.tenant,
+                edge,
+                &BoundStatement {
+                    episode,
+                    version,
+                    side,
+                    bound,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     /// The Episodes that own a borrowed bound statement, and its side. Each
     /// Contribution of the write that borrowed has a row for each of them.
     async fn borrowed(&self) -> Vec<(EpisodeId, String)> {
@@ -632,16 +667,13 @@ async fn a_version_that_is_no_longer_current_is_refused() {
         .await
         .unwrap();
     assert_ne!(w.version(edge, 2020).await, before);
-    let message = refusal(
-        w.borrowing(
-            edge,
-            e2,
-            (None, None),
-            json!({ "from": side(before, "from") }),
-        )
-        .await,
-    );
-    assert!(message.contains("current Version"), "{message}");
+    for borrow in [
+        json!({ "from": side(before, "from") }),
+        json!({ "to": side(before, "to") }),
+    ] {
+        let message = refusal(w.borrowing(edge, e2, (None, None), borrow).await);
+        assert!(message.contains("current Version"), "{message}");
+    }
 }
 
 #[tokio::test]
@@ -712,6 +744,265 @@ async fn a_call_that_leaves_an_empty_valid_time_is_refused() {
         .await,
     );
     assert!(message.contains("is empty"), "{message}");
+    // The start of 2019 borrowed and an end of 2019 stated leave no time.
+    let message = refusal(
+        w.borrowing(
+            edge,
+            e2,
+            (None, Some(2019)),
+            json!({ "from": side(v, "from") }),
+        )
+        .await,
+    );
+    assert!(message.contains("is empty"), "{message}");
     assert_eq!(w.holds(edge, &YEARS).await, [2020]);
     assert!(w.borrowed().await.is_empty());
+}
+
+fn day(y: i16) -> Bound {
+    Bound::Period {
+        at: at(y),
+        precision: Precision::Day,
+    }
+}
+
+/// The Episodes that supplied a bound are those that state the instant now.
+/// An Episode whose statement of another instant was overtaken, one whose own
+/// bound a later statement moved, and those that stated the instant for
+/// another Edge supply nothing.
+#[tokio::test]
+async fn only_the_episodes_that_state_the_instant_of_this_version_supply_it() {
+    let w = World::new().await;
+    let (e1, e2, e3, e4, e5, e6) = (
+        w.episode(2018, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2017, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2019, 0).await,
+    );
+    // Episode 1 states 2018, Episode 4 then 2017 and Episode 3 then 2019.
+    let edge = w.edge(e1, span(Some(2018), None)).await;
+    w.state(edge, e4, BoundSide::Start, Bound::At(at(2017)))
+        .await;
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    // Another Edge starts in 2019 by Episode 5's own statement, and by
+    // Episode 6's moved statement.
+    let other = w.edge(e5, span(Some(2019), None)).await;
+    let moved = w.edge(e5, span(Some(2018), None)).await;
+    w.state(moved, e6, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    assert_eq!(w.start(other, 2020).await, Bound::At(at(2019)));
+    assert_eq!(w.start(moved, 2020).await, Bound::At(at(2019)));
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(w.borrowed().await, [(e3, "from".to_owned())]);
+}
+
+/// An Episode that stated the instant, whose own bound a later statement
+/// moved, no longer states it.
+#[tokio::test]
+async fn an_episode_whose_own_bound_a_statement_moved_is_no_supplier() {
+    let w = World::new().await;
+    let (e1, e2, e3, e5) = (
+        w.episode(2019, 0).await,
+        w.episode(2022, 0).await,
+        w.episode(2021, 0).await,
+        w.episode(2020, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    // Episode 3 moves Episode 1's start to 2020, and Episode 5 states 2019.
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2020)))
+        .await;
+    assert_eq!(w.start(edge, 2021).await, Bound::At(at(2020)));
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e5, span(Some(2019), None), verb("works at")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.start(edge, 2021).await, Bound::At(at(2019)));
+    w.repeat(edge, e2, 2021).await;
+    assert_eq!(w.borrowed().await, [(e5, "from".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_statement_a_ranked_merge_holds_does_not_make_its_episode_a_supplier() {
+    let w = World::new().await;
+    w.caller()
+        .register_kind(&NewKind {
+            tenant: Some(w.tenant),
+            name: "employs".into(),
+            of: KindOf::Edge {
+                source: vec![ROOT_NODE_KIND.into()],
+                target: vec![ROOT_NODE_KIND.into()],
+            },
+            parent: None,
+            properties: json!({ "type": "object", "properties": { "verb": { "type": "string" } } }),
+            search: vec![],
+        })
+        .await
+        .unwrap();
+    w.caller()
+        .set_merge_rule(w.tenant, "employs", MergeRule::Ranked)
+        .await
+        .unwrap();
+    let (e1, e2, e3) = (
+        w.episode(2019, 5).await,
+        w.episode(2020, 5).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w
+        .edge_of(
+            "employs",
+            e1,
+            ValidTime {
+                from: year(2019),
+                to: Bound::Unknown,
+            },
+        )
+        .await;
+    // Episode 3 ranks below Episode 1, so the merge holds its finer start.
+    w.state(edge, e3, BoundSide::Start, day(2019)).await;
+    assert_eq!(w.valid_time(edge, 2020).await.from, year(2019));
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(
+        w.borrowed_precisions("from").await,
+        [(e1, "year".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn an_episode_retracted_before_the_borrow_is_no_supplier() {
+    let w = World::new().await;
+    let (e1, e2, e3, e4) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+        w.episode(2022, 0).await,
+    );
+    let edge = w
+        .edge(
+            e1,
+            ValidTime {
+                from: year(2019),
+                to: Bound::Unknown,
+            },
+        )
+        .await;
+    // Episode 3 states the same start, and Episode 4 a finer one.
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(
+                e3,
+                ValidTime {
+                    from: year(2019),
+                    to: Bound::Unknown,
+                },
+                Map::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    w.state(edge, e4, BoundSide::Start, day(2019)).await;
+    w.caller().retract_episode(w.tenant, e3).await.unwrap();
+    w.caller().retract_episode(w.tenant, e4).await.unwrap();
+    assert_eq!(w.valid_time(edge, 2020).await.from, year(2019));
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(
+        w.borrowed_precisions("from").await,
+        [(e1, "year".to_owned())]
+    );
+}
+
+/// Everything one transaction wrote counts, as the Pipeline's repeat of an
+/// Edge it has just written needs, and an Episode it retracted does not.
+#[tokio::test]
+async fn what_the_same_transaction_wrote_supplies_and_what_it_retracted_does_not() {
+    let w = World::new().await;
+    let (e0, e1, e2, e3, e4, e6, e7) = (
+        w.episode(2000, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+        w.episode(2022, 0).await,
+        w.episode(2023, 0).await,
+        w.episode(2024, 0).await,
+    );
+    let edge = w.edge(e0, span(Some(2000), Some(2010))).await;
+    let from_2019 = ValidTime {
+        from: year(2019),
+        to: Bound::Unknown,
+    };
+    // Episodes 1 and 4 state the start before the transaction, and Episode 6
+    // states it finer, as a month.
+    for e in [e1, e4] {
+        w.caller()
+            .write_edge(w.tenant, edge, &Patch::new(e, from_2019, Map::new()))
+            .await
+            .unwrap();
+    }
+    w.state(
+        edge,
+        e6,
+        BoundSide::Start,
+        Bound::Period {
+            at: at(2019),
+            precision: Precision::Month,
+        },
+    )
+    .await;
+    let t = w.tenant.0;
+    let current = format!(
+        "select id from gnomon.version where edge_id = '{}' and recorded_to = 'infinity'
+         and valid_from = '2019-01-01Z'",
+        edge.0
+    );
+    // In one transaction Episode 7 states it, Episodes 4 and 6 are retracted,
+    // Episode 3 states it finer, as a day, and Episode 2 repeats the Edge.
+    w.raw.batch_execute("begin").await.unwrap();
+    let steps = [
+        format!(
+            "select gnomon.write_edge('{t}', '{}', '{}', '2019-01-01Z', 'year', null, null, null, null)",
+            edge.0, e7.0
+        ),
+        format!("select gnomon.retract_episode('{t}', '{}')", e4.0),
+        format!("select gnomon.retract_episode('{t}', '{}')", e6.0),
+    ];
+    for sql in steps {
+        w.raw.batch_execute(&sql).await.unwrap();
+    }
+    let version: uuid::Uuid = w.raw.query_one(&current, &[]).await.unwrap().get(0);
+    w.raw
+        .batch_execute(&format!(
+            "select gnomon.state_edge_bound('{t}', '{}', '{}', '{version}', 'from', \
+             '2019-01-01Z', 'day')",
+            edge.0, e3.0
+        ))
+        .await
+        .unwrap();
+    let version: uuid::Uuid = w.raw.query_one(&current, &[]).await.unwrap().get(0);
+    w.raw
+        .batch_execute(&format!(
+            "select gnomon.write_edge_borrowing('{t}', '{}', '{}', null, null, null, null,
+             '{{\"verb\": \"works at\"}}', null,
+             '{{\"from\": {{\"version\": \"{version}\", \"side\": \"from\"}}}}')",
+            edge.0, e2.0
+        ))
+        .await
+        .unwrap();
+    w.raw.batch_execute("commit").await.unwrap();
+    assert_eq!(
+        w.borrowed_precisions("from").await,
+        [
+            (e1, "year".to_owned()),
+            (e3, "day".to_owned()),
+            (e7, "year".to_owned())
+        ]
+    );
 }

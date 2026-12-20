@@ -1952,6 +1952,43 @@ original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
 
+# gnomon.borrow_bound (0003_reads_and_writes.sql, #628) runs only inside a write
+# of a Node or an Edge, after `gnomon.admit_write`, in the caller's Tenant.
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks one Node or Edge, and a Contribution names the Tenant of its Node or Edge by its foreign key. Row-level security repeats the predicate."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of one Node or Edge, and a Contribution names the Scope of its Node or Edge by its foreign key."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.id <> all (p_contributions)"
+replacement = "true"
+reason = "Equivalent: a Contribution of this write has no bound at the instant it borrows. It states no bound on a side it borrows, and a bound it states on the other side lies beyond that instant, or the Valid time would be empty."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key."
+
 # The Erasure migration (0005_erasure.sql, #219). Its helpers run only as
 # gnomon_eraser, called by Erase Episode, Erase Node, Erase Edge and Erase
 # Scope, which each refuse a Tenant other than the caller's first, and the
