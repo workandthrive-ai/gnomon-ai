@@ -317,20 +317,23 @@ pub(super) fn status_error<'a>(
     }
 }
 
+/// Whether `name` is an identifier as a stage record takes one: a lowercase
+/// letter, then up to 62 lowercase letters, digits, `_` or `.`.
+pub(super) fn is_identifier(name: &str) -> bool {
+    name.len() <= 63
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'))
+}
+
 /// The first of `codes` that names a spend or quota cap, or else the first
 /// that is an identifier as a stage record takes one.
 pub(crate) fn status_code<'a>(codes: impl IntoIterator<Item = &'a Value>) -> Option<String> {
-    let is_identifier = |code: &&str| {
-        code.len() <= 63
-            && code.starts_with(|c: char| c.is_ascii_lowercase())
-            && code
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'))
-    };
     let codes: Vec<&str> = codes
         .into_iter()
         .filter_map(Value::as_str)
-        .filter(is_identifier)
+        .filter(|code| is_identifier(code))
         .collect();
     codes
         .iter()

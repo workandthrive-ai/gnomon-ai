@@ -5,8 +5,8 @@ use std::num::NonZeroU32;
 use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
-use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
-use super::{ModelError, ModelReply, ModelRequest, ReplyUsage, schema};
+use super::http::{ChatApi, HttpRequest, is_identifier, messages, secret, status_error};
+use super::{ModelError, ModelReply, ModelRequest, RefusalWords, ReplyUsage, schema};
 use crate::config::ChatModelConfig;
 
 /// The version of the API that the request and response here are.
@@ -75,16 +75,13 @@ impl ChatApi for Anthropic {
             Some("max_tokens") => return Err(ModelError::CutOff),
             Some("refusal") => {
                 let details = &body["stop_details"];
-                let parts: Vec<&str> = [&details["category"], &details["explanation"]]
-                    .into_iter()
-                    .filter_map(Value::as_str)
-                    .collect();
-                let reason = if parts.is_empty() {
-                    "the vendor gave no reason".to_owned()
-                } else {
-                    parts.join(": ")
-                };
-                return Err(ModelError::Refused { reason });
+                return Err(ModelError::Refused {
+                    category: details["category"]
+                        .as_str()
+                        .filter(|category| is_identifier(category))
+                        .map(str::to_owned),
+                    words: details["explanation"].as_str().and_then(RefusalWords::said),
+                });
             }
             Some("model_context_window_exceeded") => {
                 return Err(ModelError::UnexpectedResponse(
@@ -140,7 +137,7 @@ mod tests {
     use crate::model::http::testing::{
         both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
     };
-    use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
+    use crate::model::{Author, Message, ModelError, RefusalWords, ReplyUsage, schema};
 
     fn config() -> ChatModelConfig {
         ChatModelConfig {
@@ -378,17 +375,58 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_prints_its_category_and_not_its_words() {
+        let refused = parse(200, include_str!("responses/anthropic/refusal.json")).unwrap_err();
+
+        assert_eq!(refused.to_string(), "the model refused (cyber)");
+        assert!(!format!("{refused:?}").contains("declined"), "{refused:?}");
+    }
+
+    #[test]
     fn a_refusal_gives_its_category_and_explanation() {
         let reply = parse(200, include_str!("responses/anthropic/refusal.json"));
-        let reason = "cyber: The request was declined.".to_owned();
-        assert_eq!(reply, Err(ModelError::Refused { reason }));
+        assert_eq!(
+            reply,
+            Err(ModelError::Refused {
+                category: Some("cyber".into()),
+                words: Some(RefusalWords::new("The request was declined.")),
+            })
+        );
 
         let bare = json!({"content": [], "stop_reason": "refusal", "stop_details": null});
-        let reason = "the vendor gave no reason".to_owned();
         assert_eq!(
             parse(200, &bare.to_string()),
-            Err(ModelError::Refused { reason })
+            Err(ModelError::Refused {
+                category: None,
+                words: None,
+            })
         );
+    }
+
+    #[test]
+    fn an_empty_explanation_is_no_words() {
+        let body = json!({"content": [], "stop_reason": "refusal", "stop_details": {
+            "explanation": "",
+        }});
+
+        assert_eq!(
+            parse(200, &body.to_string()),
+            Err(ModelError::Refused {
+                category: None,
+                words: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_category_that_is_not_an_identifier_is_dropped() {
+        let body = json!({"content": [], "stop_reason": "refusal", "stop_details": {
+            "category": "Ada joined Acme",
+        }});
+        let refused = parse(200, &body.to_string()).unwrap_err();
+
+        assert_eq!(refused.to_string(), "the model refused");
+        assert!(!format!("{refused:?}").contains("Ada"), "{refused:?}");
     }
 
     #[test]

@@ -416,7 +416,8 @@ mod tests {
         assert!(looked_at.is_empty(), "{looked_at:?}");
 
         let refused = || ModelError::Refused {
-            reason: "no".into(),
+            category: None,
+            words: None,
         };
         let each: Vec<(&str, MaintainReport)> = vec![
             (

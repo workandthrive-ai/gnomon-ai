@@ -35,7 +35,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::embed::{EmbedFuture, Embedded, Embedder, InputKind};
-use crate::model::{HttpError, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest};
+use crate::model::{
+    HttpError, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, RefusalWords,
+};
 use crate::rerank::{Ranked, RerankError, RerankFuture, Reranker};
 
 /// How long a callback may take before it is cut off, unless the binding is
@@ -54,9 +56,9 @@ pub const DEFAULT_EMBED_BATCH: NonZeroUsize = NonZeroUsize::new(64).expect("64 i
 pub enum CallbackError {
     /// An error that carries an HTTP status, as a vendor SDK's error does.
     Status(u16),
-    /// The model refused, with its reason. The same request would be
-    /// refused again.
-    Refused(String),
+    /// The model refused, with what was said about why. The same request
+    /// would be refused again.
+    Refused(RefusalWords),
     /// The callback returned a value that cannot be written as JSON.
     NotJson,
     /// Any other error, by the name of its class.
@@ -130,7 +132,10 @@ fn model_error(failure: Failure) -> ModelError {
             code: None,
             retry_after: None,
         },
-        Failure::Raised(CallbackError::Refused(reason)) => ModelError::Refused { reason },
+        Failure::Raised(CallbackError::Refused(words)) => ModelError::Refused {
+            category: None,
+            words: Some(words).filter(|words| !words.as_str().is_empty()),
+        },
         Failure::Raised(CallbackError::NotJson) => ModelError::UnexpectedResponse(NOT_JSON),
         Failure::Shape(what) => ModelError::UnexpectedResponse(what),
         f @ (Failure::Raised(CallbackError::Raised(_)) | Failure::Deadline(_)) => {

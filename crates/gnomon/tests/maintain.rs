@@ -43,7 +43,8 @@ impl ModelClient for Chat {
         Box::pin(async move {
             if text.contains("REFUSE") {
                 return Err(ModelError::Refused {
-                    reason: "no".into(),
+                    category: None,
+                    words: None,
                 });
             }
             if text.contains("UNREACHABLE") {

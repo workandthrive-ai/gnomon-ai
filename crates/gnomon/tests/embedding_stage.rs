@@ -549,7 +549,8 @@ impl ModelClient for RefusesSentences {
         if request.schema["properties"].get("sentences").is_some() {
             return Box::pin(async {
                 Err(ModelError::Refused {
-                    reason: "refused".into(),
+                    category: None,
+                    words: None,
                 })
             });
         }
