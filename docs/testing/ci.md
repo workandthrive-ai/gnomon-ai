@@ -42,8 +42,8 @@ shard's summary on the run's page lists its own survivors and timeouts, or says 
 four. A shard with a survivor or a timeout fails. A shard that did not test every mutant of its own
 says so, and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a
 shard stopped for time still reports what it found. Each shard builds and runs the unmutated baseline
-for itself, about 4 minutes. A shard with no mutant, as when the diff has fewer than 4, builds
-nothing.
+for itself, which took 4 to 6 minutes on the diff of #604. A shard with no mutant, as when the diff
+has fewer than 4, builds nothing.
 
 The job sets up what `test-pg17` does, since a mutant's test files can be any of the suite's: the
 Supabase CLI, uv and the database image. mise installs
