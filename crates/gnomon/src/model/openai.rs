@@ -1,6 +1,8 @@
 //! The adapter for OpenAI's Chat Completions API and the endpoints that have
 //! the same shape, OpenRouter among them.
 
+use std::num::NonZeroU32;
+
 use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
@@ -12,6 +14,7 @@ use crate::config::ChatModelConfig;
 pub(super) struct OpenAi {
     url: String,
     model: String,
+    max_output_tokens: Option<NonZeroU32>,
     /// The whole `authorization` header: `Bearer` and the key.
     authorization: Option<HeaderValue>,
 }
@@ -21,6 +24,7 @@ impl OpenAi {
         Ok(OpenAi {
             url: config.base_url.join("chat/completions"),
             model: config.model.clone(),
+            max_output_tokens: config.max_output_tokens,
             authorization: key
                 .map(|key| secret(&format!("Bearer {key}")))
                 .transpose()?,
@@ -32,6 +36,18 @@ impl ChatApi for OpenAi {
     fn request(&self, request: &ModelRequest) -> HttpRequest {
         let mut turns = vec![json!({"role": "system", "content": request.instructions})];
         turns.extend(messages(request));
+        let mut body = json!({
+            "model": self.model,
+            "messages": turns,
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "reply",
+                "strict": true,
+                "schema": schema::for_openai(&request.schema),
+            }},
+        });
+        if let Some(limit) = self.max_output_tokens {
+            body["max_completion_tokens"] = limit.get().into();
+        }
         HttpRequest {
             url: self.url.clone(),
             headers: self
@@ -40,15 +56,7 @@ impl ChatApi for OpenAi {
                 .map(|value| ("authorization", value))
                 .into_iter()
                 .collect(),
-            body: json!({
-                "model": self.model,
-                "messages": turns,
-                "response_format": {"type": "json_schema", "json_schema": {
-                    "name": "reply",
-                    "strict": true,
-                    "schema": schema::for_openai(&request.schema),
-                }},
-            }),
+            body,
         }
     }
 
@@ -138,6 +146,8 @@ fn vendor_error(status: Option<u16>, error: &Value) -> ModelError {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use serde_json::{Value, json};
 
     use super::OpenAi;
@@ -148,15 +158,19 @@ mod tests {
     };
     use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
 
-    fn adapter(key: Option<&str>) -> OpenAi {
-        let config = ChatModelConfig {
+    fn config() -> ChatModelConfig {
+        ChatModelConfig {
             adapter: ChatAdapter::Openai,
             base_url: BaseUrl::try_from("https://openrouter.ai/api/v1".to_owned()).unwrap(),
             model: "example/example-model".into(),
             api_key_env: None,
             allow_plain_http: false,
-        };
-        OpenAi::new(&config, key).unwrap()
+            max_output_tokens: None,
+        }
+    }
+
+    fn adapter(key: Option<&str>) -> OpenAi {
+        OpenAi::new(&config(), key).unwrap()
     }
 
     fn parse_as(schema: Value, status: u16, body: &str) -> Result<String, ModelError> {
@@ -788,6 +802,22 @@ mod tests {
                 json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]});
             assert_eq!(parse(200, &body.to_string()).unwrap(), text);
         }
+    }
+
+    /// The exact body above shows that no limit is sent when none is set.
+    #[test]
+    fn the_configured_output_token_limit_is_sent_as_max_completion_tokens() {
+        let config = ChatModelConfig {
+            max_output_tokens: NonZeroU32::new(500),
+            ..config()
+        };
+
+        let sent = OpenAi::new(&config, None)
+            .unwrap()
+            .request(&request(kind_schema()));
+
+        assert_eq!(sent.body["max_completion_tokens"], 500);
+        assert_eq!(sent.body.get("max_tokens"), None);
     }
 
     #[test]

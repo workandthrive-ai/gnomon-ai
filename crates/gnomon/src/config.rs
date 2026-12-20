@@ -973,6 +973,12 @@ pub struct ChatModelConfig {
     /// endpoint that needs none, such as a local server.
     #[serde(default)]
     pub api_key_env: Option<KeyVariable>,
+    /// The most tokens one reply can have. A reply the limit cuts off fails
+    /// the call, which does not send it again. When it is `None`, the
+    /// Anthropic adapter sends 16,000 and the OpenAI-compatible adapter sends
+    /// no limit, so the vendor's applies. It is at least 1.
+    #[serde(default)]
+    pub max_output_tokens: Option<std::num::NonZeroU32>,
 }
 
 /// The API a chat endpoint has.

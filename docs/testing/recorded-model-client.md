@@ -69,7 +69,7 @@ that starts with `GNOMON_TEST_` alone, so `GNOMON_TEST_RECORD` is not read as a 
   of the file uses a scripted model and covers
   `Models::call`: each call goes to its role unless the configuration names another, a transient
   failure is retried after a wait that doubles up to its limit, and a call and its repair share one
-  attempt budget. A refusal or a refused request is never retried. A reply that breaks a bound is
+  attempt budget. A refusal or a refused request is never retried. A reply that was cut off is sent once, on the first call or on the repair. A reply that breaks a bound is
   repaired once, with the violation in the repair's message, and a repair that breaks a bound too
   fails the call. Each keyword of the profile of ADR-0002 that a reply is checked against has a
   value that satisfies it and one that breaks it, and a violation is logged without repeating

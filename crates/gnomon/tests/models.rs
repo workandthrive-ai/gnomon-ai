@@ -379,7 +379,7 @@ impl ModelClient for Failing {
 /// The waits of one call whose first four attempts fail, under `budget`.
 async fn waits(budget: AttemptBudget) -> Vec<Duration> {
     let model = Arc::new(Failing {
-        errors: Mutex::new([network(), status(429), status(503), ModelError::CutOff].into()),
+        errors: Mutex::new([network(), status(429), status(503), status(500)].into()),
         came: Mutex::default(),
     });
     let models = Models::new(model.clone(), model.clone()).with_budget(budget);
@@ -422,13 +422,7 @@ async fn a_transient_failure_is_retried_after_a_random_wait_under_a_bound_that_d
 
 #[tokio::test(start_paused = true)]
 async fn a_transient_failure_is_returned_once_the_attempt_budget_is_spent() {
-    for error in [
-        network(),
-        ModelError::CutOff,
-        status(429),
-        status(500),
-        status(529),
-    ] {
+    for error in [network(), status(429), status(500), status(529)] {
         let model = Scripted::new(vec![Err(error.clone()); 3]);
         let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
             retries: 2,
@@ -518,11 +512,7 @@ async fn a_repair_that_breaks_a_bound_too_fails_the_call() {
 
 #[tokio::test(start_paused = true)]
 async fn a_call_and_its_repair_share_one_attempt_budget() {
-    let model = Scripted::new([
-        Err(network()),
-        Ok(r#"{"age": 151}"#),
-        Err(ModelError::CutOff),
-    ]);
+    let model = Scripted::new([Err(network()), Ok(r#"{"age": 151}"#), Err(status(503))]);
     let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
         retries: 1,
         ..AttemptBudget::default()
@@ -532,8 +522,30 @@ async fn a_call_and_its_repair_share_one_attempt_budget() {
         .call::<Value>(Call::EdgeExtraction, age_request())
         .await;
 
-    assert_eq!(failed, Err(ModelError::CutOff));
+    assert_eq!(failed, Err(status(503)));
     assert_eq!(model.sent().len(), 3);
+}
+
+/// The same limit would likely cut a reply off again, so the call does not send
+/// it twice.
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_was_cut_off_is_sent_once() {
+    for replies in [
+        vec![Err(ModelError::CutOff)],
+        vec![Ok(r#"{"age": 151}"#), Err(ModelError::CutOff)],
+    ] {
+        let sent = replies.len();
+        let model = Scripted::new(replies);
+        let models = Models::new(model.clone(), model.clone());
+
+        let failed = models
+            .call::<Value>(Call::EdgeExtraction, age_request())
+            .await;
+
+        assert_eq!(failed, Err(ModelError::CutOff));
+        assert_eq!(model.sent().len(), sent);
+    }
+    assert!(!ModelError::CutOff.is_transient());
 }
 
 #[tokio::test]

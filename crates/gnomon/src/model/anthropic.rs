@@ -1,5 +1,7 @@
 //! The adapter for Anthropic's Messages API.
 
+use std::num::NonZeroU32;
+
 use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
@@ -10,14 +12,16 @@ use crate::config::ChatModelConfig;
 /// The version of the API that the request and response here are.
 const VERSION: &str = "2026-10-21";
 
-/// The most tokens a reply may have, which the API requires. It is a limit a
-/// response can reach without streaming.
-const MAX_TOKENS: u32 = 16_000;
+/// The most tokens a reply may have when the role sets no
+/// `max_output_tokens`. The API requires a limit, and a response can reach
+/// this one without streaming.
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16_000;
 
 /// Anthropic's Messages API.
 pub(super) struct Anthropic {
     url: String,
     model: String,
+    max_output_tokens: u32,
     key: Option<HeaderValue>,
 }
 
@@ -29,6 +33,9 @@ impl Anthropic {
         Ok(Anthropic {
             url: config.base_url.join("v1/messages"),
             model: config.model.clone(),
+            max_output_tokens: config
+                .max_output_tokens
+                .map_or(DEFAULT_MAX_OUTPUT_TOKENS, NonZeroU32::get),
             key: key.map(secret).transpose()?,
         })
     }
@@ -43,7 +50,7 @@ impl ChatApi for Anthropic {
             headers,
             body: json!({
                 "model": self.model,
-                "max_tokens": MAX_TOKENS,
+                "max_tokens": self.max_output_tokens,
                 "system": request.instructions,
                 "messages": messages(request).collect::<Vec<_>>(),
                 "output_config": {"format": {
@@ -123,6 +130,8 @@ fn usage(body: &Value) -> Option<ReplyUsage> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use serde_json::{Value, json};
 
     use super::Anthropic;
@@ -133,13 +142,21 @@ mod tests {
     };
     use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
 
-    fn adapter(base_url: &str) -> Anthropic {
-        let config = ChatModelConfig {
+    fn config() -> ChatModelConfig {
+        ChatModelConfig {
             adapter: ChatAdapter::Anthropic,
-            base_url: BaseUrl::try_from(base_url.to_owned()).unwrap(),
+            base_url: BaseUrl::try_from("https://api.anthropic.com".to_owned()).unwrap(),
             model: "claude-opus-5-5".into(),
             api_key_env: None,
             allow_plain_http: false,
+            max_output_tokens: None,
+        }
+    }
+
+    fn adapter(base_url: &str) -> Anthropic {
+        let config = ChatModelConfig {
+            base_url: BaseUrl::try_from(base_url.to_owned()).unwrap(),
+            ..config()
         };
         Anthropic::new(&config, Some("sk-secret")).unwrap()
     }
@@ -338,6 +355,20 @@ mod tests {
     fn a_message_is_the_text_of_its_text_blocks() {
         let reply = parse(200, include_str!("responses/anthropic/message.json"));
         assert_eq!(reply.unwrap(), r#"{"name": "Ada", "age": 36}"#);
+    }
+
+    #[test]
+    fn the_configured_output_token_limit_is_sent_as_max_tokens() {
+        let config = ChatModelConfig {
+            max_output_tokens: NonZeroU32::new(32_000),
+            ..config()
+        };
+
+        let sent = Anthropic::new(&config, None)
+            .unwrap()
+            .request(&request(kind_schema()));
+
+        assert_eq!(sent.body["max_tokens"], 32_000);
     }
 
     #[test]

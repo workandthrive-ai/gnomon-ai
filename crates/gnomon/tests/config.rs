@@ -83,6 +83,31 @@ fn a_toml_file_and_a_dict_give_the_same_configuration() {
     assert!(missing.to_string().contains("/no/such/gnomon.toml"));
 }
 
+#[test]
+fn each_chat_role_takes_an_optional_output_token_limit() {
+    let mut limited = dict();
+    limited["models"]["main"]["max_output_tokens"] = json!(32_000);
+
+    let unset = Config::from_value(limited.clone(), []).unwrap().models;
+    let limit = |model: Option<gnomon::config::ChatModelConfig>| {
+        model
+            .unwrap()
+            .max_output_tokens
+            .map(std::num::NonZeroU32::get)
+    };
+    assert_eq!(limit(unset.main), Some(32_000));
+    assert_eq!(limit(unset.small), None);
+
+    let set = env([("GNOMON_MODELS__SMALL__MAX_OUTPUT_TOKENS", "500")]);
+    let set = Config::from_value(limited.clone(), set).unwrap().models;
+    assert_eq!(limit(set.small), Some(500));
+
+    // A limit of no tokens would cut every reply off.
+    limited["models"]["main"]["max_output_tokens"] = json!(0);
+    let error = error_of(limited, Vec::new());
+    assert!(error.contains("models.main.max_output_tokens"), "{error}");
+}
+
 /// Run by the next test in a process of its own, with the environment it
 /// reads. On its own it does nothing.
 #[test]
