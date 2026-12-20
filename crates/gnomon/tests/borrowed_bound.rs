@@ -1,0 +1,717 @@
+//! Borrowed bounds (ADR-0058, #598): `gnomon.write_edge_borrowing` takes a
+//! bound of a current Version from the Episodes that stated it, and records
+//! one bound statement for each, owned by that Episode. The Pipeline does not
+//! call it yet, so the tests call it through SQL as a caller does, and read
+//! the Edge through the Store before and after an Erasure or an Episode
+//! Retraction of the supplier.
+
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use gnomon::{
+    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EdgeVersion, EpisodeId, KindOf, MergeRule,
+    NewEdge, NewEpisode, NewKind, NewNode, NodeId, Patch, Precision, ROOT_EDGE_KIND,
+    ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime, VersionId,
+};
+use jiff::Timestamp;
+use serde_json::{Map, Value, json};
+use support::TestDb;
+use tokio_postgres::types::Type;
+
+const SCOPE: &str = "support";
+
+/// The instants the reads below look at.
+const YEARS: [i16; 7] = [2016, 2018, 2020, 2021, 2023, 2024, 2030];
+
+fn at(y: i16) -> Timestamp {
+    support::utc(y, 1, 1)
+}
+
+fn span(from: Option<i16>, to: Option<i16>) -> ValidTime {
+    ValidTime {
+        from: from.map_or(Bound::Unknown, |y| Bound::At(at(y))),
+        to: to.map_or(Bound::Unknown, |y| Bound::At(at(y))),
+    }
+}
+
+fn year(y: i16) -> Bound {
+    Bound::Period {
+        at: at(y),
+        precision: Precision::Year,
+    }
+}
+
+fn verb(v: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("verb".into(), json!(v));
+    m
+}
+
+/// One side of a Version, as the borrow argument names it.
+fn side(v: VersionId, side: &str) -> Value {
+    json!({ "version": v.0.to_string(), "side": side })
+}
+
+struct World {
+    db: TestDb,
+    store: Store,
+    tenant: TenantId,
+    /// A connection as a caller of the Scope, to call the function itself.
+    raw: tokio_postgres::Client,
+}
+
+impl World {
+    async fn new() -> World {
+        let db = TestDb::migrated().await;
+        db.grant_erasure("gnomon_worker").await;
+        db.grant_kind_registration("gnomon_worker").await;
+        let store = Store::connect(&db.login_url(), &support::connect_options())
+            .await
+            .unwrap();
+        let tenant = support::tenant();
+        let raw = db.admin().await;
+        let claims = json!({
+            "role": "authenticated",
+            "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] }
+        })
+        .to_string();
+        raw.batch_execute("set role authenticated; set timezone = 'UTC'")
+            .await
+            .unwrap();
+        raw.query_typed(
+            "select set_config('request.jwt.claims', $1, false)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        World {
+            db,
+            store,
+            tenant,
+            raw,
+        }
+    }
+
+    fn caller(&self) -> gnomon::Caller<'_> {
+        self.store.as_worker(self.tenant, Scope::new(SCOPE), None)
+    }
+
+    async fn episode(&self, reference: i16, authority: i32) -> EpisodeId {
+        self.caller()
+            .record_episode(&NewEpisode {
+                tenant: Some(self.tenant),
+                scope: Scope::new(SCOPE),
+                content: format!("an Episode from {reference}"),
+                reference_time: at(reference),
+                authority: Some(authority),
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn node(&self, episode: EpisodeId) -> NodeId {
+        let mut values = Map::new();
+        values.insert("name".into(), json!("someone"));
+        self.caller()
+            .create_node(
+                &NewNode {
+                    tenant: Some(self.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: ROOT_NODE_KIND.into(),
+                },
+                &Patch::new(episode, ValidTime::UNKNOWN, values),
+            )
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// A root Edge between two new Nodes. An Episode of their own writes the
+    /// Nodes, so no Erasure of `episode` reaches them.
+    async fn edge(&self, episode: EpisodeId, vt: ValidTime) -> EdgeId {
+        self.edge_of(ROOT_EDGE_KIND, episode, vt).await
+    }
+
+    async fn edge_of(&self, kind: &str, episode: EpisodeId, vt: ValidTime) -> EdgeId {
+        let other = self.episode(2000, 0).await;
+        let (source, target) = (self.node(other).await, self.node(other).await);
+        self.caller()
+            .create_edge(
+                &NewEdge {
+                    tenant: Some(self.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: kind.into(),
+                    source,
+                    target,
+                },
+                &Patch::new(episode, vt, verb("works at")),
+            )
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn read(&self, edge: EdgeId, year: i16) -> Option<EdgeVersion> {
+        self.caller()
+            .read_edge(self.tenant, edge, AsOf::current(at(year)))
+            .await
+            .unwrap()
+    }
+
+    /// The years, of those given, at which the Edge holds.
+    async fn holds(&self, edge: EdgeId, years: &[i16]) -> Vec<i16> {
+        let mut out = Vec::new();
+        for &y in years {
+            if self.read(edge, y).await.is_some() {
+                out.push(y);
+            }
+        }
+        out
+    }
+
+    async fn valid_time(&self, edge: EdgeId, year: i16) -> ValidTime {
+        self.read(edge, year).await.unwrap().valid_time
+    }
+
+    async fn start(&self, edge: EdgeId, year: i16) -> Bound {
+        self.valid_time(edge, year).await.from
+    }
+
+    async fn version(&self, edge: EdgeId, year: i16) -> VersionId {
+        self.read(edge, year).await.unwrap().id
+    }
+
+    /// Calls `gnomon.write_edge_borrowing` with the bounds the call states
+    /// itself, as years, and the borrow argument.
+    async fn borrowing(
+        &self,
+        edge: EdgeId,
+        episode: EpisodeId,
+        stated: (Option<i16>, Option<i16>),
+        borrow: Value,
+    ) -> Result<(), tokio_postgres::Error> {
+        let from = stated.0.map(|y| at(y).to_string());
+        let to = stated.1.map(|y| at(y).to_string());
+        self.raw
+            .query_typed(
+                "select status from gnomon.write_edge_borrowing($1, $2, $3, $4::timestamptz, null,
+                     $5::timestamptz, null, $6::jsonb, null, $7::jsonb)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&edge.0, Type::UUID),
+                    (&episode.0, Type::UUID),
+                    (&from, Type::TEXT),
+                    (&to, Type::TEXT),
+                    (&json!({ "verb": "works at" }).to_string(), Type::TEXT),
+                    (&borrow.to_string(), Type::TEXT),
+                ],
+            )
+            .await
+            .map(|_| ())
+    }
+
+    /// A repeat that states no bound: both bounds of the Version held at
+    /// `year` are borrowed.
+    async fn repeat(&self, edge: EdgeId, episode: EpisodeId, year: i16) {
+        let v = self.version(edge, year).await;
+        self.borrowing(
+            edge,
+            episode,
+            (None, None),
+            json!({ "from": side(v, "from"), "to": side(v, "to") }),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn erase(&self, episode: EpisodeId) {
+        self.caller()
+            .erase_episode(self.tenant, episode)
+            .await
+            .unwrap();
+    }
+
+    /// How many rows of the tables that can hold a bound hold the instant of
+    /// `year` as one.
+    async fn rows_holding(&self, year: i16) -> i64 {
+        let admin = self.db.admin().await;
+        let when = at(year).to_string();
+        admin
+            .query_typed(
+                "select (select count(*) from gnomon.contribution
+                           where $1::timestamptz in (valid_from, valid_to))
+                      + (select count(*) from gnomon.bound_statement where bound_at = $1::timestamptz)
+                      + (select count(*) from gnomon.statement
+                           where $1::timestamptz in (valid_from, valid_to))
+                      + (select count(*) from gnomon.version
+                           where $1::timestamptz in (valid_from, valid_to))",
+                &[(&when, Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    }
+
+    /// The Episodes that own a borrowed bound statement, and its side. Each
+    /// Contribution of the write that borrowed has a row for each of them.
+    async fn borrowed(&self) -> Vec<(EpisodeId, String)> {
+        let admin = self.db.admin().await;
+        admin
+            .query_typed(
+                "select distinct episode_id, side from gnomon.bound_statement
+                 where borrowed order by episode_id, side",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (EpisodeId(r.get(0)), r.get(1)))
+            .collect()
+    }
+}
+
+/// The refusal a call got, as the message of its error.
+fn refusal(result: Result<(), tokio_postgres::Error>) -> String {
+    let err = result.unwrap_err();
+    assert_eq!(err.code().map(|c| c.code()), Some("9GW01"), "{err:?}");
+    err.as_db_error().unwrap().message().to_owned()
+}
+
+#[tokio::test]
+async fn an_erasure_of_the_episode_that_stated_the_start_leaves_the_start_unknown() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    // Both Episodes stand, so the start is what Episode 1 stated.
+    assert_eq!(w.holds(edge, &YEARS).await, [2020, 2021, 2023, 2024, 2030]);
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+
+    w.erase(e1).await;
+    assert_eq!(w.holds(edge, &YEARS).await, YEARS);
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+    assert_eq!(w.rows_holding(2019).await, 0);
+    assert_eq!(w.borrowed().await, []);
+}
+
+#[tokio::test]
+async fn a_retract_episode_of_the_supplier_does_the_same() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.caller().retract_episode(w.tenant, e1).await.unwrap();
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+    assert_eq!(w.holds(edge, &YEARS).await, YEARS);
+}
+
+#[tokio::test]
+async fn the_end_is_borrowed_the_same_way_and_keeps_its_precision() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w
+        .edge(
+            e1,
+            ValidTime {
+                from: year(2019),
+                to: year(2025),
+            },
+        )
+        .await;
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(
+        w.valid_time(edge, 2020).await,
+        ValidTime {
+            from: year(2019),
+            to: year(2025)
+        }
+    );
+    w.erase(e1).await;
+    assert_eq!(w.valid_time(edge, 2020).await, ValidTime::UNKNOWN);
+}
+
+/// While every Episode stands a borrow reads as copying the Version's Valid
+/// time into the repeat does.
+#[tokio::test]
+async fn while_every_episode_stands_a_borrow_reads_as_a_copy() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let vt = ValidTime {
+        from: year(2019),
+        to: Bound::At(at(2025)),
+    };
+    let (copied, borrowed) = (w.edge(e1, vt).await, w.edge(e1, vt).await);
+    let held = w.read(copied, 2020).await.unwrap();
+    w.caller()
+        .write_edge(
+            w.tenant,
+            copied,
+            &Patch::new(e2, held.valid_time, verb("works at")),
+        )
+        .await
+        .unwrap();
+    w.repeat(borrowed, e3, 2020).await;
+    for y in YEARS {
+        let (a, b) = (w.read(copied, y).await, w.read(borrowed, y).await);
+        assert_eq!(
+            a.map(|v| (v.valid_time, v.values, v.uncertain)),
+            b.map(|v| (v.valid_time, v.values, v.uncertain)),
+            "{y}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bound_two_episodes_state_stays_while_either_remains() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2019, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    // Episode 3 states the same start.
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e3, span(Some(2019), None), Map::new()),
+        )
+        .await
+        .unwrap();
+    w.repeat(edge, e2, 2020).await;
+    // One borrowed bound for each of the two Episodes.
+    assert_eq!(
+        w.borrowed().await,
+        [(e1, "from".to_owned()), (e3, "from".to_owned())]
+    );
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.erase(e3).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+    assert_eq!(w.rows_holding(2019).await, 0);
+}
+
+#[tokio::test]
+async fn a_real_bound_statement_moves_the_bound_and_outlasts_the_supplier() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2023, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    let version = w.version(edge, 2023).await;
+    w.caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode: e3,
+                version,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2021)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.holds(edge, &YEARS).await, [2021, 2023, 2024, 2030]);
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2023).await, Bound::At(at(2021)));
+    // Without the statement the borrowed bound is gone with its supplier.
+    w.erase(e3).await;
+    assert_eq!(w.start(edge, 2023).await, Bound::Unknown);
+}
+
+#[tokio::test]
+async fn a_real_statement_of_a_lower_authority_still_beats_the_borrowed_bound() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 3).await,
+        w.episode(2020, 3).await,
+        w.episode(2023, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    let version = w.version(edge, 2023).await;
+    w.caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode: e3,
+                version,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2021)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.start(edge, 2023).await, Bound::At(at(2021)));
+}
+
+#[tokio::test]
+async fn a_ranked_kind_never_holds_a_borrowed_bound() {
+    let w = World::new().await;
+    w.caller()
+        .register_kind(&NewKind {
+            tenant: Some(w.tenant),
+            name: "employs".into(),
+            of: KindOf::Edge {
+                source: vec![ROOT_NODE_KIND.into()],
+                target: vec![ROOT_NODE_KIND.into()],
+            },
+            parent: None,
+            properties: json!({ "type": "object", "properties": { "verb": { "type": "string" } } }),
+            search: vec![],
+        })
+        .await
+        .unwrap();
+    w.caller()
+        .set_merge_rule(w.tenant, "employs", MergeRule::Ranked)
+        .await
+        .unwrap();
+    // The repeating Episode outranks the one that stated the start, so a
+    // ranked merge would hold a bound statement of the lower one.
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 5).await,
+        w.episode(2022, 9).await,
+    );
+    let edge = w.edge_of("employs", e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    // A statement of an end recomputes the Edge over all time, so the merge
+    // judges the borrowed bound again. The write itself recomputes only the
+    // Valid time the borrow leaves.
+    let version = w.version(edge, 2020).await;
+    w.caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode: e3,
+                version,
+                side: BoundSide::End,
+                bound: Bound::At(at(2025)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.valid_time(edge, 2020).await, span(Some(2019), Some(2025)));
+    w.erase(e1).await;
+    assert_eq!(w.valid_time(edge, 2020).await, span(None, Some(2025)));
+}
+
+#[tokio::test]
+async fn a_bound_the_repeating_episode_states_itself_is_its_own() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    let v = w.version(edge, 2020).await;
+    // Episode 2 also says "since 2019" and borrows only the end.
+    w.borrowing(edge, e2, (Some(2019), None), json!({ "to": side(v, "to") }))
+        .await
+        .unwrap();
+    assert!(w.borrowed().await.is_empty());
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+}
+
+#[tokio::test]
+async fn a_side_the_call_states_is_not_borrowed_even_when_the_borrow_names_it() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    let v = w.version(edge, 2020).await;
+    // Episode 2 states a start of its own, 2021, and names the Version's.
+    w.borrowing(
+        edge,
+        e2,
+        (Some(2021), None),
+        json!({ "from": side(v, "from") }),
+    )
+    .await
+    .unwrap();
+    assert!(w.borrowed().await.is_empty());
+    assert_eq!(w.start(edge, 2023).await, Bound::At(at(2019)));
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2023).await, Bound::At(at(2021)));
+}
+
+#[tokio::test]
+async fn an_unknown_bound_leaves_nothing_to_borrow() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(None, Some(2025))).await;
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+    assert_eq!(w.valid_time(edge, 2020).await, span(None, Some(2025)));
+}
+
+/// A bound a Version holds can be an older Edge's end, taken from where
+/// another Edge's Version starts.
+#[tokio::test]
+async fn a_bound_is_borrowed_from_a_version_of_another_edge() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let newer = w.edge(e1, span(Some(2019), None)).await;
+    let older = w.edge(e2, span(Some(2016), Some(2017))).await;
+    let v = w.version(newer, 2020).await;
+    w.borrowing(
+        older,
+        e2,
+        (Some(2016), None),
+        json!({ "to": side(v, "from") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.holds(older, &YEARS).await, [2016, 2018]);
+    w.erase(e1).await;
+    assert_eq!(w.holds(older, &YEARS).await, YEARS);
+    assert_eq!(w.rows_holding(2019).await, 0);
+}
+
+#[tokio::test]
+async fn a_call_that_names_no_side_of_a_current_version_is_refused() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), Some(2025))).await;
+    let v = w.version(edge, 2020).await;
+    let unknown = VersionId(uuid::Uuid::new_v4());
+    for (borrow, why) in [
+        (json!({ "to": side(v, "end") }), "a bad side"),
+        (
+            json!({ "to": side(v, "start") }),
+            "a side that is not a bound",
+        ),
+        (json!({ "to": { "version": v.0.to_string() } }), "no side"),
+        (json!({ "to": { "side": "to" } }), "no Version"),
+        (json!({ "to": side(unknown, "to") }), "no such Version"),
+        (
+            json!({ "to": { "version": "not an id", "side": "to" } }),
+            "no Version id",
+        ),
+        (json!({ "sideways": side(v, "to") }), "an unknown bound"),
+        (json!({}), "nothing"),
+        (json!(null), "null"),
+        (json!([side(v, "to")]), "a list"),
+    ] {
+        let message = refusal(w.borrowing(edge, e2, (None, None), borrow).await);
+        assert!(message.contains("a borrowed bound"), "{why}: {message}");
+    }
+    assert_eq!(w.holds(edge, &YEARS).await, [2020, 2021, 2023, 2024]);
+    assert!(w.borrowed().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_version_that_is_no_longer_current_is_refused() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    let before = w.version(edge, 2020).await;
+    // A later write closes the Version and opens another.
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e3, span(Some(2019), None), verb("leads")),
+        )
+        .await
+        .unwrap();
+    assert_ne!(w.version(edge, 2020).await, before);
+    let message = refusal(
+        w.borrowing(
+            edge,
+            e2,
+            (None, None),
+            json!({ "from": side(before, "from") }),
+        )
+        .await,
+    );
+    assert!(message.contains("current Version"), "{message}");
+}
+
+#[tokio::test]
+async fn a_version_whose_bound_no_episode_states_is_refused() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    let v = w.version(edge, 2020).await;
+    // A Version that says 2018 where every Contribution says 2019.
+    let admin = w.db.admin().await;
+    admin
+        .batch_execute("set session_replication_role = replica")
+        .await
+        .unwrap();
+    admin
+        .query_typed(
+            "update gnomon.version set valid_from = $1::timestamptz where id = $2",
+            &[(&at(2018).to_string(), Type::TEXT), (&v.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    let message = refusal(
+        w.borrowing(edge, e2, (None, None), json!({ "from": side(v, "from") }))
+            .await,
+    );
+    assert!(message.contains("no Episode states"), "{message}");
+    assert!(w.borrowed().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_call_that_leaves_an_empty_valid_time_is_refused() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), Some(2021))).await;
+    let v = w.version(edge, 2020).await;
+    // A start of 2022 stated, and the end of 2021 borrowed.
+    let message = refusal(
+        w.borrowing(edge, e2, (Some(2022), None), json!({ "to": side(v, "to") }))
+            .await,
+    );
+    assert!(message.contains("is empty"), "{message}");
+    // The end of 2021 stated, and the start of 2019 borrowed from a Version
+    // that starts later.
+    let later = w.edge(e3, span(Some(2024), None)).await;
+    let l = w.version(later, 2030).await;
+    let message = refusal(
+        w.borrowing(
+            edge,
+            e2,
+            (None, Some(2021)),
+            json!({ "from": side(l, "from") }),
+        )
+        .await,
+    );
+    assert!(message.contains("is empty"), "{message}");
+    // Both borrowed: the start of 2024 and the end of 2021.
+    let message = refusal(
+        w.borrowing(
+            edge,
+            e2,
+            (None, None),
+            json!({ "from": side(l, "from"), "to": side(v, "to") }),
+        )
+        .await,
+    );
+    assert!(message.contains("is empty"), "{message}");
+    assert_eq!(w.holds(edge, &YEARS).await, [2020]);
+    assert!(w.borrowed().await.is_empty());
+}

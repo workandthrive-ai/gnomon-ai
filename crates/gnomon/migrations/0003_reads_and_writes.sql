@@ -964,7 +964,11 @@ create function gnomon.bound_statement_check_insert() returns trigger
     new.bound_at := gnomon.period_start(new.bound_at, new.bound_precision);
     new.kind := gnomon.classify_bound(
       earlier.bound_at, earlier.bound_precision, new.bound_at, new.bound_precision);
-    if new.kind = 'unchanged' then
+    if new.borrowed then
+      -- Each Episode that stated the instant gets a row for it, so the second
+      -- row gives the bound the first one gave.
+      new.kind := 'refinement';
+    elsif new.kind = 'unchanged' then
       raise exception using errcode = '9GW01',
         message = 'the statement gives the bound the Contribution already has';
     end if;
@@ -1352,8 +1356,10 @@ create function gnomon.held_bound_groups(
 -- check judges a new statement against the bound the merge uses (#181),
 -- and the groups `gnomon.held_bound_groups` holds (#182). Each statement is
 -- judged under the rule it recorded, and the latest recorded one that counts
--- orders them (ADR-0055). The order of the bound statements is the merge's:
--- keep it in step with `gnomon.merge_candidates` and `gnomon.state_bound_of`.
+-- orders them (ADR-0055). A borrowed bound counts under any rule and is held
+-- never, and ranks below every other bound statement, the finest precision
+-- first (ADR-0058). The order of the bound statements is the merge's: keep it
+-- in step with `gnomon.merge_candidates` and `gnomon.state_bound_of`.
 create function gnomon.contribution_bound(
   p_tenant_id uuid,
   p_contribution_id bigint,
@@ -1376,8 +1382,8 @@ create function gnomon.contribution_bound(
       select x.bound_at, x.bound_precision
       from (
         select x.id, x.bound_at, x.bound_precision, x.episode_reference_time, x.recorded_at,
-               coalesce(se.authority, 0) as auth,
-               first_value(x.merge_rule) over (order by x.recorded_at desc, x.id desc)
+               x.borrowed, coalesce(se.authority, 0) as auth,
+               first_value(x.merge_rule) over (order by x.borrowed, x.recorded_at desc, x.id desc)
                  = 'ranked' as ranked
         from gnomon.bound_statement x
         join gnomon.episode se on se.tenant_id = x.tenant_id and se.id = x.episode_id
@@ -1386,12 +1392,13 @@ create function gnomon.contribution_bound(
           and not exists (select from gnomon.episode_retraction er
                           where er.tenant_id = x.tenant_id and er.episode_id = x.episode_id
                             and er.recorded_at <= transaction_timestamp())
-          and (x.merge_rule <> 'ranked'
+          and (x.borrowed or x.merge_rule <> 'ranked'
                or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                    and x.statement_group <> all (h.groups)))
         offset 0
       ) x
-      order by case when x.ranked then x.auth else 0 end desc,
+      order by x.borrowed, case when x.borrowed then x.bound_precision end desc,
+               case when x.ranked then x.auth else 0 end desc,
                case when x.ranked then x.episode_reference_time end desc nulls last,
                case when x.ranked then x.recorded_at end desc nulls last,
                x.id desc
@@ -1649,8 +1656,8 @@ create function gnomon.state_bound_of(
         select b.bound_at, b.bound_precision
         from (
           select b.id, b.bound_at, b.bound_precision, b.episode_reference_time, b.recorded_at,
-                 coalesce(se.authority, 0) as auth,
-                 first_value(b.merge_rule) over (order by b.recorded_at desc, b.id desc)
+                 b.borrowed, coalesce(se.authority, 0) as auth,
+                 first_value(b.merge_rule) over (order by b.borrowed, b.recorded_at desc, b.id desc)
                    = 'ranked' as ranked
           from gnomon.bound_statement b
           join gnomon.episode se on se.tenant_id = b.tenant_id and se.id = b.episode_id
@@ -1659,12 +1666,13 @@ create function gnomon.state_bound_of(
             and not exists (select from gnomon.episode_retraction r
                             where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
                               and r.recorded_at <= t)
-            and (b.merge_rule <> 'ranked'
+            and (b.borrowed or b.merge_rule <> 'ranked'
                  or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                      and b.statement_group <> all (v_held)))
           offset 0
         ) b
-        order by case when b.ranked then b.auth else 0 end desc,
+        order by b.borrowed, case when b.borrowed then b.bound_precision end desc,
+                 case when b.ranked then b.auth else 0 end desc,
                  case when b.ranked then b.episode_reference_time end desc nulls last,
                  case when b.ranked then b.recorded_at end desc nulls last,
                  b.id desc
@@ -2110,6 +2118,91 @@ create trigger statement_check_insert before insert on gnomon.statement
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.statement_check_insert();
 
+-- Records on the Contributions `p_contributions` that their `p_side` bound is
+-- `p_bound`, borrowed from every Episode that states that instant for the
+-- Node or Edge `p_source_id` (ADR-0058): one bound statement for each
+-- Episode and Contribution, owned by that Episode. A Contribution of the
+-- source counts as stating the instant when its own bound, or the bound
+-- statement the merge takes for it, is the instant, on either side, because
+-- a Version begins where a Contribution ends as well as where one begins
+-- (see `gnomon.state_bound_of`). An Episode that supplied it on two
+-- Contributions, or in two precisions, supplies one bound with the finest
+-- precision. It refuses a bound that no Episode states.
+create function gnomon.borrow_bound(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_is_edge boolean,
+  p_contributions bigint[],
+  p_side text,
+  p_bound timestamptz,
+  p_rule gnomon.merge_rule,
+  p_source_id uuid
+) returns void
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    t constant timestamptz := transaction_timestamp();
+    n bigint;
+  begin
+    with counting as (
+      select c.* from gnomon.contribution c
+      where c.tenant_id = p_tenant_id and c.scope = p_scope and c.versioned_id = p_source_id
+        and c.recorded_at <= t and c.id <> all (p_contributions)
+        and not exists (select from gnomon.episode_retraction r
+                        where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+                          and r.recorded_at <= t)
+    ), there as (
+      select c.id, s.side, c.episode_id, c.episode_reference_time, c.episode_recorded_at,
+             case s.side when 'from' then c.valid_from else c.valid_to end as own_at,
+             case s.side when 'from' then c.valid_from_precision
+                         else c.valid_to_precision end as own_precision
+      from counting c
+      cross join (values ('from'), ('to')) s(side)
+      cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, s.side) e
+      where e.bound_at = p_bound
+    ), suppliers as (
+      select x.episode_id, x.episode_reference_time, x.episode_recorded_at,
+             x.own_precision as precision
+      from there x where x.own_at = p_bound
+      union all
+      select b.episode_id, b.episode_reference_time, b.episode_recorded_at, b.bound_precision
+      from there x
+      join gnomon.bound_statement b
+        on b.tenant_id = p_tenant_id and b.contribution_id = x.id and b.side = x.side
+      join gnomon.episode se on se.tenant_id = b.tenant_id and se.id = b.episode_id
+      join gnomon.episode ce on ce.tenant_id = p_tenant_id and ce.id = x.episode_id
+      where b.bound_at = p_bound and b.recorded_at <= t
+        and (b.borrowed or b.merge_rule <> 'ranked'
+             or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
+                 and b.statement_group <> all (
+                   gnomon.held_bound_groups(p_tenant_id, p_scope, p_source_id, t))))
+        and not exists (select from gnomon.episode_retraction r
+                        where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+                          and r.recorded_at <= t)
+    ), one_each as (
+      select s.episode_id, s.episode_reference_time, s.episode_recorded_at,
+             max(s.precision) as precision
+      from suppliers s group by 1, 2, 3
+    )
+    insert into gnomon.bound_statement (
+      tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, bound_at,
+      bound_precision, episode_reference_time, episode_recorded_at, merge_rule, borrowed
+    )
+    select p_tenant_id, p_scope,
+           case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
+           s.episode_id, c.id, p_side, p_bound, s.precision, s.episode_reference_time,
+           s.episode_recorded_at, p_rule, true
+    from one_each s cross join unnest(p_contributions) c(id)
+    order by s.episode_id, c.id;
+    get diagnostics n = row_count;
+    if n = 0 then
+      raise exception using errcode = '9GW01',
+        message = format('no Episode states the %s bound %s that the write borrows', p_side, p_bound);
+    end if;
+  end
+  $$;
+
 -- Writes a patch of property values for a Node or an Edge, and records it as a Correction when `p_kind` is
 -- 'correction': a statement row, and the Contributions name it. A Correction
 -- needs a current Version over the Valid time it states, because it
@@ -2126,7 +2219,13 @@ create function gnomon.write_patch_as(
   p_valid_to_precision text,
   p_values jsonb,
   p_places jsonb,
-  p_kind text
+  p_kind text,
+  -- {"from": {"version": id, "side": "from"|"to"}, "to": {...}}: the bounds
+  -- the write takes from a current Version of the Scope instead of stating
+  -- them (ADR-0058). Null for a write that borrows none. Only a write that
+  -- is no Correction borrows. A side the write states is its own and is not
+  -- borrowed.
+  p_borrow jsonb default null
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -2145,6 +2244,11 @@ create function gnomon.write_patch_as(
     v_rule gnomon.merge_rule;
     v_statement bigint;
     step record;
+    v_new bigint[];
+    v_from_at timestamptz;
+    v_to_at timestamptz;
+    v_from_source uuid;
+    v_to_source uuid;
   begin
     if p_episode_id is null then
       raise exception using errcode = '9GW01',
@@ -2217,6 +2321,60 @@ create function gnomon.write_patch_as(
       into v_scope, v_reference_time, v_recorded_at, v_rule
       from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
 
+    -- The bounds to borrow, read before the write changes anything. Each
+    -- names a side of a current Version of the Scope, which may be one of
+    -- another Node or Edge. A side the write states itself is not borrowed.
+    if p_borrow is not null then
+      if jsonb_typeof(p_borrow) <> 'object' or p_borrow = '{}'
+        or exists (select from jsonb_each(p_borrow) b where b.key not in ('from', 'to'))
+        or exists (
+          select from jsonb_each(p_borrow) b
+          where jsonb_typeof(b.value) <> 'object'
+            or coalesce(b.value ->> 'side', '') not in ('from', 'to')
+            or coalesce(b.value ->> 'version', '')
+               !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        )
+      then
+        raise exception using errcode = '9GW01',
+          message = 'a borrowed bound is {"from" or "to": {"version": id, "side": "from" or "to"}}';
+      end if;
+      if p_kind is not null then
+        raise exception using errcode = '9GW01',
+          message = 'a Correction borrows no bound';
+      end if;
+      select case p_borrow -> 'from' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
+             x.versioned_id
+        into v_from_at, v_from_source
+        from gnomon.version x
+        where p_borrow ? 'from' and x.tenant_id = p_tenant_id and x.scope = v_scope
+          and x.id = (p_borrow -> 'from' ->> 'version')::uuid and x.recorded_to = 'infinity';
+      select case p_borrow -> 'to' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
+             x.versioned_id
+        into v_to_at, v_to_source
+        from gnomon.version x
+        where p_borrow ? 'to' and x.tenant_id = p_tenant_id and x.scope = v_scope
+          and x.id = (p_borrow -> 'to' ->> 'version')::uuid and x.recorded_to = 'infinity';
+      if (p_borrow ? 'from' and v_from_source is null) or (p_borrow ? 'to' and v_to_source is null)
+      then
+        raise exception using errcode = '9GW01',
+          message = 'a borrowed bound names a side of a current Version of the Scope';
+      end if;
+      -- The instant a side takes, if it takes one: a Version's unknown bound
+      -- leaves nothing to borrow.
+      if p_valid_from is not null or v_from_at = '-infinity' then
+        v_from_at := null;
+      end if;
+      if p_valid_to is not null or v_to_at = 'infinity' then
+        v_to_at := null;
+      end if;
+      -- The bounds taken with the bounds stated leave a Valid time.
+      if coalesce(v_from_at, vf) >= coalesce(v_to_at, vt) then
+        raise exception using errcode = '9GW01',
+          message = format('the Valid time [%s, %s) is empty',
+                           coalesce(v_from_at, vf), coalesce(v_to_at, vt));
+      end if;
+    end if;
+
     if p_kind = 'correction' then
       if not exists (
         select from gnomon.version x
@@ -2239,22 +2397,40 @@ create function gnomon.write_patch_as(
 
     -- In property order, so the first refused value is the same on every
     -- host.
-    insert into gnomon.contribution (
-      tenant_id, scope, node_id, edge_id, episode_id, property, value, place,
-      valid_from, valid_from_precision, valid_to, valid_to_precision,
-      episode_reference_time, episode_recorded_at, statement_id, merge_rule
+    with inserted as (
+      insert into gnomon.contribution (
+        tenant_id, scope, node_id, edge_id, episode_id, property, value, place,
+        valid_from, valid_from_precision, valid_to, valid_to_precision,
+        episode_reference_time, episode_recorded_at, statement_id, merge_rule
+      )
+      select p_tenant_id, v_scope,
+             case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
+             p_episode_id, x.key, x.value, p_places ->> x.key,
+             vf, vfp, vt, vtp, v_reference_time, v_recorded_at, v_statement, v_rule
+      from (
+        select e.key, e.value from jsonb_each(v_values) e
+        union all
+        select b.property, 'true'::jsonb from gnomon.edge_builtin_rules() b
+          where p_is_edge and not v_values ? b.property
+      ) x
+      order by x.key
+      returning id
     )
-    select p_tenant_id, v_scope,
-           case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-           p_episode_id, x.key, x.value, p_places ->> x.key,
-           vf, vfp, vt, vtp, v_reference_time, v_recorded_at, v_statement, v_rule
-    from (
-      select e.key, e.value from jsonb_each(v_values) e
-      union all
-      select b.property, 'true'::jsonb from gnomon.edge_builtin_rules() b
-        where p_is_edge and not v_values ? b.property
-    ) x
-    order by x.key;
+    select array_agg(i.id) into v_new from inserted i;
+
+    -- The Contributions state no bound a side borrows. The bound statements
+    -- of the Episodes that stated the instant give it, and the recompute
+    -- covers the Valid time they leave.
+    if v_from_at is not null then
+      perform gnomon.borrow_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, v_new, 'from', v_from_at, v_rule, v_from_source);
+      vf := v_from_at;
+    end if;
+    if v_to_at is not null then
+      perform gnomon.borrow_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, v_new, 'to', v_to_at, v_rule, v_to_source);
+      vt := v_to_at;
+    end if;
 
     select * into step from gnomon.recompute_versions(p_tenant_id, p_id, p_is_edge, vf, vt);
     status := case when step.changed then 'written' else 'unchanged' end;
@@ -2305,6 +2481,40 @@ create function gnomon.write_edge(
     from gnomon.write_patch(
       p_tenant_id, p_edge_id, true, p_episode_id, p_valid_from, p_valid_from_precision,
       p_valid_to, p_valid_to_precision, p_values, p_places) w
+  $$;
+
+-- Writes a patch of property values for an Edge, as `gnomon.write_edge` does,
+-- and takes the bounds `p_borrow` names from the Episodes that stated them
+-- (ADR-0058). `p_borrow` is {"from": B, "to": B}, with at least one of them,
+-- where B is {"version": id, "side": "from" or "to"}: the bound of that side
+-- of a current Version of the Edge's Scope becomes the Edge's start or end.
+-- The Store works out which Episodes stated the instant, and records one
+-- borrowed bound for each, so erasing or retracting every one of them leaves
+-- the bound unstated. A side the patch states itself is its own, stored on
+-- the write's Contributions, and is not borrowed. A Version side that is
+-- unknown leaves nothing to borrow. It refuses a side that is neither "from"
+-- nor "to", a Version that is not a current Version of the Scope, a bound
+-- that no Episode states and a Valid time that is empty.
+create function gnomon.write_edge_borrowing(
+  p_tenant_id uuid,
+  p_edge_id uuid,
+  p_episode_id uuid,
+  p_valid_from timestamptz,
+  p_valid_from_precision text,
+  p_valid_to timestamptz,
+  p_valid_to_precision text,
+  p_values jsonb,
+  p_places jsonb,
+  p_borrow jsonb
+) returns table (status text, recorded_at timestamptz, versions uuid[])
+  language sql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+    select gnomon.require_read_committed();
+    select w.status, w.recorded_at, w.versions
+    from gnomon.write_patch_as(
+      p_tenant_id, p_edge_id, true, p_episode_id, p_valid_from, p_valid_from_precision,
+      p_valid_to, p_valid_to_precision, p_values, p_places, null,
+      coalesce(p_borrow, 'null'::jsonb)) w
   $$;
 
 -- Writes a patch of property values for a Node.
@@ -2871,7 +3081,8 @@ create function gnomon.merge_candidates(
     -- count, the latest recorded one's rule orders them: under ranked merge
     -- by Authority, Reference time and Recorded time, else the latest wins.
     -- A held statement, or one of a retracted Episode, does not choose that
-    -- rule. The order of the bound statements is shared with
+    -- rule. A borrowed bound counts under any rule, is never held and ranks
+    -- below every other statement, the finest precision first (ADR-0058). The order of the bound statements is shared with
     -- `gnomon.contribution_bound` and `gnomon.state_bound_of`: keep the
     -- three in step.
     --
@@ -2899,20 +3110,21 @@ create function gnomon.merge_candidates(
           select s.bound_at, s.bound_precision
           from (
             select s.id, s.bound_at, s.bound_precision, s.episode_reference_time, s.recorded_at,
-                   coalesce(se.authority, 0) as auth,
-                   first_value(s.merge_rule) over (order by s.recorded_at desc, s.id desc)
+                   s.borrowed, coalesce(se.authority, 0) as auth,
+                   first_value(s.merge_rule) over (order by s.borrowed, s.recorded_at desc, s.id desc)
                      = 'ranked' as ranked
             from gnomon.bound_statement s
             join gnomon.episode se on se.tenant_id = s.tenant_id and se.id = s.episode_id
             where s.tenant_id = c.tenant_id and s.contribution_id = c.id and s.side = 'from'
               and s.recorded_at <= t
               and s.id <> all (ignored_bounds)
-              and (s.merge_rule <> 'ranked'
+              and (s.borrowed or s.merge_rule <> 'ranked'
                    or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                        and s.statement_group <> all (held_groups)))
             offset 0
           ) s
-          order by case when s.ranked then s.auth else 0 end desc,
+          order by s.borrowed, case when s.borrowed then s.bound_precision end desc,
+                   case when s.ranked then s.auth else 0 end desc,
                    case when s.ranked then s.episode_reference_time end desc nulls last,
                    case when s.ranked then s.recorded_at end desc nulls last,
                    s.id desc
@@ -2922,20 +3134,21 @@ create function gnomon.merge_candidates(
           select s.bound_at, s.bound_precision
           from (
             select s.id, s.bound_at, s.bound_precision, s.episode_reference_time, s.recorded_at,
-                   coalesce(se.authority, 0) as auth,
-                   first_value(s.merge_rule) over (order by s.recorded_at desc, s.id desc)
+                   s.borrowed, coalesce(se.authority, 0) as auth,
+                   first_value(s.merge_rule) over (order by s.borrowed, s.recorded_at desc, s.id desc)
                      = 'ranked' as ranked
             from gnomon.bound_statement s
             join gnomon.episode se on se.tenant_id = s.tenant_id and se.id = s.episode_id
             where s.tenant_id = c.tenant_id and s.contribution_id = c.id and s.side = 'to'
               and s.recorded_at <= t
               and s.id <> all (ignored_bounds)
-              and (s.merge_rule <> 'ranked'
+              and (s.borrowed or s.merge_rule <> 'ranked'
                    or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
                        and s.statement_group <> all (held_groups)))
             offset 0
           ) s
-          order by case when s.ranked then s.auth else 0 end desc,
+          order by s.borrowed, case when s.borrowed then s.bound_precision end desc,
+                   case when s.ranked then s.auth else 0 end desc,
                    case when s.ranked then s.episode_reference_time end desc nulls last,
                    case when s.ranked then s.recorded_at end desc nulls last,
                    s.id desc
