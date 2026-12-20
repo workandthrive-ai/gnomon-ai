@@ -231,6 +231,7 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 - A callback runs on your language's event loop. A slow or blocking callback holds up the other work on that loop, and the stage that called it.
 - Every callback call runs under a deadline. A callback that has not returned by then is cut off and counts as a network error, which the Pipeline retries within its attempt budget. Neither binding can stop your function: it runs to its end, and its result is not read. So make the function stop its own work, for example with its HTTP client's timeout.
 - What a callback raises becomes a typed error by the same rules as a built-in adapter's failure: an error with HTTP status 429 or 5xx is retried, and other statuses and refusals are not.
+- What a model says about why it refused can repeat the Episode, so gnomon stores it nowhere: the stage record holds the code `model.refused`. Printing a `ModelError` or a `CallbackError`, with `Display` or `Debug`, leaves those words out. `ModelError::Refused` shows the vendor's category, such as `cyber`, when it is an identifier. A Rust caller that holds the error can read the words from its `words` field. A reason you give `ModelRefused` in a binding is dropped with the error.
 
 ## Search on a Node with many Edges
 

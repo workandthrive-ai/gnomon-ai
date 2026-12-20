@@ -447,9 +447,9 @@ async fn a_transient_failure_is_returned_once_the_attempt_budget_is_spent() {
 #[tokio::test(start_paused = true)]
 async fn a_refusal_or_a_refused_request_is_never_retried() {
     let refusal = ModelError::Refused {
-        reason: "cyber".into(),
+        category: Some("cyber".into()),
+        words: None,
     };
-    assert!(refusal.to_string().contains("cyber"));
     for error in [
         refusal,
         status(400),

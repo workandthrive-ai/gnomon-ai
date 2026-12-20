@@ -463,7 +463,8 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
 async fn a_refusal_is_never_retried() {
     let w = World::new().await;
     let model = Script::failing(|| ModelError::Refused {
-        reason: "no".into(),
+        category: None,
+        words: None,
     });
     let p = pipeline(&model, fast(), settings());
     let episode = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
@@ -845,7 +846,8 @@ async fn the_worker_loop_adds_up_what_each_call_ran() {
         Box::pin(async move {
             if refused {
                 return Err(ModelError::Refused {
-                    reason: "no".into(),
+                    category: None,
+                    words: None,
                 });
             }
             if flaky {

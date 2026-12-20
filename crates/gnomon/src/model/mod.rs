@@ -145,10 +145,10 @@ pub struct ReplyUsage {
 
 /// Why a call to a chat model failed.
 ///
-/// An error leaves out what the model and its vendor wrote, because it can
-/// repeat the Episode or the key that was sent. The exceptions are a status's
-/// code, which is only ever an identifier, and a refusal's reason, which must
-/// not be logged.
+/// Printing an error, with `Display` or `Debug`, leaves out what the model and
+/// its vendor wrote, because it can repeat the Episode or the key that was
+/// sent. The exceptions are a status's code and a refusal's category, which
+/// the built-in adapters keep only when each is an identifier.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ModelError {
@@ -177,13 +177,15 @@ pub enum ModelError {
     CutOff,
     /// The model, or its vendor's filter, refused to answer. The same request
     /// would be refused again.
-    #[error("the model refused: {reason}")]
+    #[error("the model refused{}", in_brackets(.category))]
     Refused {
-        /// The reason as the vendor gave it: a category, the model's own
-        /// words, or both. Those words can repeat the Episode, so neither
-        /// they nor this error's `Display`, which holds them, go in a log or
-        /// a stage record (ADR-0011).
-        reason: String,
+        /// The vendor's name for why, such as `cyber` or
+        /// `content_policy_violation`, when it gave one that is an
+        /// identifier. `Display` shows it.
+        category: Option<String>,
+        /// What the model or its vendor wrote about the refusal, when it
+        /// wrote anything.
+        words: Option<RefusalWords>,
     },
     /// The reply failed its check, and so did its repair. The violation says
     /// how the repair failed. It names places and rules from the schema.
@@ -220,6 +222,31 @@ impl ModelError {
             ModelError::Status { retry_after, .. } => *retry_after,
             _ => None,
         }
+    }
+}
+
+/// What a model or its vendor wrote about a refusal. It can repeat the
+/// Episode, so it has no `Display`, its `Debug` shows none of it, and gnomon
+/// stores it nowhere (ADR-0011, ADR-0051). Read it with
+/// [`as_str`](RefusalWords::as_str), and keep it out of logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefusalWords(String);
+
+impl RefusalWords {
+    /// The words `words`.
+    pub fn new(words: impl Into<String>) -> RefusalWords {
+        RefusalWords(words.into())
+    }
+
+    /// The words as they were written.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RefusalWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RefusalWords(..)")
     }
 }
 

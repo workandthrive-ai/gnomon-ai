@@ -4,8 +4,8 @@
 use reqwest::header::{HeaderValue, InvalidHeaderValue};
 use serde_json::{Value, json};
 
-use super::http::{ChatApi, HttpRequest, messages, secret, status_error};
-use super::{ModelError, ModelReply, ModelRequest, ReplyUsage, schema};
+use super::http::{ChatApi, HttpRequest, is_identifier, messages, secret, status_error};
+use super::{ModelError, ModelReply, ModelRequest, RefusalWords, ReplyUsage, schema};
 use crate::config::ChatModelConfig;
 
 /// OpenAI's Chat Completions API.
@@ -76,15 +76,19 @@ impl ChatApi for OpenAi {
             return Err(ModelError::UnexpectedResponse("it has no message"));
         };
         let refusal = message.get("refusal").and_then(Value::as_str);
-        if let Some(reason) = refusal.filter(|reason| !reason.is_empty()) {
-            let reason = reason.to_owned();
-            return Err(ModelError::Refused { reason });
+        if let Some(words) = refusal.filter(|words| !words.is_empty()) {
+            return Err(ModelError::Refused {
+                category: None,
+                words: Some(RefusalWords::new(words)),
+            });
         }
         match choice["finish_reason"].as_str() {
             Some("length") => return Err(ModelError::CutOff),
             Some(reason @ "content_filter") => {
-                let reason = reason.to_owned();
-                return Err(ModelError::Refused { reason });
+                return Err(ModelError::Refused {
+                    category: Some(reason.to_owned()),
+                    words: None,
+                });
             }
             // Servers differ in the names they give a finished reply.
             _ => {}
@@ -117,17 +121,25 @@ fn usage(body: &Value) -> Option<ReplyUsage> {
 ///
 /// OpenRouter reports its providers' refusals and its own moderation as
 /// errors. Their messages and `flagged_input` quote the prompt, so only the
-/// names they give are kept.
+/// names they give are kept. Its moderation can give several: the first that
+/// is an identifier is the category, and the words hold them all.
 fn vendor_error(status: Option<u16>, error: &Value) -> ModelError {
     let error_type = &error["metadata"]["error_type"];
-    if let Some(reason @ ("refusal" | "content_policy_violation")) = error_type.as_str() {
-        let reason = reason.to_owned();
-        return ModelError::Refused { reason };
+    if let Some(name @ ("refusal" | "content_policy_violation")) = error_type.as_str() {
+        return ModelError::Refused {
+            category: Some(name.to_owned()),
+            words: None,
+        };
     }
     if let Some(reasons) = error["metadata"]["reasons"].as_array() {
         let reasons: Vec<&str> = reasons.iter().filter_map(Value::as_str).collect();
-        let reason = reasons.join(", ");
-        return ModelError::Refused { reason };
+        return ModelError::Refused {
+            category: reasons
+                .iter()
+                .find(|reason| is_identifier(reason))
+                .map(|&reason| reason.to_owned()),
+            words: (!reasons.is_empty()).then(|| RefusalWords::new(reasons.join(", "))),
+        };
     }
     let own_status = || u16::try_from(error["code"].as_u64()?).ok();
     match status.or_else(own_status) {
@@ -146,7 +158,7 @@ mod tests {
     use crate::model::http::testing::{
         both_sides_of_an_any_of, code_schema, header, kind_schema, request, schema_beside_any_of,
     };
-    use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
+    use crate::model::{Author, Message, ModelError, RefusalWords, ReplyUsage, schema};
 
     fn adapter(key: Option<&str>) -> OpenAi {
         let config = ChatModelConfig {
@@ -797,38 +809,90 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_gives_its_reason_however_the_vendor_reports_it() {
+    fn a_refusal_prints_its_category_and_not_its_words_however_the_vendor_reports_it() {
         let filtered = json!({
             "choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]
         })
         .to_string();
-        for (status, body, reason) in [
+        let openrouter = include_str!("responses/openai/openrouter_refusal.json");
+        for (status, body, printed, category, words) in [
             (
                 200,
                 include_str!("responses/openai/refusal.json"),
-                "I'm sorry, I can't assist with that request.",
+                "the model refused",
+                None,
+                Some("I'm sorry, I can't assist with that request."),
             ),
-            (200, filtered.as_str(), "content_filter"),
+            (
+                200,
+                filtered.as_str(),
+                "the model refused (content_filter)",
+                Some("content_filter"),
+                None,
+            ),
             // Neither repeats the Episode, which both bodies quote.
             (
                 403,
-                include_str!("responses/openai/openrouter_refusal.json"),
-                "refusal",
+                openrouter,
+                "the model refused (refusal)",
+                Some("refusal"),
+                None,
             ),
             (
                 403,
                 include_str!("responses/openai/openrouter_moderation.json"),
-                "violence, harassment",
+                "the model refused (violence)",
+                Some("violence"),
+                Some("violence, harassment"),
             ),
             // After generation starts, the same error comes with a 200.
             (
                 200,
-                include_str!("responses/openai/openrouter_refusal.json"),
-                "refusal",
+                openrouter,
+                "the model refused (refusal)",
+                Some("refusal"),
+                None,
             ),
         ] {
-            let reason = reason.to_owned();
-            assert_eq!(parse(status, body), Err(ModelError::Refused { reason }));
+            let refused = parse(status, body).unwrap_err();
+
+            assert_eq!(refused.to_string(), printed);
+            let debug = format!("{refused:?}");
+            assert!(!words.is_some_and(|w| debug.contains(w)), "{debug}");
+            assert_eq!(
+                refused,
+                ModelError::Refused {
+                    category: category.map(str::to_owned),
+                    words: words.map(RefusalWords::new),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_moderation_reason_that_is_not_an_identifier_is_not_the_category() {
+        for (reasons, printed, words) in [
+            (
+                json!(["self-harm", "violence"]),
+                "the model refused (violence)",
+                Some("self-harm, violence"),
+            ),
+            (
+                json!(["Ada joined Acme"]),
+                "the model refused",
+                Some("Ada joined Acme"),
+            ),
+            (json!([]), "the model refused", None),
+        ] {
+            let body = json!({"error": {"code": 403, "metadata": {"reasons": reasons}}});
+
+            let refused = parse(403, &body.to_string()).unwrap_err();
+
+            assert_eq!(refused.to_string(), printed);
+            let ModelError::Refused { words: kept, .. } = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(kept.as_ref().map(RefusalWords::as_str), words);
         }
     }
 

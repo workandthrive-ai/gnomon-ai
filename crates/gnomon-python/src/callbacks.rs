@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use gnomon::callback::{Callback, CallbackError, CallbackFuture};
+use gnomon::model::RefusalWords;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -66,7 +67,7 @@ impl PyCallback {
 fn raised(py: Python<'_>, error: PyErr) -> CallbackError {
     let value = error.value(py);
     if let Ok(refused) = value.cast::<ModelRefused>() {
-        return CallbackError::Refused(refused.borrow().reason.clone());
+        return CallbackError::Refused(RefusalWords::new(refused.borrow().reason.clone()));
     }
     for attribute in ["status_code", "status"] {
         if let Ok(status) = value.getattr(attribute).and_then(|s| s.extract::<u16>())

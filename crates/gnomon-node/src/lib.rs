@@ -24,6 +24,7 @@ use gnomon::callback::{
     Callback, CallbackError, CallbackFuture, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
 };
 use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
+use gnomon::model::RefusalWords;
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
 use gnomon::{Scope, Store, TenantId, Tls};
 use napi::bindgen_prelude::{Promise, block_on};
@@ -154,7 +155,7 @@ fn outcome_of(mut outcome: Value) -> std::result::Result<Value, CallbackError> {
         return Err(CallbackError::Status(status));
     }
     if let Some(reason) = error["refused"].as_str() {
-        return Err(CallbackError::Refused(reason.to_owned()));
+        return Err(CallbackError::Refused(RefusalWords::new(reason)));
     }
     if error["notJson"] == true {
         return Err(CallbackError::NotJson);

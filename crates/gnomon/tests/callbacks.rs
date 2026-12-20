@@ -21,7 +21,7 @@ use gnomon::callback::{
 use gnomon::embed::{Embedder, InputKind};
 use gnomon::model::{
     AttemptBudget, Author, Call, ChatRequest, Message, ModelClient, ModelError, ModelRequest,
-    Models, RecordedClient, ReplyUsage,
+    Models, RecordedClient, RefusalWords, ReplyUsage,
 };
 use gnomon::pipeline::Callbacks;
 use gnomon::rerank::{RerankError, Reranker};
@@ -220,6 +220,45 @@ async fn an_error_raised_in_a_model_callback_is_retried_by_the_adapters_rules() 
     assert!(started.elapsed() <= Duration::from_secs(1 + 2 + 4) + Duration::from_millis(10));
 }
 
+#[tokio::test]
+async fn a_refusal_from_a_callback_prints_none_of_its_words() {
+    let raised = CallbackError::Refused(RefusalWords::new("Ada joined Acme"));
+    assert!(!format!("{raised:?}").contains("Ada"), "{raised:?}");
+    let (callback, _) = scripted(vec![Err(raised)]);
+
+    let failed = models(callback, 0)
+        .call::<Value>(Call::EdgeExtraction, request())
+        .await
+        .unwrap_err();
+
+    assert_eq!(failed.to_string(), "the model refused");
+    assert!(!format!("{failed:?}").contains("Ada"), "{failed:?}");
+    let ModelError::Refused { words, .. } = failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(
+        words.as_ref().map(RefusalWords::as_str),
+        Some("Ada joined Acme")
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_from_a_callback_with_no_reason_holds_no_words() {
+    let (callback, _) = scripted(vec![Err(CallbackError::Refused(RefusalWords::new("")))]);
+
+    let failed = models(callback, 0)
+        .call::<Value>(Call::EdgeExtraction, request())
+        .await;
+
+    assert_eq!(
+        failed,
+        Err(ModelError::Refused {
+            category: None,
+            words: None,
+        })
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_error_raised_in_a_model_callback_reaches_the_pipeline_as_a_typed_error() {
     let cases = [
@@ -232,9 +271,10 @@ async fn an_error_raised_in_a_model_callback_reaches_the_pipeline_as_a_typed_err
             },
         ),
         (
-            CallbackError::Refused("policy".into()),
+            CallbackError::Refused(RefusalWords::new("policy")),
             ModelError::Refused {
-                reason: "policy".into(),
+                category: None,
+                words: Some(RefusalWords::new("policy")),
             },
         ),
         (
