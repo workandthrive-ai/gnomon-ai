@@ -929,6 +929,13 @@ create function gnomon.classify_bound(
 -- A bound statement's insert check, for a Contribution of a Node or of an
 -- Edge. The statement names the Node or Edge of its Contribution, and its
 -- insert takes that one's lock.
+--
+-- It is volatile, so that it reads what committed while it waited for that
+-- lock (ADR-0026). It then also sees the rows stored before the new one in the
+-- same statement. A group's rows go in one by one, and one that is stored can
+-- hold a group below it (`gnomon.held_bound_groups`, #576), which would change
+-- the bound that the next row of the group is judged against. So it judges the
+-- row without the rows of its group.
 create function gnomon.bound_statement_check_insert() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -957,7 +964,7 @@ create function gnomon.bound_statement_check_insert() returns trigger
                          case when new.edge_id is null then 'Node' else 'Edge' end);
     end if;
     select * into earlier from gnomon.contribution_bound(
-      new.tenant_id, new.contribution_id, new.side);
+      new.tenant_id, new.contribution_id, new.side, new.statement_group);
     if earlier.bound_at is null then
       return new; -- A Contribution the caller cannot see fails the foreign key.
     end if;
@@ -969,7 +976,8 @@ create function gnomon.bound_statement_check_insert() returns trigger
         message = 'the statement gives the bound the Contribution already has';
     end if;
     select * into other from gnomon.contribution_bound(
-      new.tenant_id, new.contribution_id, case new.side when 'from' then 'to' else 'from' end);
+      new.tenant_id, new.contribution_id, case new.side when 'from' then 'to' else 'from' end,
+      new.statement_group);
     empty := case new.side
       when 'from' then new.bound_at >= other.bound_at
       else other.bound_at >= new.bound_at
@@ -1283,64 +1291,155 @@ create function gnomon.admit_write(
   $$;
 
 -- The groups of bound statements about a Node's or an Edge's Contributions
--- that ranked merge holds at `p_at` (ADR-0007, #182). The statements one
+-- that ranked merge holds at `p_at` (ADR-0007, #182, #576). The statements one
 -- statement of a bound writes, one for each Contribution that gives the
 -- Version that bound, form one group (`bound_statement.statement_group`),
 -- and all record the one rule their call read (ADR-0055). A group recorded
--- under ranked merge counts only when its Episode's Authority is at least
--- the Authority of the Episode of each Contribution it names. It then
--- counts for every one of them, ranked against other bound statements in the
--- merge's order. Otherwise it is held whole: it stays stored and takes no
--- effect on any of them, so a Version and its neighbour move together or not
--- at all (ADR-0008).
+-- under ranked merge counts only when each of its rows is the statement taken
+-- for the bound it names, and it is held whole otherwise: it stays stored and
+-- takes no effect on any of them, so a Version and its neighbour move
+-- together or not at all (ADR-0008). A group recorded under latest-wins is
+-- never held. It returns two lists, of the groups held for two reasons:
 --
--- A Contribution of an Episode retracted by `p_at` holds no group: the
--- merge no longer counts it (#258), so a group that names one is judged as
--- after an Erasure of the Episode (#256).
--- Erasure deletes the bound statements about an erased Episode's
--- Contributions, so the group loses that row and is judged again at the
--- replay. Like the merge, this reads only the rows recorded by `p_at`.
+--   for_authority  a Contribution the group names has higher Authority than
+--                  the group's Episode.
+--   for_bound      a row of the group would not be the statement taken for the
+--                  bound it names, once the groups above it are in place.
+--
+-- `p_group`, when given, is the group whose rows are being inserted, and its
+-- rows take no part.
+--
+-- A row of a statement of a retracted Episode, and one that names a
+-- Contribution of a retracted Episode, takes no part: the merge no longer
+-- counts them (#258), so a group that names such a Contribution is judged as
+-- after an Erasure of the Episode, which deletes the row (#256). Like the
+-- merge, this reads only the rows recorded by `p_at`.
+--
+-- The second list is resolved from the top of the merge order down
+-- (Authority, Reference time, Recorded time, then ID). A group is held when
+-- a statement above one of its rows is not held itself: a group above it that
+-- takes effect, or a statement recorded under latest-wins, which is never
+-- held. That is the same as holding the highest group that has a row not
+-- taken, and again, until no group does. A group is judged only by what lies
+-- above it, so one held for a lost bound does not hold the group below it that
+-- shares another bound with it, and the walk down gives one set whatever the
+-- rules the rows recorded.
+--
+-- The rule that orders a bound is the rule of the latest recorded statement
+-- of it that is not held for Authority (ADR-0055). A group held for a lost
+-- bound still counts for that choice. Were it left out, holding the group
+-- could change the rule and bring the group back, and the answer would depend
+-- on where the resolution began. Where that rule is latest-wins, the latest
+-- statement is taken and is never held, so each ranked group with a row at
+-- that bound is held. Where it is ranked, a statement recorded under
+-- latest-wins is ordered by Authority as any other.
 --
 -- `gnomon.merge_candidates`, `gnomon.contribution_bound` and
--- `gnomon.state_bound_of` apply it to the statements recorded under ranked
--- merge, so they read a bound the same way. One recorded under recency merge
--- ignores Authority and is never held, and the statements of one group all
--- record the same rule.
+-- `gnomon.state_bound_of` apply the two lists to the statements recorded
+-- under ranked merge, so they read a bound the same way: they leave out the
+-- first list before they choose the rule and the second one after, then
+-- order what is left. One recorded under recency merge ignores Authority and
+-- is never held, and the statements of one group all record the same rule.
 --
 -- It reads the Node's or Edge's bound statements by `versioned_id`, and
 -- each one's Contribution and the two Episodes by a keyed lookup, so its
--- cost grows with that Node's or Edge's bound statements only.
+-- cost grows with that Node's or Edge's bound statements only. The walk down
+-- the groups runs once for each group that has a row below another
+-- statement.
 create function gnomon.held_bound_groups(
   p_tenant_id uuid,
   p_scope text,
   p_id uuid,
-  p_at timestamptz
-) returns uuid[]
+  p_at timestamptz,
+  p_group uuid default null,
+  out for_authority uuid[],
+  out for_bound uuid[]
+)
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select coalesce(array_agg(distinct b.statement_group), '{}')
-    from gnomon.bound_statement b
-    cross join lateral (
-      select coalesce(se.authority, 0) as authority from gnomon.episode se
-      where se.tenant_id = b.tenant_id and se.id = b.episode_id
-      offset 0
-    ) sa
-    cross join lateral (
-      select c.tenant_id, c.episode_id from gnomon.contribution c
-      where c.tenant_id = b.tenant_id and c.id = b.contribution_id
-      offset 0
-    ) c
-    cross join lateral (
-      select coalesce(ce.authority, 0) as authority from gnomon.episode ce
-      where ce.tenant_id = c.tenant_id and ce.id = c.episode_id
-      offset 0
-    ) ca
-    where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
-      and b.recorded_at <= p_at
-      and ca.authority > sa.authority
-      and not exists (select from gnomon.episode_retraction r
-                      where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
-                        and r.recorded_at <= p_at)
+    with recursive s as materialized (
+      select b.statement_group as grp, b.contribution_id as c, b.side, b.merge_rule,
+             b.merge_rule = 'ranked' and ca.authority > sa.authority as lacks,
+             sa.authority as auth, b.episode_reference_time as ref, b.recorded_at as rec, b.id
+      from gnomon.bound_statement b
+      cross join lateral (
+        select coalesce(se.authority, 0) as authority from gnomon.episode se
+        where se.tenant_id = b.tenant_id and se.id = b.episode_id
+        offset 0
+      ) sa
+      cross join lateral (
+        select c.tenant_id, c.episode_id from gnomon.contribution c
+        where c.tenant_id = b.tenant_id and c.id = b.contribution_id
+        offset 0
+      ) c
+      cross join lateral (
+        select coalesce(ce.authority, 0) as authority from gnomon.episode ce
+        where ce.tenant_id = c.tenant_id and ce.id = c.episode_id
+        offset 0
+      ) ca
+      left join lateral (
+        select r.recorded_at from gnomon.episode_retraction r
+        where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+        offset 0
+      ) cr on true
+      left join lateral (
+        select r.recorded_at from gnomon.episode_retraction r
+        where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+        offset 0
+      ) br on true
+      where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
+        and b.recorded_at <= p_at
+        and coalesce(cr.recorded_at > p_at, true)
+        and coalesce(br.recorded_at > p_at, true)
+        and b.statement_group is distinct from p_group
+    ), lacking as materialized (
+      -- The groups some row of which names a Contribution of higher Authority.
+      select coalesce(array_agg(distinct s.grp), '{}') as groups from s where s.lacks
+    ), ordered as materialized (
+      -- The rows that rank for a bound, each with the rule of the latest
+      -- recorded of them at its bound, and the groups above it there, in the
+      -- order the merge takes a bound's statements in: under ranked merge by
+      -- Authority, Reference time and Recorded time, else the latest wins.
+      select r.*,
+             array_agg(r.grp) over (
+               partition by r.c, r.side
+               order by case when r.ranked then r.auth else 0 end desc,
+                        case when r.ranked then r.ref end desc nulls last,
+                        case when r.ranked then r.rec end desc nulls last,
+                        r.id desc
+               rows between unbounded preceding and 1 preceding) as above
+      from (
+        select s.*,
+               first_value(s.merge_rule) over (
+                 partition by s.c, s.side order by s.rec desc, s.id desc) = 'ranked' as ranked
+        from s
+        cross join lacking l
+        where s.grp <> all (l.groups)
+      ) r
+    ), blocked as materialized (
+      -- Each ranked group that has a row below another statement, with the
+      -- groups above its rows, and its place in the merge order.
+      select g.grp, g.blockers,
+             row_number() over (order by g.auth desc, g.ref desc, g.rec desc, g.id desc) as n
+      from (
+        select o.grp, max(o.auth) as auth, max(o.ref) as ref, max(o.rec) as rec,
+               max(o.id) as id, array_agg(distinct x.above) as blockers
+        from ordered o
+        cross join lateral unnest(o.above) x(above)
+        where o.merge_rule = 'ranked'
+        group by o.grp
+      ) g
+    ), walk(n, held) as (
+      -- From the top: a group is held unless each group above one of its
+      -- rows is held itself.
+      select 0::bigint, '{}'::uuid[]
+      union all
+      select g.n, case when g.blockers <@ w.held then w.held else w.held || g.grp end
+      from walk w
+      join blocked g on g.n = w.n + 1
+    )
+    select (select l.groups from lacking l),
+           (select w.held from walk w order by w.n desc limit 1)
   $$;
 
 -- The bound a Contribution has now, for the Contribution of a Node or of
@@ -1350,14 +1449,17 @@ create function gnomon.held_bound_groups(
 -- transaction committed since (#234), and it leaves out the bound
 -- statements of an Episode retracted by then, so the bound statement insert
 -- check judges a new statement against the bound the merge uses (#181),
--- and the groups `gnomon.held_bound_groups` holds (#182). Each statement is
--- judged under the rule it recorded, and the latest recorded one that counts
--- orders them (ADR-0055). The order of the bound statements is the merge's:
--- keep it in step with `gnomon.merge_candidates` and `gnomon.state_bound_of`.
+-- and the groups `gnomon.held_bound_groups` holds (#182, #576). Each
+-- statement is judged under the rule it recorded, and the latest recorded one
+-- that is not held for Authority orders them (ADR-0055). The groups held for
+-- a lost bound are left out after that choice. The order of the bound
+-- statements is the merge's: keep it in step with `gnomon.merge_candidates`
+-- and `gnomon.state_bound_of`.
 create function gnomon.contribution_bound(
   p_tenant_id uuid,
   p_contribution_id bigint,
   p_side text,
+  p_group uuid default null,
   out bound_at timestamptz,
   out bound_precision gnomon.time_precision
 )
@@ -1368,15 +1470,13 @@ create function gnomon.contribution_bound(
                     case p_side when 'from' then c.valid_from_precision else c.valid_to_precision end)
     from gnomon.contribution c
     join gnomon.episode ce on ce.tenant_id = c.tenant_id and ce.id = c.episode_id
-    cross join lateral (
-      select gnomon.held_bound_groups(
-               c.tenant_id, c.scope, c.versioned_id, transaction_timestamp()) as groups
-    ) h
+    cross join lateral gnomon.held_bound_groups(
+      c.tenant_id, c.scope, c.versioned_id, transaction_timestamp(), p_group) h
     left join lateral (
       select x.bound_at, x.bound_precision
       from (
         select x.id, x.bound_at, x.bound_precision, x.episode_reference_time, x.recorded_at,
-               coalesce(se.authority, 0) as auth,
+               x.statement_group, coalesce(se.authority, 0) as auth,
                first_value(x.merge_rule) over (order by x.recorded_at desc, x.id desc)
                  = 'ranked' as ranked
         from gnomon.bound_statement x
@@ -1388,9 +1488,10 @@ create function gnomon.contribution_bound(
                             and er.recorded_at <= transaction_timestamp())
           and (x.merge_rule <> 'ranked'
                or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
-                   and x.statement_group <> all (h.groups)))
+                   and x.statement_group <> all (h.for_authority)))
         offset 0
       ) x
+      where x.statement_group <> all (h.for_bound)
       order by case when x.ranked then x.auth else 0 end desc,
                case when x.ranked then x.episode_reference_time end desc nulls last,
                case when x.ranked then x.recorded_at end desc nulls last,
@@ -1559,9 +1660,11 @@ create function gnomon.state_bound_of(
     v_earlier_precision gnomon.time_precision;
     v_contributions bigint[];
     v_stated_sides text[];
-    -- The groups ranked merge holds (`gnomon.held_bound_groups`), and the
-    -- group this call's statements form.
-    v_held uuid[];
+    -- The groups ranked merge holds (`gnomon.held_bound_groups`), for
+    -- Authority and for a lost bound, and the group this call's statements
+    -- form.
+    v_held_authority uuid[];
+    v_held_bound uuid[];
     v_group constant uuid := gnomon.uuid_v7();
     step record;
   begin
@@ -1591,7 +1694,8 @@ create function gnomon.state_bound_of(
       raise exception using errcode = '9GW01',
         message = format('Version %s is not a current Version of %s %s', p_version_id, v_of, p_id);
     end if;
-    v_held := gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t);
+    select h.for_authority, h.for_bound into v_held_authority, v_held_bound
+      from gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t) h;
 
     v_earlier_at := case p_side when 'from' then v.valid_from else v.valid_to end;
     v_earlier_precision := case p_side
@@ -1627,10 +1731,12 @@ create function gnomon.state_bound_of(
     -- retracted Episode stated does not hide the bound the Version has. It
     -- also leaves out every Contribution of that Episode, which the merge no
     -- longer counts (#258), so none of them is stated again. It leaves out
-    -- the groups `gnomon.held_bound_groups` holds, as the merge does (#182),
-    -- and judges each statement under the rule it recorded (ADR-0055). The
-    -- order of the bound statements is the merge's: keep it in step with
-    -- `gnomon.merge_candidates` and `gnomon.contribution_bound`.
+    -- the groups `gnomon.held_bound_groups` holds, as the merge does (#182,
+    -- #576), and judges each statement under the rule it recorded (ADR-0055):
+    -- the groups held for Authority before the rule is chosen, and the groups
+    -- held for a lost bound after it. The order of the bound statements is
+    -- the merge's: keep it in step with `gnomon.merge_candidates` and
+    -- `gnomon.contribution_bound`.
     --
     -- The statements this call writes form one group and record one rule, so
     -- under ranked merge they take effect on every Contribution stated here
@@ -1649,7 +1755,7 @@ create function gnomon.state_bound_of(
         select b.bound_at, b.bound_precision
         from (
           select b.id, b.bound_at, b.bound_precision, b.episode_reference_time, b.recorded_at,
-                 coalesce(se.authority, 0) as auth,
+                 b.statement_group, coalesce(se.authority, 0) as auth,
                  first_value(b.merge_rule) over (order by b.recorded_at desc, b.id desc)
                    = 'ranked' as ranked
           from gnomon.bound_statement b
@@ -1661,9 +1767,10 @@ create function gnomon.state_bound_of(
                               and r.recorded_at <= t)
             and (b.merge_rule <> 'ranked'
                  or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
-                     and b.statement_group <> all (v_held)))
+                     and b.statement_group <> all (v_held_authority)))
           offset 0
         ) b
+        where b.statement_group <> all (v_held_bound)
         order by case when b.ranked then b.auth else 0 end desc,
                  case when b.ranked then b.episode_reference_time end desc nulls last,
                  case when b.ranked then b.recorded_at end desc nulls last,
@@ -2834,8 +2941,10 @@ create function gnomon.merge_candidates(
     -- retracted by `p_at`, which the merge leaves out.
     ignored_bounds bigint[];
     -- The groups of bound statements recorded under ranked merge that it
-    -- holds whole (`gnomon.held_bound_groups`, #182).
-    held_groups uuid[];
+    -- holds whole (`gnomon.held_bound_groups`, #182, #576): for Authority, and
+    -- for a row that is not the statement taken for its bound.
+    held_authority uuid[];
+    held_bound uuid[];
     candidates gnomon.merge_candidate[];
   begin
     select coalesce(array_agg(b.id), '{}') into ignored_bounds
@@ -2845,7 +2954,8 @@ create function gnomon.merge_candidates(
         and exists (select from gnomon.episode_retraction r
                     where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
                       and r.recorded_at <= t);
-    held_groups := gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t);
+    select h.for_authority, h.for_bound into held_authority, held_bound
+      from gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t) h;
 
     -- The Versions over the window, each with its Citations.
     --
@@ -2870,8 +2980,10 @@ create function gnomon.merge_candidates(
     -- stays so that the three test a bound alike. Of the statements that
     -- count, the latest recorded one's rule orders them: under ranked merge
     -- by Authority, Reference time and Recorded time, else the latest wins.
-    -- A held statement, or one of a retracted Episode, does not choose that
-    -- rule. The order of the bound statements is shared with
+    -- A statement held for Authority, or one of a retracted Episode, does
+    -- not choose that rule. A group held for a lost bound does choose it,
+    -- and is left out of the order after (#576). The order of the bound
+    -- statements is shared with
     -- `gnomon.contribution_bound` and `gnomon.state_bound_of`: keep the
     -- three in step.
     --
@@ -2899,7 +3011,7 @@ create function gnomon.merge_candidates(
           select s.bound_at, s.bound_precision
           from (
             select s.id, s.bound_at, s.bound_precision, s.episode_reference_time, s.recorded_at,
-                   coalesce(se.authority, 0) as auth,
+                   s.statement_group, coalesce(se.authority, 0) as auth,
                    first_value(s.merge_rule) over (order by s.recorded_at desc, s.id desc)
                      = 'ranked' as ranked
             from gnomon.bound_statement s
@@ -2909,9 +3021,10 @@ create function gnomon.merge_candidates(
               and s.id <> all (ignored_bounds)
               and (s.merge_rule <> 'ranked'
                    or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
-                       and s.statement_group <> all (held_groups)))
+                       and s.statement_group <> all (held_authority)))
             offset 0
           ) s
+          where s.statement_group <> all (held_bound)
           order by case when s.ranked then s.auth else 0 end desc,
                    case when s.ranked then s.episode_reference_time end desc nulls last,
                    case when s.ranked then s.recorded_at end desc nulls last,
@@ -2922,7 +3035,7 @@ create function gnomon.merge_candidates(
           select s.bound_at, s.bound_precision
           from (
             select s.id, s.bound_at, s.bound_precision, s.episode_reference_time, s.recorded_at,
-                   coalesce(se.authority, 0) as auth,
+                   s.statement_group, coalesce(se.authority, 0) as auth,
                    first_value(s.merge_rule) over (order by s.recorded_at desc, s.id desc)
                      = 'ranked' as ranked
             from gnomon.bound_statement s
@@ -2932,9 +3045,10 @@ create function gnomon.merge_candidates(
               and s.id <> all (ignored_bounds)
               and (s.merge_rule <> 'ranked'
                    or (coalesce(se.authority, 0) >= coalesce(ce.authority, 0)
-                       and s.statement_group <> all (held_groups)))
+                       and s.statement_group <> all (held_authority)))
             offset 0
           ) s
+          where s.statement_group <> all (held_bound)
           order by case when s.ranked then s.auth else 0 end desc,
                    case when s.ranked then s.episode_reference_time end desc nulls last,
                    case when s.ranked then s.recorded_at end desc nulls last,

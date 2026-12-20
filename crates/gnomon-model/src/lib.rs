@@ -252,11 +252,11 @@ pub fn counts(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> 
     x.tx < k && !er.episode_gone(c, x.episode) && !s.retracted_by(x.episode, k)
 }
 
-/// Whether the group of bound statements stored at `tx` is held whole in a
-/// read after `k` transactions (ADR-0008, #182): it records ranked merge, and
-/// a Contribution it names whose Episode remains and is not retracted
-/// outranks the group's Episode.
-pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
+/// Whether the group of bound statements stored at `tx` is held for
+/// Authority in a read after `k` transactions (ADR-0008, #182): it records
+/// ranked merge, and a Contribution it names whose Episode remains and is not
+/// retracted outranks the group's Episode.
+fn group_lacks_authority(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
     s.bounds.iter().filter(|b| b.tx == tx).any(|b| {
         let x = &s.contributions[b.contribution];
         b.rule == Rule::Ranked
@@ -266,16 +266,62 @@ pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> boo
     })
 }
 
-/// Whether a bound statement counts for its Contribution in a read after `k`
-/// transactions: it was recorded by then, its Episode remains and is not
-/// retracted by then, and it is not held. Under the ranked merge it records,
-/// it is held when its Episode's Authority is below that of the
-/// Contribution's Episode, or its group is held.
-pub fn statement_counts(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
-    let x = &s.contributions[b.contribution];
-    let held = b.rule == Rule::Ranked
-        && (c.ep(b.episode).authority < c.ep(x.episode).authority || group_held(c, s, er, k, b.tx));
-    b.tx < k && !er.episode_gone(c, b.episode) && !s.retracted_by(b.episode, k) && !held
+/// The bound statements that rank for their bounds in a read after `k`
+/// transactions: recorded by then, of an Episode that remains and is not
+/// retracted by then, naming a Contribution that counts, and not held for
+/// Authority. Under the ranked merge it records, a statement is held for
+/// Authority when its Episode's Authority is below that of the Contribution's
+/// Episode, or its group is. A statement held for Authority chooses no rule
+/// (ADR-0055), and one held for a lost bound ([`groups_held_for_a_bound`])
+/// still does.
+fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundStatement> {
+    s.bounds
+        .iter()
+        .filter(|b| {
+            let x = &s.contributions[b.contribution];
+            b.tx < k
+                && !er.episode_gone(c, b.episode)
+                && !s.retracted_by(b.episode, k)
+                && counts(c, s, er, k, x)
+                && !(b.rule == Rule::Ranked
+                    && (c.ep(b.episode).authority < c.ep(x.episode).authority
+                        || group_lacks_authority(c, s, er, k, b.tx)))
+        })
+        .copied()
+        .collect()
+}
+
+/// The groups of bound statements, by the transaction that stored them, that
+/// a read after `k` transactions holds whole because a row of the group is
+/// not the statement taken for the bound it names (ADR-0008, #576).
+///
+/// Groups are resolved from the top of the merge order down: a group counts
+/// only if each of its rows is taken once the groups above it that count are
+/// in place. That is the same as holding the highest group that has a row not
+/// taken, and again, until no group does, so a group that loses a bound to a
+/// higher group does not hold the lower group that shares another bound with
+/// it. A group recorded under latest-wins is never held.
+pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<usize> {
+    let rows = ranking_statements(c, s, er, k);
+    let mut held: Vec<usize> = vec![];
+    loop {
+        let highest = rows
+            .iter()
+            .filter(|b| b.rule == Rule::Ranked && !held.contains(&b.tx))
+            .filter(|b| taken_among(c, &rows, &held, b.contribution, b.side) != Some(**b))
+            .max_by_key(|b| statement_key(c, Rule::Ranked, b));
+        match highest {
+            Some(b) => held.push(b.tx),
+            None => return held,
+        }
+    }
+}
+
+/// Whether the group of bound statements stored at `tx` is held whole in a
+/// read after `k` transactions (ADR-0008, #182, #576): for Authority, or
+/// because a row of it is not the statement taken for its bound.
+pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
+    group_lacks_authority(c, s, er, k, tx) || groups_held_for_a_bound(c, s, er, k).contains(&tx)
 }
 
 /// A merge key. Tuples order lexicographically.
@@ -305,9 +351,32 @@ fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> Key {
     }
 }
 
-/// The bound statement taken for one bound of Contribution `i`, if any. Of
-/// those that count, the rule of the latest recorded orders them, so a held
-/// or retracted statement never chooses it (ADR-0055).
+/// The statement taken for one bound of Contribution `i` among `rows`, the
+/// statements that rank, leaving out the groups `held` for a lost bound. The
+/// rule of the latest recorded of all of `rows` orders them, so a group held
+/// for a lost bound still chooses it, and the resolution cannot flip it
+/// (ADR-0055).
+fn taken_among(
+    c: &Case,
+    rows: &[BoundStatement],
+    held: &[usize],
+    i: usize,
+    side: Side,
+) -> Option<BoundStatement> {
+    let here = || {
+        rows.iter()
+            .filter(|b| b.contribution == i && b.side == side)
+    };
+    let rule = here().max_by_key(|b| (b.tx, b.ord))?.rule;
+    here()
+        .filter(|b| !held.contains(&b.tx))
+        .max_by_key(|b| statement_key(c, rule, b))
+        .copied()
+}
+
+/// The bound statement taken for one bound of Contribution `i`, if any: of
+/// those that rank, the rule of the latest recorded orders them, and the
+/// groups held for a lost bound take no part.
 pub fn taken(
     c: &Case,
     s: &Stored,
@@ -316,16 +385,8 @@ pub fn taken(
     i: usize,
     side: Side,
 ) -> Option<BoundStatement> {
-    let counting: Vec<BoundStatement> = s
-        .bounds
-        .iter()
-        .filter(|b| b.contribution == i && b.side == side && statement_counts(c, s, er, k, b))
-        .copied()
-        .collect();
-    let rule = counting.iter().max_by_key(|b| (b.tx, b.ord))?.rule;
-    counting
-        .into_iter()
-        .max_by_key(|b| statement_key(c, rule, b))
+    let held = groups_held_for_a_bound(c, s, er, k);
+    taken_among(c, &ranking_statements(c, s, er, k), &held, i, side)
 }
 
 /// The Valid time of Contribution `i` in a read after `k` transactions: each

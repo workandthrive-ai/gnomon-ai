@@ -712,3 +712,148 @@ async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
     .into();
     assert_eq!(deletes, expected);
 }
+
+/// Loads `n` Episodes of other Nodes in `w`'s Scope, and a retraction of each,
+/// as the superuser with triggers and foreign keys off, as `load_other_rows`
+/// does. The Episodes the merge looks up are then among thousands, so a plan
+/// that scans the table is not the cheaper one.
+async fn load_other_episodes(w: &World, n: i32) {
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica;")
+        .await
+        .unwrap();
+    let scope = support::erasure::SCOPE;
+    for insert in [
+        "insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
+         select $1, $2, gnomon.uuid_v7(), 'another Episode', now(), 0
+         from generate_series(1, $3)",
+        "insert into gnomon.episode_retraction (tenant_id, scope, episode_id)
+         select e.tenant_id, e.scope, e.id from gnomon.episode e
+         where e.content = 'another Episode'",
+    ] {
+        let params: Vec<(&(dyn ToSql + Sync), Type)> = if insert.contains("generate_series") {
+            vec![
+                (&w.tenant.0, Type::UUID),
+                (&scope, Type::TEXT),
+                (&n, Type::INT4),
+            ]
+        } else {
+            vec![]
+        };
+        tx.execute_typed(insert, &params).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    admin.batch_execute("analyze").await.unwrap();
+}
+
+/// What `gnomon.held_bound_groups` reads, which `gnomon.merge_candidates`,
+/// `gnomon.contribution_bound` and `gnomon.state_bound_of` call on every
+/// write (#576). A Node holds the sequence of #576: three bound statements
+/// in two groups, of three Episodes, among thousands of bound statements,
+/// Contributions, Episodes and retractions of other Nodes. The bound
+/// statements come through the index on the Node's ID, three entries of it,
+/// and each statement's Contribution, Episodes and retractions by key, one
+/// probe for each row it names, so the cost grows with the Node's own bound
+/// statements and no table is scanned, though the planner is pushed off
+/// nested loops. No timing is asserted.
+#[tokio::test]
+async fn the_held_groups_of_a_node_read_its_bound_statements_and_what_they_name_by_key() {
+    let w = World::new().await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", gnomon::MergeRule::Ranked)
+        .await
+        .unwrap();
+    load_other_rows(&w, 5_000).await;
+    load_other_episodes(&w, 5_000).await;
+    let at = support::utc;
+    let first = w.episode(at(2024, 1, 1), Some(0)).await;
+    let strong = w.episode(at(2024, 2, 1), Some(5)).await;
+    let platinum = w.episode(at(2024, 3, 1), Some(0)).await;
+    let middle = w.episode(at(2024, 4, 1), Some(1)).await;
+    let node = w
+        .node(
+            "account",
+            first,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    let statement = |episode, version, bound| gnomon::BoundStatement {
+        episode,
+        version,
+        side: gnomon::BoundSide::End,
+        bound: gnomon::Bound::At(bound),
+    };
+    let gold = w.read(node, at(2024, 2, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(w.tenant, node, &statement(strong, gold, at(2024, 5, 1)))
+        .await
+        .unwrap();
+    w.write(
+        node,
+        platinum,
+        ValidTime::since(at(2024, 5, 1)),
+        json!({ "plan": "platinum" }),
+    )
+    .await;
+    let gold = w.read(node, at(2024, 2, 1)).await.unwrap().id;
+    w.caller()
+        .state_bound(w.tenant, node, &statement(middle, gold, at(2024, 6, 1)))
+        .await
+        .unwrap();
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+
+    // The table, the index scans the call makes of it and the entries they
+    // read. The statements are 3 rows. Each names a Contribution (3 probes),
+    // its own Episode and its Contribution's (6), and the retraction of each
+    // of those (6 probes, which find none: no Episode of the Node is
+    // retracted).
+    let expected = [
+        ("gnomon.bound_statement", 1, 3),
+        ("gnomon.contribution", 3, 3),
+        ("gnomon.episode", 6, 6),
+        ("gnomon.episode_retraction", 6, 0),
+    ];
+    // As the role the write functions run as, under the caller's claims.
+    let mut client = w.db.admin().await;
+    for (table, scans, entries) in expected {
+        for setting in support::texts::PLAN_SETTINGS {
+            let tx = client.transaction().await.unwrap();
+            tx.batch_execute("set local role gnomon_writer")
+                .await
+                .unwrap();
+            tx.query_typed(
+                "select set_config('request.jwt.claims', $1, true)",
+                &[(&w.claims(), Type::TEXT)],
+            )
+            .await
+            .unwrap();
+            if !setting.is_empty() {
+                tx.batch_execute(setting).await.unwrap();
+            }
+            let before = support::texts::reads(&tx, table).await;
+            let groups: i64 = tx
+                .query_typed(
+                    "select count(*) from gnomon.held_bound_groups($1, $2, $3, now())",
+                    &[
+                        (&w.tenant.0, Type::UUID),
+                        (&support::erasure::SCOPE, Type::TEXT),
+                        (&node.0, Type::UUID),
+                    ],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            let r = support::texts::reads(&tx, table).await - before;
+            tx.rollback().await.unwrap();
+            assert_eq!(groups, 1, "with {setting:?}");
+            assert_eq!(
+                (r.sequential_scans, r.index_scans, r.index_entries),
+                (0, scans, entries),
+                "with {setting:?}, the call read {table} by {r:?}, where {scans} index scans \
+                 reading {entries} entries in all are the plan"
+            );
+        }
+    }
+}

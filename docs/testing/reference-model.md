@@ -164,12 +164,23 @@ disagreement:
 | a Version citing two Episodes for one property | 245 |
 | a rule change | 917 |
 | a stored bound statement | 760 |
-| the state of #576 or of #577 | 0 |
 
-The generator reaches neither issue's state, so `compute_and_the_model_agree_on_the_sequence_of_576`
-and `..._577` run each issue's own sequence. Compute and the model agree on both, so the property
-holds what the Store does there, not what ADR-0008 intends, and a fix of either changes the model
-and those tests too.
+The state of #576, a group of two or more bound statements held because one of its rows lost its
+bound to a statement above it, was added after that run. The generator appends a sequence that
+builds it to 3 cases in 10 (`SHAPE_576`), and a run of 640 cases reached it in 189 (0.30), with
+41,736 comparisons and no disagreement. `Shapes::assert_reached` fails a run of 128 or more cases
+when fewer than 5 in 100 reach it. That sequence states each bound as a change: the model stores
+nothing for a statement of the bound a Version already has, and the Store keeps one of another
+precision as a refinement, where it can take the bound from a lower group, so
+`the_shape_of_576_states_a_bound_that_changes_where_the_case_already_ends_the_version` holds a case
+where other writes of the case already end the Version at that day.
+
+The generator never reaches the state of #577, a Contribution left with no Valid time, so
+`compute_and_the_model_agree_on_the_sequence_of_577` runs that issue's own sequence. Compute and the
+model agree on it, so the property holds what the Store does there, not what ADR-0008 intends, and
+a fix of #577 changes the model and that test too. The sequence of #576 has two tests of its own
+(`compute_and_the_model_agree_on_the_sequence_of_576`, and `..._under_mixed_rules`, where a rule
+change makes the latest statement that counts choose the order).
 
 ```sh
 GNOMON_ORACLE_CASES=2048 cargo test -p gnomon --test erase_oracle the_compute_step -- --nocapture

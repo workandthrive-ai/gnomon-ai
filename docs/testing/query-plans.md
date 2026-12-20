@@ -38,6 +38,13 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   of a small Scope may use any index that leads with the Scope, so the test names no index for it.
   Each Erasure runs once, under `auto_explain`, in a transaction that is rolled back.
 
+- `crates/gnomon/tests/query_plans.rs` also shows that `gnomon.held_bound_groups`, which every
+  write's merge calls (#576), reads a Node's bound statements by the index on the Node's ID and what
+  each names by key, among 5,000 rows of other Nodes and 5,000 Episodes and retractions of others.
+  A Node with the three bound statements of #576 costs one index scan of the bound statements that
+  reads 3 entries, 3 probes of Contributions, 6 of Episodes and 6 of retractions, and no sequential
+  scan of any of them, with the planner pushed off nested loops too. No timing is asserted.
+
 ## Exploring query plans
 
 ```sh

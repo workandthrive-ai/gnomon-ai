@@ -51,7 +51,18 @@
   after a transaction started, on either side, refuses that transaction's bound statement or patch of
   the Node or Edge as a conflict, although it opens no Version (#551). The patch run again leaves the
   Version whole (#259). A bound statement is held only by the Contributions it states: a
-  higher-Authority Contribution of another Node does not hold it.
+  higher-Authority Contribution of another Node does not hold it. A group also takes effect only
+  if each of its rows is the statement taken for the bound it names (#576): a lower-Authority
+  statement that names the end of one Contribution and the start of the next, where an earlier
+  statement of higher Authority already takes the end, is held whole, so no gap or overlap opens, on
+  a Node and on an Edge. Of three groups in descending merge order, where A names a bound x, B names
+  x and y and C names y, B is held and A and C take effect. Erasing or retracting the Episode that
+  took the bound releases the group, and both sides move together. A group held for a lost bound
+  still chooses the rule that orders its bound, so the result is the same whenever it is computed,
+  including after an Erasure replays the Node. A latest-wins group that loses one of its bounds is
+  not held and takes effect on the others. A bound statement inserted past the write functions, which
+  waits for the Node's lock, is judged against what the holder of the lock committed, and is refused
+  where the two together leave no Valid time.
 - `crates/gnomon/tests/merge_candidates.rs` is seam 1 for the merge's compute step,
   `gnomon.merge_candidates` (ADR-0007, #583). Called on its own as `gnomon_writer`, over the whole
   timeline, it returns the Versions the merge wrote and writes no row. Over a narrower window it
