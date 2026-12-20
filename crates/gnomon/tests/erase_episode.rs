@@ -1781,6 +1781,187 @@ async fn a_retraction_names_no_version_an_erasure_of_another_episode_deleted() {
 
 /// The IDs of the Versions of `ids` that `before` holds and the database no
 /// longer does.
+/// #619. Episode 1 gives an Edge a Version for 2019 to 2021, Episode 4 gives
+/// it a Version from 2021 on, Episode 2 retracts the first, and Episode 5
+/// states that the second starts in 2022. Episode 1 is the only Episode behind
+/// the retracted Version, so erasing it deletes Episode 2's Retraction, whose
+/// Contributions carry Episode 5's bound statement.
+struct RetractedWithABound {
+    w: World,
+    episodes: [EpisodeId; 5],
+    edge: gnomon::EdgeId,
+}
+
+async fn retracted_with_a_bound() -> RetractedWithABound {
+    let w = World::new().await;
+    let e1 = w.episode(at(2024, 1, 1), None).await;
+    let e2 = w.episode(at(2024, 1, 2), None).await;
+    let e3 = w.episode(at(2024, 1, 1), None).await;
+    let e4 = w.episode(at(2024, 1, 3), None).await;
+    let e5 = w.episode(at(2024, 1, 4), None).await;
+    let source = w
+        .node(
+            "account",
+            e3,
+            ValidTime::UNKNOWN,
+            json!({ "plan": "basic" }),
+        )
+        .await;
+    let target = w
+        .node("company", e3, ValidTime::UNKNOWN, json!({ "name": "Beta" }))
+        .await;
+    let edge = w
+        .edge(
+            source,
+            target,
+            e1,
+            ValidTime::between(at(2019, 1, 1), at(2021, 1, 1)),
+            json!({ "share": 10 }),
+        )
+        .await;
+    let first = w.current_edge_version(edge, at(2020, 1, 1)).await;
+    w.write_edge(
+        edge,
+        e4,
+        ValidTime::since(at(2021, 1, 1)),
+        json!({ "share": 20 }),
+    )
+    .await;
+    let second = w.current_edge_version(edge, at(2022, 1, 1)).await;
+    w.caller()
+        .retract_edge_version(
+            w.tenant,
+            edge,
+            &Retraction {
+                episode: e2,
+                version: first,
+            },
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode: e5,
+                version: second,
+                side: BoundSide::Start,
+                bound: Bound::Period {
+                    at: at(2022, 1, 1),
+                    precision: Precision::Year,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    RetractedWithABound {
+        w,
+        episodes: [e1, e2, e3, e4, e5],
+        edge,
+    }
+}
+
+/// The Retraction goes with its Contributions and their bound statements,
+/// and the statements of the other Episodes stand.
+async fn assert_retraction_and_its_bound_gone(w: &World, edge: gnomon::EdgeId, e2: EpisodeId) {
+    let statements = w
+        .caller()
+        .list_edge_statements(w.tenant, edge)
+        .await
+        .unwrap();
+    assert!(statements.iter().all(|s| s.episode != e2), "{statements:?}");
+    let admin = w.db.admin().await;
+    let rows = admin
+        .query_typed(
+            "select (select count(*) from gnomon.contribution c where c.episode_id = $1),
+                    (select count(*) from gnomon.statement s where s.episode_id = $1)",
+            &[(&e2.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows[0].get::<_, i64>(0), 0);
+    assert_eq!(rows[0].get::<_, i64>(1), 0);
+}
+
+#[tokio::test]
+async fn erasing_the_episode_behind_a_retraction_deletes_the_bound_statements_on_its_contributions()
+{
+    let RetractedWithABound { w, episodes, edge } = retracted_with_a_bound().await;
+    let [e1, e2, _, e4, e5] = episodes;
+    w.erase(e1).await;
+    assert_retraction_and_its_bound_gone(&w, edge, e2).await;
+    // Episode 5 states one bound for each Contribution that gives the
+    // Version. Those on Episode 1's and Episode 2's Contributions go, and
+    // those on Episode 4's stand.
+    let admin = w.db.admin().await;
+    let rows = admin
+        .query_typed(
+            "select count(*), count(*) filter (where c.episode_id = $2)
+               from gnomon.bound_statement b
+               join gnomon.contribution c on c.tenant_id = b.tenant_id and c.id = b.contribution_id
+              where b.episode_id = $1",
+            &[(&e5.0, Type::UUID), (&e4.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    let (all, on_e4) = (rows[0].get::<_, i64>(0), rows[0].get::<_, i64>(1));
+    assert!(
+        on_e4 > 0 && all == on_e4,
+        "{all} bound statements, {on_e4} on Episode 4"
+    );
+    let version = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2022, 6, 1)))
+        .await
+        .unwrap()
+        .expect("the Edge holds from 2022");
+    let citing: Vec<EpisodeId> = w
+        .caller()
+        .list_citations(w.tenant, version.id)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.episode)
+        .collect();
+    assert!(
+        !citing.is_empty() && citing.iter().all(|c| *c == e4),
+        "{citing:?}"
+    );
+    assert_eq!(
+        w.caller()
+            .read_edge(w.tenant, edge, AsOf::current(at(2021, 6, 1)))
+            .await
+            .unwrap(),
+        None,
+        "the bound moved the start to 2022"
+    );
+}
+
+#[tokio::test]
+async fn erasing_the_episodes_in_the_other_order_also_succeeds_with_a_bound_on_a_retraction() {
+    let RetractedWithABound { w, episodes, edge } = retracted_with_a_bound().await;
+    let [e1, e2, _, e4, _] = episodes;
+
+    w.erase(e4).await;
+    w.erase(e1).await;
+
+    assert_retraction_and_its_bound_gone(&w, edge, e2).await;
+}
+
+#[tokio::test]
+async fn erasing_the_scope_succeeds_with_a_bound_on_a_retraction() {
+    let RetractedWithABound { w, episodes, edge } = retracted_with_a_bound().await;
+    let [_, e2, ..] = episodes;
+
+    w.caller()
+        .erase_scope(w.tenant, &Scope::new(SCOPE))
+        .await
+        .unwrap();
+
+    assert_retraction_and_its_bound_gone(&w, edge, e2).await;
+}
+
 async fn versions_gone(w: &World, ids: &[Uuid], before: Vec<Uuid>) -> Vec<Uuid> {
     let after = w.versions_of(ids).await;
     before.into_iter().filter(|v| !after.contains(v)).collect()
