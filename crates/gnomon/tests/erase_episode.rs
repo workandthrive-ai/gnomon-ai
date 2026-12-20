@@ -1779,8 +1779,6 @@ async fn a_retraction_names_no_version_an_erasure_of_another_episode_deleted() {
     assert_eq!(w.current_values(acct, at(2024, 3, 1)).await, None);
 }
 
-/// The IDs of the Versions of `ids` that `before` holds and the database no
-/// longer does.
 /// #619. Episode 1 gives an Edge a Version for 2019 to 2021, Episode 4 gives
 /// it a Version from 2021 on, Episode 2 retracts the first, and Episode 5
 /// states that the second starts in 2022. Episode 1 is the only Episode behind
@@ -1962,6 +1960,8 @@ async fn erasing_the_scope_succeeds_with_a_bound_on_a_retraction() {
     assert_retraction_and_its_bound_gone(&w, edge, e2).await;
 }
 
+/// The IDs of the Versions of `ids` that `before` holds and the database no
+/// longer does.
 async fn versions_gone(w: &World, ids: &[Uuid], before: Vec<Uuid>) -> Vec<Uuid> {
     let after = w.versions_of(ids).await;
     before.into_iter().filter(|v| !after.contains(v)).collect()

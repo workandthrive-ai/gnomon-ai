@@ -33,10 +33,10 @@
   still takes effect (#335); a Retraction of a Node Version and of an Edge Version that two Episodes
   supplied staying through the Erasure of one and still blanking its Valid time, and erased with the
   other though the first Erasure's replay deleted the Version, so the Node or Edge, left with
-  nothing, is erased, and a Retraction of a Version another Episode supplied stays (#346); the Erasure of the
-  last Episode behind a retracted Version, in either order of Episodes and as an Erase Scope, deleting a bound
-  statement another Episode stated on a Contribution of the Retraction it deletes (#619); the same
-  Erasure removing
+  nothing, is erased, and a Retraction of a Version another Episode supplied stays (#346); the
+  Erasure of the last Episode behind a retracted Version, in either order of Episodes and as an Erase
+  Scope, deleting a bound statement another Episode stated on a Contribution of the Retraction it
+  deletes (#619); the same Erasure removing
   the same rows in two runs on the same data and when the Store commits it; a write and an Edge
   creation on an affected Node waiting for the Erasure to commit while a write to an unaffected Node
   does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version

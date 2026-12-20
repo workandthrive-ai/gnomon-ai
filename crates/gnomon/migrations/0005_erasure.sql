@@ -429,6 +429,8 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
         and c.statement_id = any(v_retractions) and b.contribution_id = c.id
         and not exists (select from gnomon.retracted_version_episode r
                         where r.tenant_id = c.tenant_id and r.statement_id = c.statement_id);
+    -- Deletes the Retractions the bound statements above were about, so the
+    -- two `not exists` conditions must stay the same.
     delete from gnomon.statement s
       where s.tenant_id = p_tenant_id and s.id = any(v_retractions)
         and not exists (select from gnomon.retracted_version_episode r
