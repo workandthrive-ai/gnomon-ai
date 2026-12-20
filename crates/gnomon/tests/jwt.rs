@@ -11,6 +11,8 @@
 
 mod issuer;
 
+use std::process::Command;
+
 use gnomon::TenantId;
 use gnomon::auth::{AuthError, CLOCK_SKEW, IssuerConfig, Route, Verified, Verifier};
 use gnomon::config::Config;
@@ -973,6 +975,113 @@ async fn a_jwks_of_exactly_the_size_limit_is_read_and_one_byte_more_is_not() {
         verify(&v, &key.sign(&access_token())).await.unwrap_err(),
         AuthError::KeysUnavailable
     );
+}
+
+/// The user issuer `iss`, whose keys are at `url`.
+fn issuer_at(iss: &str, url: &str) -> Value {
+    json!({
+        "iss": iss,
+        "jwks_url": url,
+        "audiences": [AUD],
+        "mcp_audience": MCP_AUD,
+        "algorithms": ["ES256"],
+    })
+}
+
+/// Set for the process the next test runs.
+const CHILD: &str = "CHILD_JWKS_BEHIND_A_PROXY";
+
+/// Run by the next test in a process of its own, with a proxy in its
+/// environment. On its own it does nothing.
+#[tokio::test]
+async fn child_verifies_a_token_of_each_jwks_issuer() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    let key = SigningKey::es256("k1");
+    let server = JwksServer::start(&[&key]).await;
+    let by_name = server.url.replace("127.0.0.1", "localhost");
+    let mut by_address = issuer_at("https://by-address.test", &server.url);
+    // So a `kid` the cache lacks makes it fetch the set again at once.
+    by_address["jwks_refresh_cooldown_seconds"] = json!(0);
+    let v = verifier(vec![
+        by_address,
+        issuer_at("https://by-name.test", &by_name),
+        issuer_at("https://remote.test", "https://vendor.invalid/jwks.json"),
+        issuer_at("https://loopback-tls.test", "https://localhost:9/jwks.json"),
+    ]);
+    let token = |iss| key.sign(&claims(iss, AUD, TENANT, &["support"]));
+
+    verify(&v, &token("https://by-address.test")).await.unwrap();
+    verify(&v, &token("https://by-name.test")).await.unwrap();
+    // A refresh uses the same rule as the first fetch.
+    let rotated = SigningKey::es256("k2");
+    server.serve_keys(&[&key, &rotated]);
+    let claims = claims("https://by-address.test", AUD, TENANT, &["support"]);
+    verify(&v, &rotated.sign(&claims)).await.unwrap();
+    assert_eq!(server.hits(), 3);
+    // The proxy refuses these two, so their keys do not arrive.
+    for iss in ["https://remote.test", "https://loopback-tls.test"] {
+        assert_eq!(
+            verify(&v, &token(iss)).await.unwrap_err(),
+            AuthError::KeysUnavailable
+        );
+    }
+}
+
+/// reqwest takes a proxy from the environment for every host, loopback ones
+/// too. An `http` JWKS request to this host would then leave it unencrypted,
+/// and whoever runs the proxy could answer with keys of their own. An `https`
+/// request follows the environment, and one verifier does both.
+#[tokio::test]
+async fn a_proxy_in_the_environment_gets_each_https_jwks_request_and_no_http_one() {
+    // The variables that name a proxy, set together as a deployment might.
+    for variables in [&["HTTP_PROXY", "HTTPS_PROXY"][..], &["ALL_PROXY"]] {
+        // A proxy that refuses every request, so only what it gets matters.
+        let proxy = JwksServer::start(&[]).await;
+        proxy.fail_with(400);
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "child_verifies_a_token_of_each_jwks_issuer",
+                "--nocapture",
+            ])
+            .env(CHILD, "1");
+        // Whatever else the suite's environment says about proxies. reqwest
+        // ignores `HTTP_PROXY` in a CGI process, which has `REQUEST_METHOD`.
+        for other in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "REQUEST_METHOD",
+        ] {
+            child.env_remove(other);
+        }
+        for variable in variables {
+            child.env(variable, proxy.url.trim_end_matches("/jwks.json"));
+        }
+
+        let output = tokio::task::spawn_blocking(move || child.output().unwrap())
+            .await
+            .unwrap();
+
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            proxy.requests(),
+            [
+                "CONNECT vendor.invalid:443 HTTP/1.1",
+                "CONNECT localhost:9 HTTP/1.1"
+            ],
+            "{variables:?}: {text}"
+        );
+        assert!(output.status.success(), "{variables:?}: {text}");
+    }
 }
 
 #[tokio::test]

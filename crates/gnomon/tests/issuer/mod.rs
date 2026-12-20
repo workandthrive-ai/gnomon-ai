@@ -210,7 +210,8 @@ struct Served {
     body: Vec<u8>,
     status: u16,
     location: Option<String>,
-    hits: usize,
+    /// The first line of each request.
+    requests: Vec<String>,
 }
 
 /// A local HTTP server that serves one JWKS and counts how often it was
@@ -229,7 +230,7 @@ impl JwksServer {
             body: Vec::new(),
             status: 200,
             location: None,
-            hits: 0,
+            requests: Vec::new(),
         }));
         let server = JwksServer {
             url,
@@ -253,7 +254,10 @@ impl JwksServer {
                     }
                     let (status, location, body) = {
                         let mut served = state.lock().unwrap();
-                        served.hits += 1;
+                        let request = String::from_utf8_lossy(&seen);
+                        served
+                            .requests
+                            .push(request.lines().next().unwrap_or_default().to_owned());
                         (served.status, served.location.clone(), served.body.clone())
                     };
                     let mut head = format!(
@@ -308,7 +312,13 @@ impl JwksServer {
 
     /// How many requests the server has answered.
     pub fn hits(&self) -> usize {
-        self.state.lock().unwrap().hits
+        self.state.lock().unwrap().requests.len()
+    }
+
+    /// The first line of each request, in the order they came. A test of a
+    /// proxy reads them.
+    pub fn requests(&self) -> Vec<String> {
+        self.state.lock().unwrap().requests.clone()
     }
 }
 

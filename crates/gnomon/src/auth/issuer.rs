@@ -104,7 +104,8 @@ impl SigningAlgorithm {
 /// the same machine, as a test does), with no user name, password, query or
 /// fragment. A key set fetched over plain `http` from another host could be
 /// replaced on the way, and RFC 7517 section 9.1 says to trust a key no more
-/// than the way it was obtained.
+/// than the way it was obtained. So the fetch of an `http` URL goes through
+/// no proxy set in the environment, which would take it off this host.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct JwksUrl(String);
@@ -119,6 +120,12 @@ impl JwksUrl {
     /// the same machine.
     pub fn is_loopback(&self) -> bool {
         reqwest::Url::parse(&self.0).is_ok_and(|url| is_loopback(&url))
+    }
+
+    /// Whether the scheme is `https`. Any other URL is an `http` one, which
+    /// only a loopback host may have.
+    pub(crate) fn is_https(&self) -> bool {
+        reqwest::Url::parse(&self.0).is_ok_and(|url| url.scheme() == "https")
     }
 }
 
