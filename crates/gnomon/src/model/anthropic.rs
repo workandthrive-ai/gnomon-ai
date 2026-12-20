@@ -73,7 +73,7 @@ impl ChatApi for Anthropic {
                         .as_str()
                         .filter(|category| is_identifier(category))
                         .map(str::to_owned),
-                    words: details["explanation"].as_str().map(RefusalWords::new),
+                    words: details["explanation"].as_str().and_then(RefusalWords::said),
                 });
             }
             Some("model_context_window_exceeded") => {
@@ -365,6 +365,21 @@ mod tests {
         let bare = json!({"content": [], "stop_reason": "refusal", "stop_details": null});
         assert_eq!(
             parse(200, &bare.to_string()),
+            Err(ModelError::Refused {
+                category: None,
+                words: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_explanation_is_no_words() {
+        let body = json!({"content": [], "stop_reason": "refusal", "stop_details": {
+            "explanation": "",
+        }});
+
+        assert_eq!(
+            parse(200, &body.to_string()),
             Err(ModelError::Refused {
                 category: None,
                 words: None,

@@ -238,6 +238,11 @@ impl RefusalWords {
         RefusalWords(words.into())
     }
 
+    /// The words `words`, unless it is empty.
+    fn said(words: &str) -> Option<RefusalWords> {
+        (!words.is_empty()).then(|| RefusalWords::new(words))
+    }
+
     /// The words as they were written.
     pub fn as_str(&self) -> &str {
         &self.0
