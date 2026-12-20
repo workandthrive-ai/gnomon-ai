@@ -223,7 +223,7 @@ async fn an_error_raised_in_a_model_callback_is_retried_by_the_adapters_rules() 
 #[tokio::test]
 async fn a_refusal_from_a_callback_prints_none_of_its_words() {
     let raised = CallbackError::Refused(RefusalWords::new("Ada joined Acme"));
-    assert!(!format!("{raised:?}").contains("Ada"), "{raised:?}");
+    assert_eq!(format!("{raised:?}"), "Refused(RefusalWords(..))");
     let (callback, _) = scripted(vec![Err(raised)]);
 
     let failed = models(callback, 0)
