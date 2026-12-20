@@ -249,6 +249,58 @@ mod tests {
     }
 
     #[test]
+    fn a_const_is_sent_as_an_enum_of_one_value_and_still_checked() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "const": "hired"},
+                "rank": {"const": 1, "enum": [1, 2]},
+                "moves": {"type": "array", "items": {"anyOf": [{"const": "in"}, {"const": "out"}]}},
+                "const": {"type": "boolean"}
+            },
+            "required": ["kind", "moves", "const"]
+        });
+
+        let sent = adapter(None).request(&request(schema.clone()));
+
+        assert_eq!(
+            sent.body["response_format"]["json_schema"]["schema"]["properties"],
+            json!({
+                "kind": {"type": "string", "enum": ["hired"]},
+                "rank": {"anyOf": [{"enum": [1]}, {"type": "null"}]},
+                "moves": {
+                    "type": "array",
+                    "items": {"anyOf": [{"enum": ["in"]}, {"enum": ["out"]}]}
+                },
+                "const": {"type": "boolean"}
+            })
+        );
+        let content = json!({"kind": "fired", "rank": 2, "moves": ["up"], "const": true});
+        let violations = read(&schema, &content).1.unwrap_err();
+        for place in ["/kind", "/rank", "/moves/0"] {
+            assert!(violations.contains(place), "{violations}");
+        }
+    }
+
+    /// The copies of the large `enum` would pass what spreading may add.
+    #[test]
+    fn a_const_is_replaced_in_and_beside_an_any_of_too_large_to_spread() {
+        let large = "x".repeat(100 * 1024);
+        let schema = json!({"type": "object", "properties": {"kind": {
+            "const": "a",
+            "enum": ["a", large],
+            "anyOf": [{"const": "a"}, {"const": "b"}, {"const": "c"}]
+        }}, "required": ["kind"]});
+
+        let sent = adapter(None).request(&request(schema));
+
+        assert_eq!(
+            sent.body["response_format"]["json_schema"]["schema"]["properties"]["kind"],
+            json!({"enum": ["a"], "anyOf": [{"enum": ["a"]}, {"enum": ["b"]}, {"enum": ["c"]}]})
+        );
+    }
+
+    #[test]
     fn an_endpoint_with_no_key_is_sent_none() {
         let sent = adapter(None).request(&request(kind_schema()));
         assert!(sent.headers.is_empty());
@@ -316,6 +368,29 @@ mod tests {
         let reply = parse_as(schema, 200, &body).unwrap();
 
         assert_eq!(reply, json!({"place": {"lat": 91}}).to_string());
+    }
+
+    /// Were the schema chosen before the capitals are put right, both would
+    /// fit as badly, and the null that the second requires would be lost.
+    #[test]
+    fn a_null_is_kept_for_the_any_of_schema_that_the_reply_names_in_other_capitals() {
+        let kind = |name: &str, required: Value| {
+            json!({
+                "type": "object",
+                "properties": {"kind": {"const": name}, "end": {"type": ["string", "null"]}},
+                "required": required
+            })
+        };
+        let schema = json!({"type": "object", "properties": {"node": {"anyOf": [
+            kind("Person", json!(["kind"])),
+            kind("Company", json!(["kind", "end"]))
+        ]}}});
+        let body = completion(&json!({"node": {"kind": "company", "end": null}}));
+
+        let reply = parse_as(schema, 200, &body).unwrap();
+
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply, json!({"node": {"kind": "company", "end": null}}));
     }
 
     /// What becomes of a reply: this adapter reads it, and it is checked.

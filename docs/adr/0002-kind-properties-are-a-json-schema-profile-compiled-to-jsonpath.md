@@ -28,13 +28,14 @@ Both adapters make these changes:
 
 - A keyword beside an `anyOf`, except `description`, is merged into each schema of that `anyOf`. `properties`, `required` and `items` are combined. For any other keyword, the schema inside keeps its own value.
 - This is done because Anthropic refuses `type` or `properties` beside an `anyOf`. It is also done because an object that names some properties beside the `anyOf` and others inside it could hold neither set once it is closed.
-- The copies add at most 256 KiB to a schema in all. An `anyOf` that would pass that is left as it is. The schemas inside it also get none of the other changes below.
+- The copies add at most 256 KiB to a schema in all. An `anyOf` that would pass that is left as it is. The schemas inside it also get none of the other changes below, except that the OpenAI adapter still replaces each `const` there.
 - Every schema for objects gets `additionalProperties: false`, because the code records that both vendors refuse an open object.
 
 The Anthropic adapter also removes `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems` and `maxItems`. The Consequences above name the numeric and length bounds. The bounds on an array's length go too. The OpenAI adapter keeps all of them.
 
 The OpenAI adapter asks for strict mode, and also makes these changes:
 
+- A `const` is sent as an `enum` with that one value, in place of any `enum` beside it, because OpenAI's structured outputs guide does not list `const` as supported (#153).
 - Every property is required, and a `required` entry that names no property is dropped. An optional property becomes an `anyOf` of its schema and `{"type": "null"}`.
 - A schema with an `anyOf` at its root is sent as the one property, `reply`, of an object that requires it, because OpenAI's root must be an object.
 - The adapter reads the model's reply back into the shape of the original schema. It takes the reply out of that object. It leaves out each optional property that is null, because to the Store a null would end the property. It also leaves out a null on an optional property whose own schema allows null, because strict mode cannot tell the two apart.
@@ -43,3 +44,7 @@ The Pipeline checks each reply it accepts against the original schema, not the c
 
 - It closes the top level of the original schema, and of each schema of an `anyOf` there, where `properties` is named. The Store refuses a property the Kind does not have, and a Kind cannot close itself.
 - It refuses a value that fits one schema of an `anyOf` only because that schema is open, when the value was written for another and breaks a bound there. An adapter may have sent that bound or left it out.
+
+Before that check, `read` puts right the capitals of `enum` and `const` strings (#151). Anthropic's [page on troubleshooting structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting) says a reply can change them. The rewrite applies to every client, because OpenRouter reaches Claude through the OpenAI adapter. The check is therefore looser than the original schema in one way:
+
+- A string that matches exactly one allowed value ignoring capitals is rewritten to the schema's spelling, and the reply is returned with that spelling. The Store compares a Kind's `enum` and `const` exactly. A string that matches two allowed values that way is left as it is. Inside an `anyOf`, the value takes the spelling of the schema it is nearest to once spelled. When the nearest schemas disagree, it is left as it is. The OpenAI adapter chooses its schema of an `anyOf` the same way, to decide which nulls to leave out.

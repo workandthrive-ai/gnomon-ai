@@ -625,6 +625,42 @@ async fn a_reply_is_checked_against_the_schema_it_was_asked_for() {
             "must be of type integer",
         ),
         (
+            json!({"type": "integer", "maximum": 150}),
+            json!(2),
+            json!(151.5),
+            "must be of type integer and at most 150",
+        ),
+        (
+            json!({"type": "integer", "minimum": 0, "exclusiveMaximum": 10}),
+            json!(2),
+            json!("secret"),
+            "must be of type integer and at least 0 and less than 10",
+        ),
+        (
+            json!({"type": ["integer", "null"], "maximum": 150}),
+            json!(null),
+            json!("secret"),
+            "must be of type integer or null and at most 150",
+        ),
+        (
+            json!({"type": "array", "minItems": 1}),
+            json!([1]),
+            json!("secret"),
+            "must be of type array and have at least 1 items",
+        ),
+        (
+            json!({"type": "string", "enum": ["a", "b"]}),
+            json!("a"),
+            json!(1),
+            "must be of type string and one of [\"a\",\"b\"]",
+        ),
+        (
+            json!({"type": "string", "const": "a"}),
+            json!("a"),
+            json!(1),
+            "must be of type string and equal to \"a\"",
+        ),
+        (
             json!({"type": ["string", "null"]}),
             json!(null),
             json!(1),
@@ -784,6 +820,77 @@ async fn accepted(schema: Value, reply: &'static str) -> Value {
         .unwrap()
 }
 
+/// `accepted` scripts one reply, so this uses no repair.
+#[tokio::test]
+async fn a_string_that_differs_only_in_capitals_takes_the_schemas_spelling() {
+    let schema = json!({"type": "object", "properties": {
+        "label": {"type": "string", "enum": ["Hired", "Fired"]},
+        "decision": {"const": "Merge"},
+        "tags": {"type": "array", "items": {"enum": ["Ärzte"]}},
+        "name": {"type": "string"}
+    }});
+    let reply = r#"{"label":"hired","decision":"MERGE","tags":["äRZTE"],"name":"hired"}"#;
+
+    let got = accepted(schema, reply).await;
+
+    assert_eq!(
+        got,
+        json!({"label": "Hired", "decision": "Merge", "tags": ["Ärzte"], "name": "hired"})
+    );
+}
+
+#[tokio::test]
+async fn an_any_of_schema_is_chosen_whatever_the_capitals_of_the_reply() {
+    let kind = |name: &str, role: &str| {
+        json!({
+            "type": "object",
+            "properties": {"kind": {"const": name}, "role": {"enum": [role]}},
+            "required": ["kind", "role"]
+        })
+    };
+    let schema = json!({"type": "object", "properties": {"nodes": {
+        "type": "array",
+        "items": {"anyOf": [kind("Person", "Chair"), kind("Company", "chair")]}
+    }}});
+    let reply = r#"{"nodes":[{"kind":"company","role":"CHAIR"},{"kind":"PERSON","role":"chair"}]}"#;
+
+    let got = accepted(schema, reply).await;
+
+    assert_eq!(
+        got,
+        json!({"nodes": [
+            {"kind": "Company", "role": "chair"},
+            {"kind": "Person", "role": "Chair"}
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn values_that_differ_only_in_capitals_are_matched_exactly() {
+    let one_enum = json!({"enum": ["Yes", "yes"]});
+    let two_schemas = json!({"anyOf": [{"const": "Yes"}, {"const": "yes"}]});
+    for answer in [one_enum, two_schemas] {
+        let schema = json!({"type": "object", "properties": {"answer": answer}});
+
+        let got = accepted(schema.clone(), r#"{"answer":"yes"}"#).await;
+
+        assert_eq!(got, json!({"answer": "yes"}));
+        let repair = repair(schema, json!({"answer": "YES"})).await;
+        assert_names(&repair, "/answer");
+    }
+}
+
+#[tokio::test]
+async fn a_string_that_differs_in_more_than_capitals_is_repaired() {
+    let schema = json!({"type": "object", "properties": {"label": {"enum": ["Hired"]}}});
+
+    for label in ["hire", "Hired ", "h1red"] {
+        let repair = repair(schema.clone(), json!({"label": label})).await;
+
+        assert_names(&repair, r#"/label must be one of ["Hired"]"#);
+    }
+}
+
 #[track_caller]
 fn assert_names(repair: &str, violation: &str) {
     assert!(
@@ -804,6 +911,25 @@ async fn a_long_enum_in_an_any_of_does_not_hide_a_broken_bound() {
     let repair = repair(schema, json!({"value": 151})).await;
 
     assert_names(&repair, "/value must be at most 150");
+}
+
+/// An `enum` is cut before a bound, so a long one hides none. A violation is
+/// still at most 500 characters.
+#[tokio::test]
+async fn a_long_enum_beside_a_type_does_not_hide_a_bound() {
+    let names: Vec<String> = (0..60).map(|i| format!("name{i:05}")).collect();
+    let schema = json!({"type": "object", "properties": {
+        "value": {"type": "string", "enum": names, "maxLength": 9}
+    }});
+
+    let repair = repair(schema, json!({"value": 1})).await;
+
+    let violation = "/value must be of type string and at most 9 characters long \
+                     and one of [\"name00000\"";
+    assert_names(&repair, violation);
+    let start = repair.find("/value").unwrap();
+    let end = repair.find("...").unwrap() + "...".len();
+    assert_eq!(repair[start..end].chars().count(), 500, "{repair}");
 }
 
 /// The reply was written for the last of these, and breaks only its bound.
