@@ -1,8 +1,8 @@
 """Runs `cargo mutants` on one module, with only the test files that execute it (#204, ADR-0027).
 
     python3 scripts/mutants.py [--print] <module>... [-- <cargo mutants arguments>]
-    python3 scripts/mutants.py [--print] --in-diff <diff> [-- <cargo mutants arguments>]
-    python3 scripts/mutants.py --report
+    python3 scripts/mutants.py [--print] --in-diff <diff> [--shard <k/n>] [-- <cargo mutants arguments>]
+    python3 scripts/mutants.py --report [--shard <k/n>]
 
 <module> is a source file or a directory of one, such as crates/gnomon/src/embed.
 The script reads .cargo/coverage-map.json (scripts/coverage-map.sh writes it),
@@ -18,6 +18,11 @@ pull request (#205). The modules are the diff's source files of the mutated
 crates, and the test files also take in the ones the diff adds or
 changes. A diff that changes no such source file runs nothing. --report then
 prints that run's survivors as Markdown, for the job's summary.
+
+--shard k/n tests shard k of n, k from 0, taking every nth mutant, so that n
+runs with the same diff and arguments test each mutant once. CI's mutants job
+runs one shard in each leg of its matrix. With --report it says that the
+results are that shard's alone.
 
 It sets TMPDIR to target/mutants-tmp, so the copies of the tree that
 cargo-mutants builds in stay off /tmp, and writes mutants.out under target/
@@ -128,7 +133,7 @@ def command(root, sources, described, extra):
 FINISHED = (0, 2, 3)
 
 
-def report(out):
+def report(out, shard=None):
     """The results of the last --in-diff run under `out`, as Markdown. A run
     that did not test every mutant is never reported as without survivors."""
     results = out / "mutants.out"
@@ -138,7 +143,10 @@ def report(out):
         found[name] = path.read_text().splitlines() if path.exists() else []
     status = out / "mutants.exit"
     code = int(status.read_text()) if status.exists() else None
-    lines = ["## Mutation testing", ""]
+    # A shard's results say nothing of the lines the other shards mutated.
+    where = "this shard" if shard else "the changed lines"
+    of_shard = " of this shard" if shard else ""
+    lines = ["## Mutation testing" + (f", shard {shard}" if shard else ""), ""]
     if code not in FINISHED:
         how = "was stopped, or never started" if code is None else f"exited with {code}"
         lines += [f"The run did not finish: `cargo mutants` {how}. The log says why."]
@@ -146,12 +154,12 @@ def report(out):
         if listing.exists():
             total = len(json.loads(listing.read_text()))
             left = total - sum(len(names) for names in found.values())
-            lines += [f"{left} of {total} mutants were not tested."]
+            lines += [f"{left} of {total} mutants{of_shard} were not tested."]
         lines += [""]
     elif not found["missed"]:
-        lines += ["No survivors in the changed lines.", ""]
+        lines += [f"No survivors in {where}.", ""]
     for name, one, many in (
-        ("missed", "survivor in the changed lines", "survivors in the changed lines"),
+        ("missed", f"survivor in {where}", f"survivors in {where}"),
         ("timeout", "timeout, to look at", "timeouts, to look at"),
     ):
         if found[name]:
@@ -187,15 +195,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("modules", nargs="*")
     parser.add_argument("--in-diff", type=Path, help="mutate only the lines this diff changes")
+    parser.add_argument("--shard", help="test shard k of n, given as k/n, k from 0")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--map", type=Path, help="default: <root>/.cargo/coverage-map.json")
     parser.add_argument("--report", action="store_true", help="print the last --in-diff run's results")
     parser.add_argument("--print", action="store_true", help="print the command and run nothing")
     args = parser.parse_args(argv)
+    if args.shard:
+        # Round-robin spreads one function's slow mutants over the shards.
+        extra = [f"--shard={args.shard}", "--sharding=round-robin", *extra]
     root = args.root.resolve()
     out = Path(os.environ.get("CARGO_MUTANTS_OUTPUT", root / "target"))
     if args.report:
-        print(report(out))
+        print(report(out, args.shard))
         return 0
     if bool(args.modules) == bool(args.in_diff):
         parser.error("name modules, or give --in-diff, but not both")

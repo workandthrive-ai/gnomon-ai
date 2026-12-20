@@ -199,6 +199,14 @@ class InDiff(unittest.TestCase):
             ["--package=gnomon", "--package=gnomon-model", "--test=erase_oracle", "--test=properties"],
         )
 
+    def test_a_shard_takes_every_nth_mutant_of_the_diff(self):
+        path = self.checkout.write("pr.diff", diff("crates/gnomon/src/embed/mod.rs"))
+
+        code, words, stderr = self.checkout.run("--in-diff", str(path), "--shard", "1/4", "--", "--in-place")
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(words[-3:], ["--shard=1/4", "--sharding=round-robin", "--in-place"])
+
     def test_a_diff_that_changes_no_mutated_source_runs_nothing(self):
         path = self.checkout.write(
             "pr.diff",
@@ -257,10 +265,10 @@ class Report(unittest.TestCase):
         command = [sys.executable, str(SCRIPT), "--root", str(self.checkout.root), *args]
         return subprocess.run(command, capture_output=True, text=True, env=env)
 
-    def run_then_report(self, **stub):
-        run = self.script("--in-diff", str(self.diff), stub=stub)
+    def run_then_report(self, *args, **stub):
+        run = self.script("--in-diff", str(self.diff), *args, stub=stub)
         self.assertEqual(run.returncode, stub["exit"], run.stderr)
-        report = self.script("--report")
+        report = self.script("--report", *args)
         self.assertEqual(report.returncode, 0, report.stderr)
         return report.stdout
 
@@ -288,6 +296,22 @@ class Report(unittest.TestCase):
 
         self.assertIn("No survivors in the changed lines", report)
         self.assertNotIn("an earlier run's survivor", report)
+
+    def test_a_shards_report_speaks_for_its_shard_alone(self):
+        report = self.run_then_report("--shard", "1/4", exit=0, mutants=1, caught=["a"])
+
+        self.assertIn("## Mutation testing, shard 1/4", report)
+        self.assertIn("No survivors in this shard", report)
+        self.assertNotIn("No survivors in the changed lines", report)
+
+    def test_a_stopped_shard_says_how_many_of_its_mutants_were_not_tested(self):
+        self.checkout.write("target/mutants.out/mutants.json", "[{}, {}]")
+        self.checkout.write("target/mutants.out/missed.txt", "embed.rs:3:5: replace x\n")
+
+        report = self.script("--report", "--shard", "0/4").stdout
+
+        self.assertIn("1 survivor in this shard", report)
+        self.assertIn("1 of 2 mutants of this shard were not tested", report)
 
     def test_a_run_that_failed_does_not_report_no_survivors(self):
         # Exit 4: the tests failed on the unmutated tree.

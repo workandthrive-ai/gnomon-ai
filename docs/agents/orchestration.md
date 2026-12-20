@@ -80,9 +80,9 @@ A worker on a ticket that changes a measured path gets this section in its brief
 
 - Apply the ticket's named mutation, and report its failing run.
 - Add a line starting `Mutant-survivors:` that lists what the mutation run left alive in the lines
-  the branch changed, or says `none`. Take it from the `mutants` job's summary on the PR or, with no
-  PR, from the same run on your machine (`docs/testing/mutation.md`, *The lines a change touches*,
-  with the review base in place of `origin/main`).
+  the branch changed, or says `none`. Take it from the summaries of all the shards of the `mutants`
+  job on the PR or, with no PR, from the same run on your machine (`docs/testing/mutation.md`, *The
+  lines a change touches*, with the review base in place of `origin/main`).
 - Where a spec leaves a value open (an attempt limit, a timeout, a page size, a name), pick one,
   record it with the code that uses it, and list it in the comment and in the PR body.
 

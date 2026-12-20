@@ -232,6 +232,9 @@ GNOMON_TEST_CONTAINER_PREFIX=gnomon-diff \
 python3 scripts/mutants.py --report                     # the survivors, as the job lists them
 ```
 
+CI splits these mutants over the 4 shards of its matrix. `--shard k/4` before the `--`, with `k` from
+0 to 3, runs one shard's mutants, and the same option with `--report` names the shard.
+
 The diff must match the checkout, so commit first. The runner mutates the changed source files of
 `gnomon`, `gnomon-server` and `gnomon-model`, and runs the test files the map gives for any of
 them, plus the test files the diff adds or changes. A source file the map gives no test file for, such as a new one,
@@ -435,5 +438,5 @@ released file never changes.
 ## In a ticket
 
 A ticket's closing comment reports the named mutation's failing run (`docs/agents/orchestration.md`)
-and the survivors in the lines the branch changed, as the `mutants` job lists them. A sweep also
-reports its summary before and after.
+and the survivors in the lines the branch changed, as the shards of the `mutants` job list them. A
+sweep also reports its summary before and after.
