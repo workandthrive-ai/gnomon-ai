@@ -158,16 +158,19 @@ mod tests {
     };
     use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
 
-    fn adapter(key: Option<&str>) -> OpenAi {
-        let config = ChatModelConfig {
+    fn config() -> ChatModelConfig {
+        ChatModelConfig {
             adapter: ChatAdapter::Openai,
             base_url: BaseUrl::try_from("https://openrouter.ai/api/v1".to_owned()).unwrap(),
             model: "example/example-model".into(),
             api_key_env: None,
             allow_plain_http: false,
             max_output_tokens: None,
-        };
-        OpenAi::new(&config, key).unwrap()
+        }
+    }
+
+    fn adapter(key: Option<&str>) -> OpenAi {
+        OpenAi::new(&config(), key).unwrap()
     }
 
     fn parse_as(schema: Value, status: u16, body: &str) -> Result<String, ModelError> {
@@ -805,12 +808,8 @@ mod tests {
     #[test]
     fn the_configured_output_token_limit_is_sent_as_max_completion_tokens() {
         let config = ChatModelConfig {
-            adapter: ChatAdapter::Openai,
-            base_url: BaseUrl::try_from("https://openrouter.ai/api/v1".to_owned()).unwrap(),
-            model: "example/example-model".into(),
-            api_key_env: None,
-            allow_plain_http: false,
             max_output_tokens: NonZeroU32::new(500),
+            ..config()
         };
 
         let sent = OpenAi::new(&config, None)

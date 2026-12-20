@@ -142,14 +142,21 @@ mod tests {
     };
     use crate::model::{Author, Message, ModelError, ReplyUsage, schema};
 
-    fn adapter(base_url: &str) -> Anthropic {
-        let config = ChatModelConfig {
+    fn config() -> ChatModelConfig {
+        ChatModelConfig {
             adapter: ChatAdapter::Anthropic,
-            base_url: BaseUrl::try_from(base_url.to_owned()).unwrap(),
+            base_url: BaseUrl::try_from("https://api.anthropic.com".to_owned()).unwrap(),
             model: "claude-opus-5-5".into(),
             api_key_env: None,
             allow_plain_http: false,
             max_output_tokens: None,
+        }
+    }
+
+    fn adapter(base_url: &str) -> Anthropic {
+        let config = ChatModelConfig {
+            base_url: BaseUrl::try_from(base_url.to_owned()).unwrap(),
+            ..config()
         };
         Anthropic::new(&config, Some("sk-secret")).unwrap()
     }
@@ -353,12 +360,8 @@ mod tests {
     #[test]
     fn the_configured_output_token_limit_is_sent_as_max_tokens() {
         let config = ChatModelConfig {
-            adapter: ChatAdapter::Anthropic,
-            base_url: BaseUrl::try_from("https://api.anthropic.com".to_owned()).unwrap(),
-            model: "claude-opus-5-5".into(),
-            api_key_env: None,
-            allow_plain_http: false,
             max_output_tokens: NonZeroU32::new(32_000),
+            ..config()
         };
 
         let sent = Anthropic::new(&config, None)
