@@ -11,18 +11,20 @@ use std::mem::discriminant;
 
 use serde_json::{Map, Number, Value, json};
 
-/// The bounds Anthropic's structured output refuses (ADR-0002). It takes a
-/// `minItems` of 0 or 1, but all are checked on the reply, so all are left
-/// out.
-const BOUNDS: [&str; 8] = [
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "minLength",
-    "maxLength",
-    "minItems",
-    "maxItems",
+/// The bounds Anthropic's structured output refuses (ADR-0002), each with the
+/// type it holds a value of and the words for it, where `{}` stands for its
+/// number. It takes a `minItems` of 0 or 1, but all are checked on the reply,
+/// so all are left out.
+const BOUNDS: [(&str, &str, &str); 8] = [
+    ("minimum", "number", "be at least {}"),
+    ("maximum", "number", "be at most {}"),
+    ("exclusiveMinimum", "number", "be more than {}"),
+    ("exclusiveMaximum", "number", "be less than {}"),
+    // JSON Schema counts characters, not bytes.
+    ("minLength", "string", "be at least {} characters long"),
+    ("maxLength", "string", "be at most {} characters long"),
+    ("minItems", "array", "have at least {} items"),
+    ("maxItems", "array", "have at most {} items"),
 ];
 
 /// The most bytes of JSON that [`spread`] may add to a schema. A vendor takes
@@ -47,7 +49,7 @@ const LEAST_SHARE: usize = 60;
 pub(super) fn for_anthropic(schema: &Value) -> Value {
     let mut schema = spread(schema);
     change_each(&mut schema, &|schema| {
-        schema.retain(|keyword, _| !BOUNDS.contains(&keyword.as_str()));
+        schema.retain(|keyword, _| !BOUNDS.iter().any(|(bound, ..)| bound == keyword));
         close(schema);
     });
     schema
@@ -64,14 +66,16 @@ fn is_wrapped(schema: &Value) -> bool {
 
 /// `schema` as OpenAI's strict mode takes it: [`spread`], with every object
 /// closed and every property required, and each optional one a union with
-/// null. A schema with an `anyOf` at its root is sent as the one property of
-/// an object. [`from_openai`] turns a reply back.
+/// null. No `const` is sent ([`consts_to_enums`]). A schema with an `anyOf` at
+/// its root is sent as the one property of an object. [`from_openai`] turns a
+/// reply back.
 pub(super) fn for_openai(schema: &Value) -> Value {
     let mut schema = if is_wrapped(schema) {
         spread(&json!({"type": "object", "properties": {REPLY: schema}, "required": [REPLY]}))
     } else {
         spread(schema)
     };
+    consts_to_enums(&mut schema);
     change_each(&mut schema, &|schema| {
         close(schema);
         let Some(Value::Object(mut properties)) = schema.remove("properties") else {
@@ -87,6 +91,25 @@ pub(super) fn for_openai(schema: &Value) -> Value {
         schema.insert("properties".to_owned(), properties.into());
     });
     schema
+}
+
+/// Puts an `enum` of one value in place of each `const`, in `schema` and each
+/// schema inside it, because OpenAI does not list `const` as supported. It
+/// goes into an `anyOf` that [`spread`] left as it is, which [`change_each`]
+/// does not.
+///
+/// The new `enum` replaces one beside the `const`, which the value must
+/// satisfy too. Where the two disagree, no value satisfies both, so [`check`]
+/// refuses any reply.
+fn consts_to_enums(schema: &mut Value) {
+    if let Value::Object(schema) = schema {
+        if let Some(constant) = schema.remove("const") {
+            schema.insert("enum".to_owned(), json!([constant]));
+        }
+        for schema in inside(schema) {
+            consts_to_enums(schema);
+        }
+    }
 }
 
 /// A reply to [`for_openai`]'s schema, as a reply to `schema` itself: out of
@@ -113,7 +136,7 @@ pub(super) fn from_openai(schema: &Value, reply: &str) -> String {
     inside
         .into_iter()
         .chain([&written])
-        .min_by_key(|value| distance(&schema, &without_nulls(&schema, value, false)))
+        .min_by_key(|value| distance_once_spelled(&schema, &without_nulls(&schema, value, false)))
         .map_or(Value::Null, |value| without_nulls(&schema, value, true))
         .to_string()
 }
@@ -163,7 +186,7 @@ fn without_nulls(schema: &Value, value: &Value, others: bool) -> Value {
         .into_iter()
         .flatten()
         .map(|schema| (schema, without_nulls(schema, &value, false)))
-        .min_by_key(|(schema, value)| distance(schema, value));
+        .min_by_key(|(schema, value)| distance_once_spelled(schema, value));
     // Only `others` takes more work, so it does not double at each level.
     match nearest {
         Some((schema, _)) if others => without_nulls(schema, &value, true),
@@ -351,6 +374,77 @@ fn is_object(schema: &Map<String, Value>) -> bool {
     match schema.get("type") {
         None => schema.contains_key("properties"),
         types => strings(types).any(|name| name == "object"),
+    }
+}
+
+/// `value`, a reply to `schema`, with each string that an `enum` or `const`
+/// holds in other capitals spelled as it is there. A vendor can change those
+/// capitals, and the Store compares them exactly.
+pub(super) fn respell(schema: &Value, value: &Value) -> Value {
+    spelled(&as_sent(schema), value)
+}
+
+/// How far `value` is from `schema`, a schema in [`as_sent`], once its
+/// capitals are put right, as [`respell`] does before [`check`].
+fn distance_once_spelled(schema: &Value, value: &Value) -> Distance {
+    distance(schema, &spelled(schema, value))
+}
+
+/// [`respell`] for a `schema` in [`as_sent`]. A string is changed only when
+/// it matches exactly one allowed value ignoring capitals.
+fn spelled(schema: &Value, value: &Value) -> Value {
+    let value = match value {
+        Value::Object(object) => {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            let spell = |(name, value): (&String, &Value)| {
+                let property = properties.and_then(|properties| properties.get(name));
+                let value = property.map_or_else(|| value.clone(), |p| spelled(p, value));
+                (name.clone(), value)
+            };
+            Value::Object(object.iter().map(spell).collect())
+        }
+        Value::Array(elements) => match schema.get("items") {
+            Some(items) => elements.iter().map(|e| spelled(items, e)).collect(),
+            None => value.clone(),
+        },
+        Value::String(text) => allowed_spelling(schema, text).into(),
+        scalar => scalar.clone(),
+    };
+    let Some(Value::Array(schemas)) = schema.get("anyOf") else {
+        return value;
+    };
+    // The value was written for a schema it is nearest to once spelled as
+    // that schema spells. When those disagree, it is left as it is.
+    let candidates: Vec<(Distance, Value)> = schemas
+        .iter()
+        .map(|schema| {
+            let spelled = spelled(schema, &value);
+            (distance(schema, &spelled), spelled)
+        })
+        .collect();
+    let least = candidates.iter().map(|(distance, _)| *distance).min();
+    let mut nearest = candidates
+        .into_iter()
+        .filter(|(distance, _)| Some(*distance) == least)
+        .map(|(_, spelled)| spelled);
+    match nearest.next() {
+        Some(first) if nearest.all(|other| other == first) => first,
+        _ => value,
+    }
+}
+
+/// `text`, or the one string that the `const`, or else the `enum`, of
+/// `schema` allows and that differs from it only in capitals.
+fn allowed_spelling<'a>(schema: &'a Value, text: &'a str) -> &'a str {
+    let allowed = schema.get("const").or_else(|| schema.get("enum"));
+    let lowercase = text.to_lowercase();
+    if strings(allowed).any(|allowed| allowed == text) {
+        return text;
+    }
+    let mut matches = strings(allowed).filter(|allowed| allowed.to_lowercase() == lowercase);
+    match (matches.next(), matches.next()) {
+        (Some(only), None) => only,
+        _ => text,
     }
 }
 
@@ -595,10 +689,7 @@ impl<'a> Violation<'a> {
             place => place,
         };
         let rule = match &self.rule {
-            Rule::Type(types) => {
-                let types: Vec<&str> = strings(Some(types)).collect();
-                format!("must be of type {}", types.join(" or "))
-            }
+            Rule::Type(types) => type_rule(self.schema, types),
             Rule::Enum(allowed) => format!("must be one of {allowed}"),
             Rule::Const(constant) => format!("must be {constant}"),
             Rule::Required(name) => format!("must have the property {}", Value::from(*name)),
@@ -626,6 +717,32 @@ impl<'a> Violation<'a> {
         let place = cut_start(place, room.max(most / 4));
         cut_end(&format!("{place} {rule}"), most)
     }
+}
+
+/// The words for a value of none of `types`, the `type` of `schema`. They also
+/// give the `const` and `enum` of `schema`, and each of its bounds that holds a
+/// value of one of `types`, because the model may never have been sent them.
+/// An `enum` is last, so that a cut takes it before a bound.
+fn type_rule(schema: &Value, types: &Value) -> String {
+    let types: Vec<&str> = strings(Some(types)).collect();
+    let mut rules = vec![format!("must be of type {}", types.join(" or "))];
+    for (keyword, held, words) in BOUNDS {
+        // A bound on numbers holds an integer too.
+        let holds = types
+            .iter()
+            .any(|&name| name == held || (name == "integer" && held == "number"));
+        if holds && let Some(Value::Number(bound)) = schema.get(keyword) {
+            let words = words.strip_prefix("be ").unwrap_or(words);
+            rules.push(words.replace("{}", &bound.to_string()));
+        }
+    }
+    if let Some(constant) = schema.get("const") {
+        rules.push(format!("equal to {constant}"));
+    }
+    if let Some(allowed @ Value::Array(_)) = schema.get("enum") {
+        rules.push(format!("one of {allowed}"));
+    }
+    rules.join(" and ")
 }
 
 /// Writes `parts` in order, with `between` between them, in at most `most`
@@ -715,8 +832,8 @@ fn find<'a>(
     if let Some(types) = schema.get("type")
         && !strings(Some(types)).any(|name| has_type(value, name))
     {
-        // The value may break an `enum`, a `const` or an `anyOf` too, but
-        // only its type is named.
+        // The value may break other rules too. None is added, but the words
+        // for this one give the bounds, `const` and `enum` ([`type_rule`]).
         return broken.add(schema, at, Rule::Type(types), misfits(size(value)));
     }
     if let Some(allowed @ Value::Array(values)) = schema.get("enum")
@@ -729,8 +846,9 @@ fn find<'a>(
     {
         broken.add(schema, at, Rule::Const(constant), misfits(size(value)));
     }
-    let mut bound = |keyword, measure: &Number, holds: fn(Ordering) -> bool, words| {
-        if let Some(Value::Number(bound)) = schema.get(keyword)
+    let mut bound = |keyword, measure: &Number, holds: fn(Ordering) -> bool| {
+        if let Some((.., words)) = BOUNDS.iter().find(|(name, ..)| *name == keyword)
+            && let Some(Value::Number(bound)) = schema.get(keyword)
             && !holds(compare(measure, bound))
         {
             let distance = Distance {
@@ -742,40 +860,20 @@ fn find<'a>(
     };
     match value {
         Value::Number(number) => {
-            bound("minimum", number, Ordering::is_ge, "be at least {}");
-            bound("maximum", number, Ordering::is_le, "be at most {}");
-            bound(
-                "exclusiveMinimum",
-                number,
-                Ordering::is_gt,
-                "be more than {}",
-            );
-            bound(
-                "exclusiveMaximum",
-                number,
-                Ordering::is_lt,
-                "be less than {}",
-            );
+            bound("minimum", number, Ordering::is_ge);
+            bound("maximum", number, Ordering::is_le);
+            bound("exclusiveMinimum", number, Ordering::is_gt);
+            bound("exclusiveMaximum", number, Ordering::is_lt);
         }
         Value::String(text) => {
-            // JSON Schema counts characters, not bytes.
             let length = &text.chars().count().into();
-            let (least, most) = (
-                "be at least {} characters long",
-                "be at most {} characters long",
-            );
-            bound("minLength", length, Ordering::is_ge, least);
-            bound("maxLength", length, Ordering::is_le, most);
+            bound("minLength", length, Ordering::is_ge);
+            bound("maxLength", length, Ordering::is_le);
         }
         Value::Array(items) => {
             let length = &items.len().into();
-            bound(
-                "minItems",
-                length,
-                Ordering::is_ge,
-                "have at least {} items",
-            );
-            bound("maxItems", length, Ordering::is_le, "have at most {} items");
+            bound("minItems", length, Ordering::is_ge);
+            bound("maxItems", length, Ordering::is_le);
             if let Some(schema) = schema.get("items") {
                 let sent = sent.and_then(|sent| sent.get("items"));
                 for (i, item) in items.iter().enumerate() {

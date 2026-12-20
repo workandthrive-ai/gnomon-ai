@@ -74,7 +74,9 @@ that starts with `GNOMON_TEST_` alone, so `GNOMON_TEST_RECORD` is not read as a 
   fails the call. Each keyword of the profile of ADR-0002 that a reply is checked against has a
   value that satisfies it and one that breaks it, and a violation is logged without repeating
   anything the model wrote. The repair is told every violation, except those the limits on a
-  repair's length leave out.
+  repair's length leave out. An `enum` or `const` string in other capitals takes the schema's
+  spelling without a repair, in a schema of an `anyOf` too. Two allowed values that differ only in
+  capitals are matched exactly, and a string that differs in more than capitals is repaired.
 - `crates/gnomon/tests/config.rs` is seam 1 for the deployment configuration (#27): a TOML file or a
   dict, with `GNOMON_` environment variables laid over it. Nothing in it needs a database or a
   network. Each test passes its own variables, except the one that reads a process's, which starts a
