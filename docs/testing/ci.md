@@ -13,7 +13,7 @@ it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restor
 | `test-node` | `mise run test:node` (`scripts/test-node.sh`) on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check` and ESLint on the Node package's tests, which check only that a test expecting a failure says which one (ADR-0027), the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
-| `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`; advisory, see below |
+| `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`, in 4 shards; advisory, see below |
 
 The names `test-pg17`, `test-supabase`, `lint`, `test-python` and `test-node` are the required status
 checks of the ruleset on `main`. A change to one of them changes the ruleset too. `advisories` and
@@ -28,12 +28,21 @@ fails when the job loses either setting or the check.
 `mutants` runs `cargo mutants --in-diff` on the lines a pull request changes, through
 `scripts/mutants.py` and the committed coverage map ([Mutation testing](mutation.md)). It does not
 run on `merge_group` or `workflow_dispatch`: the pull request run has already reported on the lines.
-When the pull request changes no source file of `gnomon`, `gnomon-server` or `gnomon-model`, the job
-says so in its summary and passes without installing or building anything. Otherwise its summary
-lists the survivors and timeouts, or says there are none, and the job fails when it has either. A
-run that did not test every mutant says so, and never that there are no survivors. The mutation step
-has 30 minutes and the job 40, so a run stopped for time still reports what it found. SQL is not
-mutated by this job.
+SQL is not mutated by this job.
+
+The job is a matrix of 4 shards, `mutants (0)` to `mutants (3)`, so that a large diff finishes inside
+the time limit (#607). `--shard k/4` gives a shard every fourth mutant of the diff, so the four
+together test each mutant once. They get the same diff and arguments, and a shard that fails does not
+cancel the others. To change the count, change the list in the job's matrix.
+
+When the pull request changes no source file of `gnomon`, `gnomon-server` or `gnomon-model`, each
+shard says so in its summary and passes without installing or building anything. Otherwise the
+survivors are in four places: each shard's summary on the run's page lists the survivors and
+timeouts of its shard, or says it has none, and the shard fails when it has either. A shard that did
+not test every mutant of its own says so, and never that there are no survivors. The mutation step
+has 30 minutes and the job 40, so a shard stopped for time still reports what it found. Each shard
+builds and runs the unmutated baseline for itself, about 4 minutes. A shard with no mutant, as when
+the diff has fewer than 4, builds nothing.
 
 The job sets up what `test-pg17` does, since a mutant's test files can be any of the suite's: the
 Supabase CLI, uv and the database image. mise installs
@@ -41,8 +50,9 @@ cargo-nextest and cargo-mutants, each checked against the SHA-256 that `mise.loc
 cargo-mutants version also changes [Mutation testing](mutation.md).
 
 ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
-the job's 95th percentile time stayed under 20 minutes with no timeout. Adding it to the ruleset is
-the owner's step.
+the job's 95th percentile time stayed under 20 minutes with no timeout. The job's time is that of its
+slowest shard, and a timeout is one in any shard. Adding it to the ruleset is the owner's step, and
+takes the four shard names.
 
 ## Releases and tools
 

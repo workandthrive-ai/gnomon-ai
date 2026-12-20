@@ -38,7 +38,7 @@ Since #226 the script writes each mutant into a copy of the files, which the tes
 
 Module sweeps run on the developer's machine, worked ticket by ticket by worker agents, with `TMPDIR` under `target/`. `cargo-mutants` builds a copy of the tree for each parallel job, and those copies filled the user's quota in `/tmp` during the pilot.
 
-CI runs `cargo mutants --in-diff` on each pull request as a fifth job, choosing tests from the committed map. It is advisory and reports its survivors in the job summary. It becomes a required check when two things are true: every module sweep is done, and over 15 pull requests the job's 95th percentile time stayed under 20 minutes with no timeout. Before the sweeps are done, a required job would make a pull request that touches a module not yet swept clean up survivors it did not create.
+CI runs `cargo mutants --in-diff` on each pull request as a fifth job, choosing tests from the committed map. It is advisory. It runs as a matrix of shards (#607), and each shard reports its survivors in its own job summary. It becomes a required check when two things are true: every module sweep is done, and over 15 pull requests the job's 95th percentile time stayed under 20 minutes with no timeout. Before the sweeps are done, a required job would make a pull request that touches a module not yet swept clean up survivors it did not create.
 
 The ticket brief keeps its named mutation (`docs/agents/orchestration.md`). The named mutation shows that the ticket's test kills the bug the ticket described, which no tool can infer, and `--in-diff` shows that the rest of the diff is covered. A ticket's closing comment reports both.
 

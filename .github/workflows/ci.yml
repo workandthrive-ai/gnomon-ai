@@ -135,10 +135,15 @@ jobs:
   # Mutation testing of the lines the pull request changes (ADR-0027, #205).
   # scripts/mutants.py takes the changed source files of gnomon, gnomon-server
   # and gnomon-model, and their test files from the committed coverage map. The
-  # job is advisory: it reports its survivors in the job summary, and it is
+  # job is advisory: it reports its survivors in the job summaries, and it is
   # not a required check, so the failure it shows when there are survivors or
   # timeouts blocks no merge. It becomes required once ADR-0027's conditions
   # hold. A pull request that changes no such file ends after the first step.
+  #
+  # The matrix splits the diff's mutants into one shard for each leg, and each
+  # leg reports its own shard. The shard count is the number of entries in the
+  # matrix, which list 0 up to one less than that number. A failed shard does
+  # not cancel the others.
   #
   # The mutation step has 30 minutes inside the job's 40, so that a run stopped
   # for time still reports what it found. It mutates the checkout and builds one
@@ -148,7 +153,12 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
       MISE_ENABLE_TOOLS: cargo-nextest,github:sourcefrog/cargo-mutants,uv,supabase
       GNOMON_TEST_IMAGE: pgvector
       TEST_IMAGE_REF: pgvector/pgvector:pg17
@@ -191,13 +201,13 @@ jobs:
       - name: Mutate the changed lines
         if: steps.diff.outputs.run
         timeout-minutes: 30
-        run: python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" -- --in-place
+        run: python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD" -- --in-place
         env:
           GNOMON_TEST_SUPABASE_CLI: supabase
 
       - name: Write the survivors to the job summary
         if: always() && steps.diff.outputs.run
-        run: python3 scripts/mutants.py --report >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/mutants.py --report --shard "$SHARD" >> "$GITHUB_STEP_SUMMARY"
 
   lint:
     runs-on: ubuntu-24.04
