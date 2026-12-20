@@ -906,6 +906,9 @@ create table gnomon.bound_statement (
   -- on every row of one call (ADR-0055). The merge judges the statement
   -- under it. Set as a Contribution's is.
   merge_rule gnomon.merge_rule not null,
+  -- A bound taken from the named Episode's statement for another Episode's
+  -- Contribution (ADR-0058).
+  borrowed boolean not null default false,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
   foreign key (tenant_id, scope, contribution_id)

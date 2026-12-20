@@ -184,6 +184,16 @@ enum Statement {
     },
     EpisodeRetraction(usize),
     SetRule(Rule),
+    Restate {
+        pick: usize,
+        episode: usize,
+        from: Option<Day>,
+        to: Option<Day>,
+    },
+    Retract {
+        pick: usize,
+        episode: usize,
+    },
     StateBound {
         pick: usize,
         episode: usize,
@@ -210,6 +220,14 @@ fn extended_case() -> impl Strategy<Value = Generated> {
                     let rule = if ranked { Rule::Ranked } else { Rule::LatestWins };
                     (i, Statement::SetRule(rule))
                 }),
+                3 => (1..=len, any::<(usize, usize)>(),
+                      proptest::option::weighted(0.3, 1..Day::from(LAST_DAY)),
+                      proptest::option::weighted(0.3, 1..Day::from(LAST_DAY)))
+                    .prop_map(|(i, (pick, episode), from, to)| {
+                        (i, Statement::Restate { pick, episode, from, to })
+                    }),
+                2 => (1..=len, any::<(usize, usize)>())
+                    .prop_map(|(i, (pick, episode))| (i, Statement::Retract { pick, episode })),
                 3 => (1..=len, any::<(usize, usize, bool)>(), 1..Day::from(LAST_DAY))
                     .prop_map(|(i, (pick, episode, from), at)| {
                         let side = if from { Side::From } else { Side::To };
@@ -255,6 +273,29 @@ fn extended_case() -> impl Strategy<Value = Generated> {
                         }
                     }
                     Statement::EpisodeRetraction(e) => Tx::RetractEpisode(e),
+                    Statement::Restate {
+                        pick,
+                        episode,
+                        from,
+                        to,
+                    } => {
+                        let (node, day, _) = aim_bound(c, place, pick, Side::From, 0);
+                        Tx::Restate {
+                            node,
+                            episode: cite(c, node, true, episode),
+                            day,
+                            from,
+                            to,
+                        }
+                    }
+                    Statement::Retract { pick, episode } => {
+                        let (node, day, _) = aim_bound(c, place, pick, Side::From, 0);
+                        Tx::Retract {
+                            node,
+                            episode: cite(c, node, true, episode),
+                            day,
+                        }
+                    }
                     Statement::SetRule(rule) => Tx::SetRule(rule),
                     Statement::StateBound {
                         pick,
@@ -559,7 +600,10 @@ fn hypotheses(c: &Case, s: &Stored, r: usize, e: usize) -> Hypotheses {
             .iter()
             .all(|tx| !matches!(tx, Tx::Writes(ws) if ws.iter().any(|w| w.episode == e))),
         ends: c.sequence[..r].iter().all(|tx| match *tx {
-            Tx::EndValidity { node, episode, .. } | Tx::StateBound { node, episode, .. }
+            Tx::EndValidity { node, episode, .. }
+            | Tx::StateBound { node, episode, .. }
+            | Tx::Restate { node, episode, .. }
+            | Tx::Retract { node, episode, .. }
                 if episode != e =>
             {
                 !touched(node)

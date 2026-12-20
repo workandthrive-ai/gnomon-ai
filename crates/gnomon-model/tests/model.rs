@@ -565,13 +565,11 @@ fn another_episodes_end_of_validity_keeps_the_end_it_was_stored_with() {
             Tx::RetractEpisode(0),
         ],
     );
+    // ADR-0058: the borrowed end goes with Episode 0.
     assert_eq!(read(&c, 4, 3), []);
-    assert_eq!(read(&c, 4, 4), [(Name, "b"), (Aliases, "y")]);
+    assert_eq!(read(&c, 4, 4), []);
     let erased = Erased::default().erase_episode(0);
-    assert_eq!(
-        read_at(&c, &stored(&c), &erased, 4, 0, 4),
-        [(Name, "b"), (Aliases, "y")]
-    );
+    assert_eq!(read_at(&c, &stored(&c), &erased, 4, 0, 4), []);
 
     let without = c.without_episode(0);
     assert_eq!(elaborate(&without).0, [true, true, true, true]);

@@ -110,6 +110,22 @@ pub enum Tx {
         side: Side,
         at: Day,
     },
+    /// A repeat of the Version of a Node that holds at `day` (ADR-0058): its
+    /// values, over the bounds the Episode states where they lie within the
+    /// Version's, else over the Version's bounds, borrowed.
+    Restate {
+        node: usize,
+        episode: usize,
+        day: Day,
+        from: Option<Day>,
+        to: Option<Day>,
+    },
+    /// A Retraction of the Version of a Node that holds at `day`.
+    Retract {
+        node: usize,
+        episode: usize,
+        day: Day,
+    },
 }
 
 /// An Edge: its Scope and its endpoints. The first Episode of its Scope wrote
@@ -177,6 +193,8 @@ pub struct BoundStatement {
     pub tx: usize,
     pub ord: usize,
     pub rule: Rule,
+    /// Whether the bound is borrowed from the Episode, not stated by it.
+    pub borrowed: bool,
 }
 
 /// What the sequence stored.
@@ -188,6 +206,9 @@ pub struct Stored {
     pub retractions: Vec<(usize, usize)>,
     /// The Kind's rule after the transactions stored so far.
     pub rule: Rule,
+    /// Each Retraction, as (Recorded time, the Episodes that cited the
+    /// Version it retracted). It goes once every one of them is erased.
+    pub retracted_versions: Vec<(usize, BTreeSet<usize>)>,
 }
 
 impl Stored {
@@ -244,12 +265,27 @@ impl Erased {
     }
 }
 
+/// Whether the Retraction that stored `x`, if one did, has nothing left to
+/// retract in a read after `k` transactions: every Episode that cited its
+/// Version is erased or retracted (ADR-0058).
+fn retraction_gone(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> bool {
+    s.retracted_versions.iter().any(|(t, cited)| {
+        *t == x.tx
+            && cited
+                .iter()
+                .all(|&e| er.episode_gone(c, e) || s.retracted_by(e, k))
+    })
+}
+
 /// Whether a Contribution counts in a read after `k` transactions: it was
 /// recorded by then, and its Episode remains and is not retracted by then.
 /// Where it counts is its Valid time as its bound statements leave it
 /// ([`valid`]).
 pub fn counts(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> bool {
-    x.tx < k && !er.episode_gone(c, x.episode) && !s.retracted_by(x.episode, k)
+    x.tx < k
+        && !er.episode_gone(c, x.episode)
+        && !s.retracted_by(x.episode, k)
+        && !retraction_gone(c, s, er, k, x)
 }
 
 /// Whether the group of bound statements stored at `tx` is held whole in a
@@ -257,13 +293,17 @@ pub fn counts(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> 
 /// a Contribution it names whose Episode remains and is not retracted
 /// outranks the group's Episode.
 pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
-    s.bounds.iter().filter(|b| b.tx == tx).any(|b| {
-        let x = &s.contributions[b.contribution];
-        b.rule == Rule::Ranked
-            && !er.episode_gone(c, x.episode)
-            && !s.retracted_by(x.episode, k)
-            && c.ep(x.episode).authority > c.ep(b.episode).authority
-    })
+    s.bounds
+        .iter()
+        .filter(|b| b.tx == tx && !b.borrowed)
+        .any(|b| {
+            let x = &s.contributions[b.contribution];
+            b.rule == Rule::Ranked
+                && !retraction_gone(c, s, er, k, x)
+                && !er.episode_gone(c, x.episode)
+                && !s.retracted_by(x.episode, k)
+                && c.ep(x.episode).authority > c.ep(b.episode).authority
+        })
 }
 
 /// Whether a bound statement counts for its Contribution in a read after `k`
@@ -273,7 +313,8 @@ pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> boo
 /// Contribution's Episode, or its group is held.
 pub fn statement_counts(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
     let x = &s.contributions[b.contribution];
-    let held = b.rule == Rule::Ranked
+    let held = !b.borrowed
+        && b.rule == Rule::Ranked
         && (c.ep(b.episode).authority < c.ep(x.episode).authority || group_held(c, s, er, k, b.tx));
     b.tx < k && !er.episode_gone(c, b.episode) && !s.retracted_by(b.episode, k) && !held
 }
@@ -316,12 +357,15 @@ pub fn taken(
     i: usize,
     side: Side,
 ) -> Option<BoundStatement> {
-    let counting: Vec<BoundStatement> = s
+    let (borrowed, counting): (Vec<BoundStatement>, Vec<BoundStatement>) = s
         .bounds
         .iter()
         .filter(|b| b.contribution == i && b.side == side && statement_counts(c, s, er, k, b))
         .copied()
-        .collect();
+        .partition(|b| b.borrowed);
+    if counting.is_empty() {
+        return borrowed.first().copied();
+    }
     let rule = counting.iter().max_by_key(|b| (b.tx, b.ord))?.rule;
     counting
         .into_iter()
@@ -653,10 +697,187 @@ fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
                 tx: t,
                 ord,
                 rule,
+                borrowed: false,
             }),
     );
     true
 }
+
+/// The Episodes that state the instant `at` for Node `node` after `t`
+/// transactions: of a Contribution whose bound it is, on either side, its own
+/// Episode where the Contribution states it, and the Episode of each counting
+/// statement that does.
+fn suppliers(c: &Case, s: &Stored, t: usize, node: usize, at: Day) -> BTreeSet<usize> {
+    let none = Erased::default();
+    let mut out = BTreeSet::new();
+    for (i, x) in s.contributions.iter().enumerate() {
+        if x.node != node || !counts(c, s, &none, t, x) {
+            continue;
+        }
+        let v = valid(c, s, &none, t, i);
+        for (side, bound, own) in [
+            (Side::From, v.start, x.valid.start),
+            (Side::To, v.stop, x.valid.stop),
+        ] {
+            if bound != Some(at) {
+                continue;
+            }
+            if own == Some(at) {
+                out.insert(x.episode);
+            }
+            out.extend(
+                s.bounds
+                    .iter()
+                    .filter(|b| {
+                        b.contribution == i
+                            && b.side == side
+                            && b.at == at
+                            && statement_counts(c, s, &none, t, b)
+                    })
+                    .map(|b| b.episode),
+            );
+        }
+    }
+    out
+}
+
+/// Borrows `at` as the `side` bound of each of `contributions`, at
+/// transaction `t`, from the `from` Episodes.
+fn borrow(
+    s: &mut Stored,
+    t: usize,
+    contributions: Range<usize>,
+    side: Side,
+    at: Day,
+    from: &BTreeSet<usize>,
+) {
+    let rule = s.rule;
+    for contribution in contributions {
+        for &episode in from {
+            s.bounds.push(BoundStatement {
+                contribution,
+                episode,
+                side,
+                at,
+                tx: t,
+                ord: 0,
+                rule,
+                borrowed: true,
+            });
+        }
+    }
+}
+
+/// Stores a repeat of the Version that holds at `day`.
+fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
+    let Tx::Restate {
+        node,
+        episode,
+        day,
+        from,
+        to,
+    } = *tx
+    else {
+        return false;
+    };
+    let here = values_at(c, s, t, node, day);
+    if s.retracted_by(episode, t) || !here.iter().any(Option::is_some) {
+        return false;
+    }
+    let (start, end) = (
+        version_start(c, s, t, node, day),
+        version_end(c, s, t, node, day),
+    );
+    let own_from = from.filter(|&f| start.is_none_or(|v| v <= f) && end.is_none_or(|e| f < e));
+    let own_to = to.filter(|&g| {
+        end.is_none_or(|e| g <= e) && start.is_none_or(|v| v < g) && own_from.is_none_or(|f| f < g)
+    });
+    let starts = start
+        .filter(|_| own_from.is_none())
+        .map(|at| (at, suppliers(c, s, t, node, at)));
+    let ends = end
+        .filter(|_| own_to.is_none())
+        .map(|at| (at, suppliers(c, s, t, node, at)));
+    let first = s.contributions.len();
+    let rule = s.rule;
+    for (property, value) in Property::ALL.into_iter().zip(here) {
+        if value.is_some() {
+            s.contributions.push(Contribution {
+                node,
+                episode,
+                property,
+                value,
+                valid: ValidTime {
+                    start: own_from,
+                    stop: own_to,
+                },
+                tx: t,
+                ord: 0,
+                rule,
+            });
+        }
+    }
+    let new = first..s.contributions.len();
+    if let Some((at, from)) = starts {
+        borrow(s, t, new.clone(), Side::From, at, &from);
+    }
+    if let Some((at, from)) = ends {
+        borrow(s, t, new, Side::To, at, &from);
+    }
+    true
+}
+
+/// Stores a Retraction of the Version that holds at `day`: nulls of each of
+/// its properties over its Valid time, both bounds borrowed.
+fn retract(c: &Case, s: &mut Stored, t: usize, node: usize, episode: usize, day: Day) -> bool {
+    let here = values_at(c, s, t, node, day);
+    if s.retracted_by(episode, t) || !here.iter().any(Option::is_some) {
+        return false;
+    }
+    let (start, end) = (
+        version_start(c, s, t, node, day),
+        version_end(c, s, t, node, day),
+    );
+    let starts = start.map(|at| (at, suppliers(c, s, t, node, at)));
+    let ends = end.map(|at| (at, suppliers(c, s, t, node, at)));
+    let cited = runs(c, s, &Erased::default(), t, node, 0..CITE_WINDOW)
+        .into_iter()
+        .find(|r| r.start <= day && day < r.stop)
+        .map(|r| r.citations.into_iter().map(|(_, e)| e).collect())
+        .unwrap_or_default();
+    s.retracted_versions.push((t, cited));
+    let first = s.contributions.len();
+    let rule = s.rule;
+    for (property, value) in Property::ALL.into_iter().zip(here) {
+        if value.is_some() {
+            s.contributions.push(Contribution {
+                node,
+                episode,
+                property,
+                value: None,
+                valid: ValidTime {
+                    start: None,
+                    stop: None,
+                },
+                tx: t,
+                ord: 0,
+                rule,
+            });
+        }
+    }
+    let new = first..s.contributions.len();
+    if let Some((at, from)) = starts {
+        borrow(s, t, new.clone(), Side::From, at, &from);
+    }
+    if let Some((at, from)) = ends {
+        borrow(s, t, new, Side::To, at, &from);
+    }
+    true
+}
+
+/// The days a Version's Citations are gathered over when it is retracted. No
+/// generated bound is later.
+const CITE_WINDOW: Day = 64;
 
 /// Stores transaction `t`, and returns whether the Store accepts it. A
 /// retracted Episode takes no new Contribution (ADR-0028), so the Store
@@ -683,8 +904,11 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             }
             let valid = ValidTime {
                 start: Some(at),
-                stop: version_end(c, s, t, node, at),
+                stop: None,
             };
+            let end =
+                version_end(c, s, t, node, at).map(|end| (end, suppliers(c, s, t, node, end)));
+            let first = s.contributions.len();
             let nulls = Property::ALL
                 .into_iter()
                 .zip(here)
@@ -699,7 +923,11 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
                     ord: 0,
                     rule: s.rule,
                 });
+            let nulls: Vec<Contribution> = nulls.collect();
             s.contributions.extend(nulls);
+            if let Some((end, from)) = end {
+                borrow(s, t, first..s.contributions.len(), Side::To, end, &from);
+            }
             true
         }
         Tx::RetractEpisode(e) => {
@@ -713,6 +941,8 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             true
         }
         Tx::StateBound { .. } => state_bound(c, s, t, tx),
+        Tx::Restate { .. } => restate(c, s, t, tx),
+        Tx::Retract { node, episode, day } => retract(c, s, t, node, episode, day),
     }
 }
 
@@ -756,12 +986,19 @@ impl Tx {
                     })
                     .collect(),
             ),
-            Tx::EndValidity { episode, .. } | Tx::StateBound { episode, .. } if episode == e => {
+            Tx::EndValidity { episode, .. }
+            | Tx::StateBound { episode, .. }
+            | Tx::Restate { episode, .. }
+            | Tx::Retract { episode, .. }
+                if episode == e =>
+            {
                 Tx::Writes(vec![])
             }
             Tx::RetractEpisode(x) if x == e => Tx::Writes(vec![]),
             Tx::EndValidity { .. }
             | Tx::StateBound { .. }
+            | Tx::Restate { .. }
+            | Tx::Retract { .. }
             | Tx::RetractEpisode(_)
             | Tx::SetRule(_) => self.clone(),
         }

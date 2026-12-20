@@ -40,7 +40,8 @@ mod support;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, KindOf, MergeRule,
-    NewEdge, NewEpisode, NewKind, NodeId, Patch, ROOT_EDGE_KIND, Scope, Store, TenantId, ValidTime,
+    NewEdge, NewEpisode, NewKind, NodeId, Patch, ROOT_EDGE_KIND, Retraction, Scope, Store,
+    TenantId, ValidTime,
 };
 use gnomon_model::{Rule, Side};
 use proptest::prelude::*;
@@ -166,6 +167,18 @@ enum Tx {
         side: Side,
         at: u32,
     },
+    Restate {
+        node: usize,
+        episode: usize,
+        day: u32,
+        from: Option<u32>,
+        to: Option<u32>,
+    },
+    Retract {
+        node: usize,
+        episode: usize,
+        day: u32,
+    },
 }
 
 impl Tx {
@@ -175,7 +188,9 @@ impl Tx {
             Tx::EndOfValidity { .. }
             | Tx::EpisodeRetraction(_)
             | Tx::SetRule(_)
-            | Tx::StateBound { .. } => &[],
+            | Tx::StateBound { .. }
+            | Tx::Restate { .. }
+            | Tx::Retract { .. } => &[],
         }
     }
 }
@@ -418,6 +433,13 @@ fn extended_case() -> impl Strategy<Value = Case> {
                     let rule = if ranked { Rule::Ranked } else { Rule::LatestWins };
                     (i, Statement::SetRule(rule))
                 }),
+                3 => (1..=len, any::<(usize, usize)>(), proptest::option::weighted(0.3, 1..LAST_DAY),
+                      proptest::option::weighted(0.3, 1..LAST_DAY))
+                    .prop_map(|(i, (pick, episode), from, to)| {
+                        (i, Statement::Restate { pick, episode, from, to })
+                    }),
+                2 => (1..=len, any::<(usize, usize)>())
+                    .prop_map(|(i, (pick, episode))| (i, Statement::Retract { pick, episode })),
                 3 => (1..=len, any::<(usize, usize, bool)>(), 1..LAST_DAY)
                     .prop_map(|(i, (pick, episode, from), at)| {
                         let side = if from { Side::From } else { Side::To };
@@ -467,6 +489,29 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         }
                     }
                     Statement::EpisodeRetraction(e) => Tx::EpisodeRetraction(e),
+                    Statement::Restate {
+                        pick,
+                        episode,
+                        from,
+                        to,
+                    } => {
+                        let (node, day) = aim_held(&case, place, pick);
+                        Tx::Restate {
+                            node,
+                            episode: cite(&case, node, true, episode),
+                            day,
+                            from,
+                            to,
+                        }
+                    }
+                    Statement::Retract { pick, episode } => {
+                        let (node, day) = aim_held(&case, place, pick);
+                        Tx::Retract {
+                            node,
+                            episode: cite(&case, node, true, episode),
+                            day,
+                        }
+                    }
                     Statement::SetRule(rule) => Tx::SetRule(rule),
                     Statement::StateBound {
                         pick,
@@ -504,6 +549,16 @@ enum Statement {
     },
     EpisodeRetraction(usize),
     SetRule(Rule),
+    Restate {
+        pick: usize,
+        episode: usize,
+        from: Option<u32>,
+        to: Option<u32>,
+    },
+    Retract {
+        pick: usize,
+        episode: usize,
+    },
     StateBound {
         pick: usize,
         episode: usize,
@@ -550,6 +605,19 @@ fn reads_after(case: &Case, place: usize) -> Vec<Vec<oracle::Read>> {
         erasures: vec![],
     };
     oracle::reads(&so_far).swap_remove(place - 1)
+}
+
+/// A Node and a day where a Version of it holds, by `pick`, or day 1 of Node
+/// 0 where none does.
+fn aim_held(case: &Case, place: usize, pick: usize) -> NodeDay {
+    let reads = reads_after(case, place);
+    let held: Vec<NodeDay> = (0..NODE_SCOPES.len())
+        .flat_map(|n| (0..=LAST_DAY).map(move |d| (n, d)))
+        .filter(|&(n, d)| reads[n][d as usize].is_some())
+        .collect();
+    held.get(pick % held.len().max(1))
+        .copied()
+        .unwrap_or((0, 1))
 }
 
 /// The Node, day and stated day of a statement of a bound placed after the
@@ -1213,6 +1281,64 @@ struct Written {
 }
 
 /// Writes the case's Episodes, its Nodes and Edges, and its transactions.
+/// PROTOTYPE (#598): a repeat of a Node's Version through
+/// `gnomon.write_borrowing`, which the Store API does not reach yet.
+async fn restate(
+    db: &TestDb,
+    tenant: TenantId,
+    node: NodeId,
+    episode: EpisodeId,
+    (from, to): (Option<jiff::Timestamp>, Option<jiff::Timestamp>),
+    values: &Value,
+    borrow: &Value,
+) -> Result<jiff::Timestamp, gnomon::Error> {
+    let mut client = db.login().await;
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute("set local role authenticated; set local timezone = 'UTC'")
+        .await
+        .unwrap();
+    let claims = json!({
+        "role": "authenticated",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": SCOPES }
+    })
+    .to_string();
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&claims, Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    let (from, to) = (from.map(|t| t.to_string()), to.map(|t| t.to_string()));
+    let row = tx
+        .query_typed(
+            "select (extract(epoch from recorded_at) * 1000000)::bigint
+             from gnomon.write_borrowing($1, $2, false, $3, $4::timestamptz, $5::timestamptz,
+                                         $6::jsonb, null, $7::jsonb)",
+            &[
+                (&tenant.0, Type::UUID),
+                (&node.0, Type::UUID),
+                (&episode.0, Type::UUID),
+                (&from, Type::TEXT),
+                (&to, Type::TEXT),
+                (&values.to_string(), Type::TEXT),
+                (&borrow.to_string(), Type::TEXT),
+            ],
+        )
+        .await;
+    match row {
+        Ok(rows) => {
+            let micros: i64 = rows[0].get(0);
+            tx.commit().await.unwrap();
+            Ok(jiff::Timestamp::from_microsecond(micros).unwrap())
+        }
+        Err(e) => {
+            // A retracted Episode's write is refused, as any other is.
+            assert_eq!(e.code().map(|c| c.code()), Some("9GW01"), "{e:?}");
+            Err(gnomon::Error::InvalidWrite(e.to_string()))
+        }
+    }
+}
+
 async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -> Written {
     let writer = user_of_both_scopes(store, tenant);
     let mut episodes: Vec<EpisodeId> = Vec::new();
@@ -1385,6 +1511,81 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                 .retract_episode(tenant, episodes[*e])
                 .await
                 .map(|r| r.recorded_at),
+            &Tx::Retract { node, episode, day } => {
+                let version = writer
+                    .read_node(tenant, nodes[node], AsOf::current(at(f64::from(day))))
+                    .await
+                    .unwrap();
+                match version {
+                    Some(v) => writer
+                        .retract_node_version(
+                            tenant,
+                            nodes[node],
+                            &Retraction {
+                                episode: episodes[episode],
+                                version: v.id,
+                            },
+                        )
+                        .await
+                        .map(|o| o.recorded_at),
+                    None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
+                }
+            }
+            &Tx::Restate {
+                node,
+                episode,
+                day,
+                from,
+                to,
+            } => {
+                let version = writer
+                    .read_node(tenant, nodes[node], AsOf::current(at(f64::from(day))))
+                    .await
+                    .unwrap();
+                match version {
+                    Some(v) => {
+                        let start = |b: Bound| match b {
+                            Bound::At(t) => Some(t),
+                            Bound::Period { at, .. } => Some(at),
+                            _ => None,
+                        };
+                        let (vs, ve) = (start(v.valid_time.from), start(v.valid_time.to));
+                        let day_at = |d: u32| at(f64::from(d));
+                        let own_from = from
+                            .map(day_at)
+                            .filter(|&f| vs.is_none_or(|s| s <= f) && ve.is_none_or(|e| f < e));
+                        let own_to = to.map(day_at).filter(|&g| {
+                            ve.is_none_or(|e| g <= e)
+                                && vs.is_none_or(|s| s < g)
+                                && own_from.is_none_or(|f| f < g)
+                        });
+                        let mut borrow = Map::new();
+                        if own_from.is_none() && vs.is_some() {
+                            borrow.insert(
+                                "from".into(),
+                                json!({ "version": v.id.0.to_string(), "side": "from" }),
+                            );
+                        }
+                        if own_to.is_none() && ve.is_some() {
+                            borrow.insert(
+                                "to".into(),
+                                json!({ "version": v.id.0.to_string(), "side": "to" }),
+                            );
+                        }
+                        restate(
+                            db,
+                            tenant,
+                            nodes[node],
+                            episodes[episode],
+                            (own_from, own_to),
+                            &Value::Object(v.values.clone()),
+                            &Value::Object(borrow),
+                        )
+                        .await
+                    }
+                    None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
+                }
+            }
         };
         oracle::tally(tx, outcome.is_ok());
         match outcome {
@@ -1843,6 +2044,24 @@ mod oracle {
                     },
                     &Tx::EpisodeRetraction(e) => model::Tx::RetractEpisode(e),
                     &Tx::SetRule(rule) => model::Tx::SetRule(rule),
+                    &Tx::Restate {
+                        node,
+                        episode,
+                        day,
+                        from,
+                        to,
+                    } => model::Tx::Restate {
+                        node,
+                        episode,
+                        day: Day::from(day),
+                        from: from.map(Day::from),
+                        to: to.map(Day::from),
+                    },
+                    &Tx::Retract { node, episode, day } => model::Tx::Retract {
+                        node,
+                        episode,
+                        day: Day::from(day),
+                    },
                     &Tx::StateBound {
                         node,
                         episode,
@@ -1932,7 +2151,7 @@ mod oracle {
     /// Counts of transactions by kind and outcome: accepted and refused
     /// batches of writes, Ends of validity, Episode Retractions, rule changes
     /// and statements of a bound.
-    pub static TALLY: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    pub static TALLY: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 
     /// The places in [`TALLY`] of the accepted batches of writes, Ends of
     /// validity, Episode Retractions, rule changes and statements of a bound.
@@ -1942,6 +2161,8 @@ mod oracle {
     const EPISODE_RETRACTION: usize = 4;
     const RULE_CHANGE: usize = 6;
     const BOUND: usize = 8;
+    const RESTATE: usize = 10;
+    const RETRACT: usize = 12;
 
     pub fn tally(tx: &Tx, ok: bool) {
         let kind = match tx {
@@ -1950,6 +2171,8 @@ mod oracle {
             Tx::EpisodeRetraction(_) => EPISODE_RETRACTION,
             Tx::SetRule(_) => RULE_CHANGE,
             Tx::StateBound { .. } => BOUND,
+            Tx::Restate { .. } => RESTATE,
+            Tx::Retract { .. } => RETRACT,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
     }
@@ -1968,6 +2191,11 @@ mod oracle {
 
     /// Prints the time spent in the model beside the time of the whole run.
     pub fn report(total: std::time::Duration) {
+        println!(
+            "Repeats accepted/refused {:?}, Retractions {:?}",
+            counted(RESTATE),
+            counted(RETRACT)
+        );
         let t = |kind: usize| {
             let (accepted, refused) = counted(kind);
             format!("{accepted}/{refused}")
