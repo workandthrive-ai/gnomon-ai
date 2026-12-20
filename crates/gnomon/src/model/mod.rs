@@ -172,8 +172,9 @@ pub enum ModelError {
         /// header.
         retry_after: Option<Duration>,
     },
-    /// The reply was cut off because it reached the limit on output tokens,
-    /// which is the role's `max_output_tokens` when that is set.
+    /// The reply was cut off by a limit on its length, such as the role's
+    /// `max_output_tokens`. An OpenAI-compatible endpoint can report this for
+    /// a limit of its own too, such as the model's context window.
     #[error("the reply was cut off by the output token limit")]
     CutOff,
     /// The model, or its vendor's filter, refused to answer. The same request
@@ -202,8 +203,8 @@ pub enum ModelError {
 impl ModelError {
     /// Whether the same request can succeed if it is sent again: after a
     /// network error, a 429 that reports no spend or quota cap or a 5xx. A
-    /// reply that was cut off is not, because the same limit would cut it off
-    /// again.
+    /// reply that was cut off is not, because the same limit would likely cut
+    /// it off again.
     pub fn is_transient(&self) -> bool {
         match self {
             ModelError::Network { .. } => true,

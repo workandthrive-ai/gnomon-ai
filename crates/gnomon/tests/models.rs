@@ -526,8 +526,8 @@ async fn a_call_and_its_repair_share_one_attempt_budget() {
     assert_eq!(model.sent().len(), 3);
 }
 
-/// The same limit would cut a reply off again, so the call does not send it
-/// twice.
+/// The same limit would likely cut a reply off again, so the call does not send
+/// it twice.
 #[tokio::test(start_paused = true)]
 async fn a_reply_that_was_cut_off_is_sent_once() {
     for replies in [
