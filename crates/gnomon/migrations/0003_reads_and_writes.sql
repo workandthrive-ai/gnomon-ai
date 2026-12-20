@@ -966,9 +966,7 @@ create function gnomon.bound_statement_check_insert() returns trigger
       earlier.bound_at, earlier.bound_precision, new.bound_at, new.bound_precision);
     if new.borrowed then
       new.kind := 'refinement';
-      return new;
-    end if;
-    if new.kind = 'unchanged' then
+    elsif new.kind = 'unchanged' then
       raise exception using errcode = '9GW01',
         message = 'the statement gives the bound the Contribution already has';
     end if;
@@ -2323,6 +2321,26 @@ create function gnomon.write_patch_as(
           , x.versioned_id into v_to_at, v_to_source from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope
           and x.id = (p_borrow -> 'to' ->> 'version')::uuid and x.recorded_to = 'infinity';
+    end if;
+
+    -- Each borrowed side names a side of a current Version of the Scope, and
+    -- the bounds taken with the bounds stated leave a Valid time.
+    if p_borrow is not null then
+      if exists (
+        select from jsonb_each(p_borrow) b
+        where b.key not in ('from', 'to')
+          or coalesce(b.value ->> 'side', '') not in ('from', 'to')
+      ) or (p_borrow ? 'from' and v_from_at is null)
+        or (p_borrow ? 'to' and v_to_at is null)
+      then
+        raise exception using errcode = '9GW01',
+          message = 'a borrowed bound names the from or the to side of a current Version';
+      end if;
+      if coalesce(v_from_at, vf) >= coalesce(v_to_at, vt) then
+        raise exception using errcode = '9GW01',
+          message = format('the Valid time [%s, %s) is empty',
+                           coalesce(v_from_at, vf), coalesce(v_to_at, vt));
+      end if;
     end if;
 
     if p_kind = 'correction' then

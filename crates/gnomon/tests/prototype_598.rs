@@ -553,3 +553,40 @@ async fn retracting_the_only_retracted_episode_matches_erasing_it() {
         assert_eq!(w.holds(edge, &YEARS).await, [2024, 2030], "erase: {erase}");
     }
 }
+
+/// A borrowed bound may not leave an empty Valid time, and names a real side.
+#[tokio::test]
+async fn a_borrow_that_is_empty_or_names_no_side_is_refused() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), Some(2021))).await;
+    let v = w.read(edge, 2020).await.unwrap().id;
+    let claims = "select status from gnomon.write_borrowing($1, $2, true, $3, $4::timestamptz,
+         null, '{}'::jsonb, null, $5::jsonb)";
+    for (from, borrow) in [
+        // Stated from 2022, borrowed end 2021.
+        (Some(at(2022).to_string()), json!({ "to": side(v, "to") })),
+        (None, json!({ "to": side(v, "end") })),
+    ] {
+        let refused = w
+            .raw
+            .query_typed(
+                claims,
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&edge.0, Type::UUID),
+                    (&e2.0, Type::UUID),
+                    (&from, Type::TEXT),
+                    (&borrow.to_string(), Type::TEXT),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code().map(|c| c.code()),
+            Some("9GW01"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(w.holds(edge, &YEARS).await, [2020]);
+}
