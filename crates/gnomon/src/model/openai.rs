@@ -77,8 +77,9 @@ impl ChatApi for OpenAi {
         };
         let refusal = message.get("refusal").and_then(Value::as_str);
         if let Some(words) = refusal.filter(|words| !words.is_empty()) {
+            let filtered = choice["finish_reason"] == "content_filter";
             return Err(ModelError::Refused {
-                category: None,
+                category: filtered.then(|| "content_filter".to_owned()),
                 words: Some(RefusalWords::new(words)),
             });
         }
@@ -138,7 +139,7 @@ fn vendor_error(status: Option<u16>, error: &Value) -> ModelError {
                 .iter()
                 .find(|reason| is_identifier(reason))
                 .map(|&reason| reason.to_owned()),
-            words: (!reasons.is_empty()).then(|| RefusalWords::new(reasons.join(", "))),
+            words: RefusalWords::said(&reasons.join(", ")),
         };
     }
     let own_status = || u16::try_from(error["code"].as_u64()?).ok();
@@ -870,6 +871,21 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_reply_with_a_refusal_keeps_both_the_category_and_the_words() {
+        let body = json!({"choices": [{
+            "message": {"refusal": "I can't help."}, "finish_reason": "content_filter",
+        }]});
+
+        assert_eq!(
+            parse(200, &body.to_string()),
+            Err(ModelError::Refused {
+                category: Some("content_filter".into()),
+                words: Some(RefusalWords::new("I can't help.")),
+            })
+        );
+    }
+
+    #[test]
     fn a_moderation_reason_that_is_not_an_identifier_is_not_the_category() {
         for (reasons, printed, words) in [
             (
@@ -883,6 +899,7 @@ mod tests {
                 Some("Ada joined Acme"),
             ),
             (json!([]), "the model refused", None),
+            (json!([""]), "the model refused", None),
         ] {
             let body = json!({"error": {"code": 403, "metadata": {"reasons": reasons}}});
 
