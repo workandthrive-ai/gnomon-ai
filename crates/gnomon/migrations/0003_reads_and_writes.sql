@@ -2168,15 +2168,22 @@ create function gnomon.borrow_bound(
              x.own_precision as precision
       from there x where x.own_at = p_bound
       union all
+      -- A keyed lookup of each Contribution's bound statements, as the
+      -- merge's, so a misjudged row count cannot turn it into a scan of the
+      -- Tenant's bound statements.
       select b.episode_id, b.episode_reference_time, b.episode_recorded_at, b.bound_precision
       from there x
-      join gnomon.bound_statement b
-        on b.tenant_id = p_tenant_id and b.contribution_id = x.id and b.side = x.side
-      where b.bound_at = p_bound and b.recorded_at <= t
-        and (b.borrowed or b.merge_rule <> 'ranked' or b.statement_group <> all (v_held))
-        and not exists (select from gnomon.episode_retraction r
-                        where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
-                          and r.recorded_at <= t)
+      cross join lateral (
+        select b.episode_id, b.episode_reference_time, b.episode_recorded_at, b.bound_precision
+        from gnomon.bound_statement b
+        where b.tenant_id = p_tenant_id and b.contribution_id = x.id and b.side = x.side
+          and b.bound_at = p_bound and b.recorded_at <= t
+          and (b.borrowed or b.merge_rule <> 'ranked' or b.statement_group <> all (v_held))
+          and not exists (select from gnomon.episode_retraction r
+                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+                            and r.recorded_at <= t)
+        offset 0
+      ) b
     ), one_each as (
       select s.episode_id, s.episode_reference_time, s.episode_recorded_at,
              max(s.precision) as precision
@@ -3070,7 +3077,8 @@ create function gnomon.merge_candidates(
     -- by Authority, Reference time and Recorded time, else the latest wins.
     -- A held statement, or one of a retracted Episode, does not choose that
     -- rule. A borrowed bound counts under any rule, is never held and ranks
-    -- below every other statement, the finest precision first (ADR-0058). The order of the bound statements is shared with
+    -- below every other statement, the finest precision first (ADR-0058).
+    -- The order of the bound statements is shared with
     -- `gnomon.contribution_bound` and `gnomon.state_bound_of`: keep the
     -- three in step.
     --
