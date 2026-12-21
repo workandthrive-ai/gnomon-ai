@@ -676,6 +676,39 @@ fn erasing_or_retracting_the_episode_that_stated_the_end_leaves_the_ending_witho
     assert_eq!(read(&without, 4, 6), [(Name, "c")]);
 }
 
+/// The acceptance case of #622 as the ticket states it: Episode 0 ends the
+/// Version at day 4 and Episode 1 ends it at day 3, and nothing else is
+/// written. Retracting or erasing Episode 0 then reads, on every day and from
+/// every Recorded time, as the history in which it never existed: Episode 1's
+/// ending stands from day 3 with the end it stated, none, and none that
+/// Episode 0 supplied.
+#[test]
+fn with_nothing_after_it_the_ending_reads_as_if_its_supplier_never_existed() {
+    let mut c = borrowed_end();
+    c.sequence.remove(3);
+    assert!(matches!(c.sequence[3], Tx::RetractEpisode(0)));
+    assert_eq!(elaborate(&c).0, [true, true, true, true]);
+    let without = c.without_episode(0);
+    assert_eq!(elaborate(&without).0, [true, true, true, true]);
+    let s = stored(&c);
+    let erased = Erased::default().erase_episode(0);
+    for k in 0..=4 {
+        for day in 0..10 {
+            assert_eq!(
+                read_at(&c, &s, &erased, k, 0, day),
+                read(&without, k, day),
+                "erased, k={k}, day {day}"
+            );
+        }
+    }
+    // The Retraction reads so from its Recorded time on.
+    for day in 0..10 {
+        assert_eq!(read(&c, 4, day), read(&without, 4, day), "day {day}");
+    }
+    assert_eq!(read(&c, 4, 2), [(Name, "b"), (Aliases, "y")]);
+    assert_eq!(read(&c, 4, 3), []);
+}
+
 /// A ranked merge never holds a borrowed end. Episode 0 (Authority 1) wrote
 /// "b" over days 2 to 5, and Episode 1 (Authority 9) ends it at day 3 and so
 /// borrows day 5 from Episode 0, whose Authority is lower than Episode 1's.

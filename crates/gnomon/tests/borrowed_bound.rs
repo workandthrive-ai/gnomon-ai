@@ -1791,3 +1791,173 @@ async fn a_statement_that_moves_the_borrowed_end_does_not_change_the_listing() {
         [(e1, year(2025)), (e2, Bound::At(at(2023)))]
     );
 }
+
+impl World {
+    /// How many borrowed bound statements each Episode owns, sorted by
+    /// Episode.
+    async fn borrowed_rows(&self) -> Vec<(EpisodeId, i64)> {
+        let admin = self.db.admin().await;
+        admin
+            .query_typed(
+                "select episode_id, count(*) from gnomon.bound_statement
+                 where borrowed group by episode_id order by episode_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (EpisodeId(r.get(0)), r.get(1)))
+            .collect()
+    }
+
+    /// The End of validity statements of a Node, in order, as the Episode that
+    /// made each and the end it lists.
+    async fn node_endings(&self, node: NodeId) -> Vec<(EpisodeId, Bound)> {
+        self.caller()
+            .list_node_statements(self.tenant, node)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == StatementKind::EndOfValidity)
+            .map(|s| (s.episode, s.valid_time.to))
+            .collect()
+    }
+}
+
+/// E0 and E5 both write a Node's two properties over 2019 to 2025, so both
+/// state its end. E1 ends it at 2021: each of its two Contributions borrows
+/// the end from each supplier, four rows, two owned by each. E2, earlier than
+/// E1, writes "later" over 2022 to 2030, which the ending hides until 2025.
+/// The ending keeps its end, in reads and in `list_statements`, while either
+/// supplier remains, and loses it with the second. Erase Node then takes the
+/// rows that are left.
+#[tokio::test]
+async fn an_ending_keeps_its_end_while_either_of_two_suppliers_remains() {
+    let w = World::new().await;
+    let e0 = w.episode(2016, 0).await;
+    let e5 = w.episode(2017, 0).await;
+    let e1 = w.episode(2022, 0).await;
+    let e2 = w.episode(2018, 0).await;
+    let values = |name: &str| {
+        let mut m = Map::new();
+        m.insert("name".into(), json!(name));
+        m.insert("aliases".into(), json!(["clerk"]));
+        m
+    };
+    let node = w
+        .caller()
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: ROOT_NODE_KIND.into(),
+            },
+            &Patch::new(e0, span(Some(2019), Some(2025)), values("first")),
+        )
+        .await
+        .unwrap()
+        .0;
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(e5, span(Some(2019), Some(2025)), values("first")),
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: e1,
+                at: Bound::At(at(2021)),
+            },
+        )
+        .await
+        .unwrap();
+    let mut later = Map::new();
+    later.insert("name".into(), json!("later"));
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(e2, span(Some(2022), Some(2030)), later),
+        )
+        .await
+        .unwrap();
+    let read = [2020, 2022, 2026];
+    let ended = [
+        (2020, Some(json!("first"))),
+        (2022, None),
+        (2026, Some(json!("later"))),
+    ];
+    assert_eq!(w.names(node, &read).await, ended);
+    assert_eq!(w.borrowed_rows().await, [(e0, 2), (e5, 2)]);
+    assert_eq!(w.node_endings(node).await, [(e1, Bound::At(at(2025)))]);
+
+    // E5 still states 2025, so nothing reads differently.
+    w.erase(e0).await;
+    assert_eq!(w.names(node, &read).await, ended);
+    assert_eq!(w.borrowed_rows().await, [(e5, 2)]);
+    assert_eq!(w.node_endings(node).await, [(e1, Bound::At(at(2025)))]);
+
+    // With E5 retracted too, no supplier remains: the ending hides "later".
+    w.caller().retract_episode(w.tenant, e5).await.unwrap();
+    assert_eq!(
+        w.names(node, &read).await,
+        [(2020, None), (2022, None), (2026, None)]
+    );
+    assert_eq!(w.node_endings(node).await, [(e1, Bound::Unknown)]);
+
+    w.caller().erase_node(w.tenant, node).await.unwrap();
+    assert!(w.borrowed_rows().await.is_empty());
+    assert_eq!(w.rows_holding(2025).await, 0);
+}
+
+/// E4 moves the start of the Version that follows E1's ending from 2025 to
+/// 2026: a real bound statement on the ending's Contribution, which beats the
+/// end it borrowed from E0. Without E0 the ending still stops at 2026, where
+/// E4 says. Without E4 it stops at 2025 while E0 stands. Without both it has
+/// no end. Each order of the two Erasures reads so.
+#[tokio::test]
+async fn an_ending_whose_end_another_episode_moved_keeps_the_move_without_its_supplier() {
+    for supplier_first in [true, false] {
+        let w = World::new().await;
+        let (edge, [e0, e1, _, _]) = w.two_endings().await;
+        let e4 = w.episode(2023, 0).await;
+        w.caller()
+            .state_edge_bound(
+                w.tenant,
+                edge,
+                &BoundStatement {
+                    episode: e4,
+                    version: w.version(edge, 2026).await,
+                    side: BoundSide::Start,
+                    bound: Bound::At(at(2026)),
+                },
+            )
+            .await
+            .unwrap();
+        let years = [2020, 2025, 2026];
+        assert_eq!(w.holds(edge, &years).await, [2020, 2026]);
+        if supplier_first {
+            w.erase(e0).await;
+            assert_eq!(w.holds(edge, &years).await, [2026], "E0 erased");
+            // The listing shows what was borrowed, and nothing remains of it.
+            assert_eq!(w.endings(edge).await[0], (e1, Bound::Unknown));
+            w.erase(e4).await;
+        } else {
+            w.erase(e4).await;
+            assert_eq!(w.holds(edge, &years).await, [2020, 2025, 2026], "E4 erased");
+            assert_eq!(w.endings(edge).await[0], (e1, Bound::At(at(2025))));
+            w.erase(e0).await;
+        }
+        assert!(
+            w.holds(edge, &years).await.is_empty(),
+            "supplier first: {supplier_first}"
+        );
+        // Only E2's ending keeps a borrowed end, 2023, from E1.
+        assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+    }
+}

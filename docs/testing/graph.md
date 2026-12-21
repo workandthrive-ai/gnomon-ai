@@ -34,7 +34,10 @@
   Version it ends from the Episodes that stated it: erasing or retracting the Episode that stated
   the end, or the one that wrote the Version, leaves the ending open-ended and no row keeps the
   instant, a ranked merge never holds the borrowed end, a Node's ending borrows the same way, and
-  `list_statements` shows the borrowed end only while a supplier remains.
+  `list_statements` shows the borrowed end only while a supplier remains. An ending of two
+  properties borrows from each of two suppliers, and keeps its end until the second goes. An
+  ending whose end another Episode moved keeps that move once its supplier is erased, in either
+  order of the two Erasures.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an
