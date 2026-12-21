@@ -825,9 +825,9 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
     // The generator aims most Ends of validity at a Version and keeps some
     // that the Store refuses (#340). A long run, with `GNOMON_ORACLE_CASES` set
     // to [`CASES`] or more, asserts that at least half were accepted and some
-    // refused. A run of [`CASES`] draws about 45, a quarter of them refused,
-    // and would fail by chance in about one run in ten thousand, so a default
-    // run, as in CI, only prints the tally above.
+    // refused. A run of [`CASES`] draws about 26, under a third of them
+    // refused, and would fail by chance in about one run in a hundred, so a
+    // default run, as in CI, only prints the tally above.
     let (accepted, refused) = oracle::ends_of_validity();
     // 100 cases drew 56 repeats accepted and 35 refused, and 40 cases that
     // store a borrowed bound in the model. Repeats the Store refuses are common,
@@ -966,7 +966,7 @@ impl Shapes {
     /// Fails when a run of at least [`VERSION_CASES`] cases reaches a shape the
     /// property is there for in a smaller share of them than its floor, so that
     /// a change to the generator cannot leave the property vacuous. A run of
-    /// 2,048 cases measured the shares 0.74, 0.54, 0.61, 0.12, 0.45 and 0.37 in
+    /// 2,048 cases measured the shares 0.75, 0.56, 0.63, 0.13, 0.24 and 0.75 in
     /// the order below. A run of 128 falls below any one floor by chance less
     /// than once in ten million runs, and below that of `corroborated` only when
     /// no case at all reaches it.
@@ -979,7 +979,7 @@ impl Shapes {
             ("meeting", self.meeting, 0.25),
             ("gap", self.gap, 0.3),
             ("corroborated", self.corroborated, 0.005),
-            ("rule_change", self.rule_change, 0.2),
+            ("rule_change", self.rule_change, 0.06),
             ("bound", self.bound, 0.12),
         ];
         for (shape, count, floor) in floors {

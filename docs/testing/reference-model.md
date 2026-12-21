@@ -178,9 +178,8 @@ validity never comes first in the sequence, so there is always a read to aim at.
 runs are left out of the time in the model that the test prints. A run with `GNOMON_ORACLE_CASES`
 set to 32 or more fails unless at least half of the Ends of validity were accepted and some were
 refused, at least half of the repeats and of the Retractions of a Version were accepted, and one
-case in ten stores a borrowed bound. A
-default run, as in CI, only prints the tally, since at 32 cases the share would fall short by chance
-in about one run in ten thousand.
+case in ten stores a borrowed bound. A default run, as in CI, only prints the tally, since at 32
+cases the share of Ends of validity would fall short by chance in about one run in a hundred.
 
 ## The compute step against the model
 
@@ -219,21 +218,21 @@ writes-only one failed through its precision check, which rebuilds each bound fr
 A case takes about 0.3 s, so it runs 128 by default, in about 45 s alone on either image.
 `GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
 there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
-(`Shapes::assert_reached`). That run of 2,048 made 100,932 comparisons in 608 s with no
+(`Shapes::assert_reached`). That run of 2,048 made 137,580 comparisons in 727 s with no
 disagreement:
 
 | Shape | Cases of 2,048 |
 | --- | --- |
-| more than one Version | 1,523 |
-| two Versions that meet | 1,106 |
-| two Versions with days between them | 1,252 |
-| a Version citing two Episodes for one property | 245 |
-| a rule change | 917 |
-| a stored bound statement | 760 |
-| the state of #576 or of #577 | 0 |
+| more than one Version | 1,543 |
+| two Versions that meet | 1,151 |
+| two Versions with days between them | 1,289 |
+| a Version citing two Episodes for one property | 273 |
+| a rule change | 482 |
+| a stored bound statement | 1,545 |
+| the state of #576 or of #577 | 1 |
 
-The generator reaches neither issue's state, so `compute_and_the_model_agree_on_the_sequence_of_576`
-and `..._577` run each issue's own sequence. Compute and the model agree on both, so the property
+The generator all but never reaches either issue's state, so
+`compute_and_the_model_agree_on_the_sequence_of_576` and `..._577` run each issue's own sequence. Compute and the model agree on both, so the property
 holds what the Store does there, not what ADR-0008 intends, and a fix of either changes the model
 and those tests too.
 
