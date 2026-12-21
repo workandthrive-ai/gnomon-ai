@@ -877,6 +877,39 @@ async fn an_episode_whose_own_bound_a_statement_moved_is_no_supplier() {
     assert_eq!(w.borrowed().await, [(e5, "from".to_owned())]);
 }
 
+/// A statement a later statement moved supplies nothing, even where another
+/// Contribution of the Version has that instant (#630). Episode 1 moves
+/// Episode 0's start to 2019 and Episode 2 then to 2021. Episode 3 states
+/// 2019 to 2021, so the Version starts in 2019 again by Episode 3's own bound
+/// alone, and a repeat borrows from Episode 3 only.
+#[tokio::test]
+async fn a_moved_statement_on_another_contribution_is_no_supplier() {
+    let w = World::new().await;
+    let (e0, e1, e2, e3, e4) = (
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+        w.episode(2022, 0).await,
+        w.episode(2023, 0).await,
+        w.episode(2024, 0).await,
+    );
+    let edge = w.edge(e0, span(Some(2020), None)).await;
+    w.state(edge, e1, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    w.state(edge, e2, BoundSide::Start, Bound::At(at(2021)))
+        .await;
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e3, span(Some(2019), Some(2021)), verb("works at")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.start(edge, 2022).await, Bound::At(at(2019)));
+    w.repeat(edge, e4, 2022).await;
+    assert_eq!(w.borrowed().await, [(e3, "from".to_owned())]);
+}
+
 #[tokio::test]
 async fn a_statement_a_ranked_merge_holds_does_not_make_its_episode_a_supplier() {
     let w = World::new().await;

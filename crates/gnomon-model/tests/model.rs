@@ -1393,3 +1393,128 @@ fn a_repeat_stops_when_its_start_leaves_no_value_at_its_day() {
     assert_eq!(read_erased(&c, 2, 5, 0), []);
     assert_eq!(read_erased(&c, 2, 20, 0), [(Name, "a")]);
 }
+
+/// An end the repeat states after the Version's start is stated, and one
+/// before it is left, and the repeat is accepted either way.
+#[test]
+fn a_stated_end_is_taken_after_the_versions_start_and_left_before_it() {
+    let after = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), Some(9), A)]),
+            repeat(1, 6, None, Some(7)),
+        ],
+    );
+    assert_eq!(elaborate(&after).0, [true, true]);
+    assert_eq!(read(&after, 2, 6), [(Name, "a")]);
+    assert_eq!(read(&after, 2, 7), []);
+    let before = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), Some(9), A)]),
+            repeat(1, 6, None, Some(3)),
+        ],
+    );
+    assert_eq!(elaborate(&before).0, [true, true]);
+    assert_eq!(read(&before, 2, 8), [(Name, "a")]);
+}
+
+/// Each Edge place has its own creating Contribution, and is read, kept and
+/// erased by its own index. Nodes 0 and 1, and Edges 0 and 1 between them,
+/// which are places 2 and 3. Episode 0, of Authority 1, wrote both Edges, and
+/// Episode 1, of Authority 0, writes Edge 1 with no dates and repeats it
+/// stating days 1 to 16, which Episode 0's Contribution holds.
+#[test]
+fn each_edge_place_starts_with_its_own_holds_contribution() {
+    let c = Case {
+        rule: Rule::Ranked,
+        episodes: vec![episode(0, 1, 1), episode(0, 3, 0)],
+        node_scopes: vec![0, 0],
+        edges: vec![
+            EdgeAt {
+                scope: 0,
+                source: 0,
+                target: 1,
+            },
+            EdgeAt {
+                scope: 0,
+                source: 1,
+                target: 0,
+            },
+        ],
+        edge_places: vec![0, 1],
+        sequence: vec![
+            Tx::Writes(vec![write(3, 1, None, None, A)]),
+            Tx::Restate {
+                node: 3,
+                episode: 1,
+                day: 0,
+                from: Some(1),
+                to: Some(16),
+            },
+        ],
+    };
+    assert_eq!(c.places(), 4);
+    let out = run(&c, &[Erasure::Episode(0)], 20);
+    assert_eq!(out.accepted, [true, true]);
+    assert_eq!(out.steps[0].edges, [true, true]);
+    assert_eq!(out.steps[0].reads[1][3][0], [(Name, "a")]);
+    assert_eq!(out.steps[0].reads[1][2][0], []);
+    // Edge 0 goes with its writer, and Edge 1 stays with Episode 1, whose
+    // statements now take effect.
+    assert_eq!(out.steps[1].edges, [false, true]);
+    assert_eq!(out.steps[1].reads[1][3][0], []);
+    assert_eq!(out.steps[1].reads[1][3][1], [(Name, "a")]);
+    assert_eq!(out.steps[1].reads[1][3][16], []);
+}
+
+/// A repeat borrows only from the Episodes that state the instant for the
+/// place it repeats. Episode 2 states the same day for Node 1, so it is no
+/// supplier, and erasing Episode 0 leaves Node 0's start unknown.
+#[test]
+fn a_repeat_borrows_nothing_from_another_place() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![
+                write(0, 0, Some(5), None, A),
+                write(1, 2, Some(5), None, A),
+            ]),
+            repeat(1, 6, None, None),
+        ],
+    );
+    assert_eq!(read(&c, 2, 4), []);
+    assert_eq!(read_erased(&c, 2, 4, 0), [(Name, "a")]);
+}
+
+/// A statement another statement moved supplies nothing, even where another
+/// Contribution has that instant. Episode 0 states `[2, ...)`, Episode 1 moves
+/// its start to day 1 and Episode 2 to day 3. Episode 3 states `[1, 3)`, so
+/// the Version starts at day 1 again, by Episode 3's own bound alone. Episode
+/// 4 repeats it with no date and borrows the start from Episode 3, not from
+/// Episode 1, whose statement no longer holds: erasing Episode 3 leaves the
+/// repeat's start unknown.
+#[test]
+fn a_moved_statement_on_another_contribution_supplies_nothing() {
+    let state_start = |episode, at| Tx::StateBound {
+        node: 0,
+        episode,
+        day: 5,
+        side: Side::From,
+        at,
+    };
+    let c = case(
+        (1..=5).map(|r| episode(0, r, 0)).collect(),
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), None, A)]),
+            state_start(1, 1),
+            state_start(2, 3),
+            Tx::Writes(vec![write(0, 3, Some(1), Some(3), A)]),
+            repeat(4, 5, None, None),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    assert_eq!(read(&c, 5, 0), []);
+    assert_eq!(read(&c, 5, 1), [(Name, "a")]);
+    assert_eq!(read_erased(&c, 5, 0, 3), [(Name, "a")]);
+}
