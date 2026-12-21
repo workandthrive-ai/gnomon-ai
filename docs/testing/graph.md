@@ -29,29 +29,30 @@
   Episode stated. A bound the new Edge's Episode stated is the Correction's own, also where it
   equals the Version's. A Version bound that is unknown is not borrowed. A bound that two Episodes
   stated stays while either remains. A Correction clipped to the end the new Edge borrowed from
-  another Edge's Version borrows that end from the Version too (#624).
+  another Edge's Version borrows that end from that other Version too (#624).
 - `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
   borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
   borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
   order, `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes,
   `gnomon.correct_edge_borrowing` and `Transaction::correct_edge_borrowing`, the calls that record a
-  Correction over borrowed bounds (#624), and
-  `Transaction::create_edge_borrowing`, the call that creates the older Edge with an end borrowed from
-  a Version of another Edge (#625). A Version of another Scope is refused for a new Edge as for an
-  existing one. Its last tests are for the End of validity (#622), which borrows the end of the
-  Version it ends from the Episodes that stated it: erasing or retracting the Episode that stated
-  the end, or the one that wrote the Version, leaves the ending open-ended and no row keeps the
-  instant, a ranked merge never holds the borrowed end, a Node's ending borrows the same way, and
-  `list_statements` shows the borrowed end only while a supplier remains. An ending of two
-  properties borrows from each of two suppliers, and keeps its end until the second goes. An
-  ending whose end another Episode moved keeps that move once its supplier is erased, in either
-  order of the two Erasures. The Correction's tests are in the middle of the file: a Correction
-  reads and lists as one that states the Version's Valid time itself while every Episode stands,
-  it stores no bound its Episode did not state, it needs a current Version over the borrowed
-  instants and not over the open bounds it stores, and an Erasure or a Retract Episode of the
-  supplier leaves it with the bounds its Episode stated. Its open stored bounds change no read
-  while a supplier stands and no newer statement after, and once every supplier is gone it
-  replaces what an older Episode stated about another period, as an End of validity does.
+  Correction over borrowed bounds (#624), and `Transaction::create_edge_borrowing`, the call that
+  creates the older Edge with an end borrowed from a Version of another Edge (#625). A Version of
+  another Scope is refused for a new Edge as for an existing one. The tests after those are for the
+  End of validity (#622), which borrows the end of the Version it ends from the Episodes that stated
+  it: erasing or retracting the Episode that stated the end, or the one that wrote the Version,
+  leaves the ending open-ended and no row keeps the instant, a ranked merge never holds the borrowed
+  end, a Node's ending borrows the same way, and `list_statements` shows the borrowed end only while
+  a supplier remains. An ending of two properties borrows from each of two suppliers, and keeps its
+  end until the second goes. An ending whose end another Episode moved keeps that move once its
+  supplier is erased, in either order of the two Erasures. The Correction's tests are last: a
+  Correction reads and lists as one that states the Version's Valid time itself while every Episode
+  stands, under latest-wins and under ranked merge, whichever Authority is higher. It stores no
+  bound its Episode did not state, it needs a current Version over the borrowed instants and not
+  over the open bounds it stores, and an Erasure or a Retract Episode of the supplier leaves it with
+  the bounds its Episode stated, whether the supplier or the Correction's own Episode goes first.
+  Its open stored bounds change no read while a supplier stands and no newer statement after, and
+  once every supplier is gone it replaces what an older Episode stated about another period, as an
+  End of validity does.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

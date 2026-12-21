@@ -37,13 +37,13 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   Scope. Each delete touches at most 24 blocks, where a scan of a table is over 200. An Erase Scope
   of a small Scope may use any index that leads with the Scope, so the test names no index for it.
   Each Erasure runs once, under `auto_explain`, in a transaction that is rolled back.
-- `crates/gnomon/tests/query_plans.rs` also shows that `gnomon.list_statements` finds the end an
-  End of validity borrowed (#622) by keyed probes: the statement's Contributions through
-  `contribution_statement` and their bound statements through `bound_statement_contribution`, each
-  touching at most 6 blocks, with nested loops on and off. The tables hold the 10,000 rows of each
-  kind above, analyzed, with each other Contribution naming a statement, because
-  `contribution_statement` holds only those. A scan of `contribution` there touches over 500
-  blocks. The call runs once for each setting, under `auto_explain`.
+- `crates/gnomon/tests/query_plans.rs` also shows that `gnomon.list_statements` finds the bounds a
+  statement borrowed (#622, #624) by keyed probes, for either side: the statement's Contributions
+  through `contribution_statement` and their bound statements through
+  `bound_statement_contribution`, each touching at most 6 blocks, with nested loops on and off. The
+  tables hold the 10,000 rows of each kind above, analyzed, with each other Contribution naming a
+  statement, because `contribution_statement` holds only those. A scan of `contribution` there
+  touches over 500 blocks. The call runs once for each setting, under `auto_explain`.
 
 ## Exploring query plans
 

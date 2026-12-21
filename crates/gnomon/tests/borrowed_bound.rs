@@ -2,11 +2,12 @@
 //! bound of a current Version from the Episodes that stated it, and records
 //! one bound statement for each, owned by that Episode. Most tests call it
 //! through SQL as a caller does, and read the Edge through the Store before
-//! and after an Erasure or an Episode Retraction of the supplier. The last
-//! two call it through `Transaction::write_edge_borrowing`, as the Pipeline's
-//! repeat does. An End of validity borrows the end of the Version it ends
-//! with no call of the caller's, so its tests, at the end, use the Store's
-//! own calls.
+//! and after an Erasure or an Episode Retraction of the supplier. Two call it
+//! through `Transaction::write_edge_borrowing`, as the Pipeline's repeat does.
+//! An End of validity borrows the end of the Version it ends with no call of
+//! the caller's, so its tests, which come next, use the Store's own calls.
+//! The tests of a Correction that borrows (#624), which calls
+//! `gnomon.correct_edge_borrowing`, are last.
 
 #![allow(clippy::unwrap_used)]
 
@@ -2030,7 +2031,8 @@ impl World {
             .collect()
     }
 
-    /// Writes "works at" over `from` to `to` as another period of the Edge.
+    /// Writes "works at" from `from` on, with no end, as another period of the
+    /// Edge.
     async fn another_stint(&self, edge: EdgeId, episode: EpisodeId, from: i16) {
         self.caller()
             .write_edge(
@@ -2145,6 +2147,89 @@ async fn erasing_the_supplier_leaves_a_borrowing_correction_without_its_bounds()
     // An Erasure of the Correction's Episode leaves nothing of it.
     w.erase(e2).await;
     assert!(w.corrections(edge).await.is_empty());
+}
+
+/// The other order: the Correction's own Episode goes first, by Erasure or by
+/// Retract Episode. The Version it replaced holds again, and the supplier's
+/// Erasure then leaves no borrowed bound and no Correction in effect.
+#[tokio::test]
+async fn undoing_the_correcting_episode_first_brings_the_version_back() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (older, e1, e2) = (
+            w.episode(2017, 0).await,
+            w.episode(2019, 0).await,
+            w.episode(2020, 0).await,
+        );
+        let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+        w.another_stint(edge, older, 2030).await;
+        w.correct_both_sides(edge, e2, 2020).await;
+        assert_eq!(w.holds(edge, &YEARS).await, [2030]);
+
+        if erase {
+            w.erase(e2).await;
+            assert!(w.borrowed().await.is_empty());
+        } else {
+            w.caller().retract_episode(w.tenant, e2).await.unwrap();
+        }
+        assert_eq!(
+            w.holds(edge, &YEARS).await,
+            [2018, 2020, 2021, 2023, 2024, 2030],
+            "erase: {erase}"
+        );
+
+        w.erase(e1).await;
+        assert!(w.borrowed().await.is_empty(), "erase: {erase}");
+        // A retracted Episode's Correction counts for nothing, so its open
+        // bounds do not hide the older stint.
+        assert_eq!(w.holds(edge, &YEARS).await, [2030], "erase: {erase}");
+    }
+}
+
+/// Ranked merge never holds a borrowed bound, so a Correction whose Episode
+/// has a higher Authority than its supplier's still ends where the Version
+/// did, and one of a lower Authority stays held as a copy does.
+#[tokio::test]
+async fn under_ranked_merge_a_borrowing_correction_reads_as_a_copy() {
+    // The Authority of the Version's Episode and of the Correction's, and the
+    // years at which the Edge then holds.
+    let cases: [(i32, i32, &[i16]); 3] = [
+        (0, 5, &[2030]),
+        (3, 3, &[2030]),
+        (5, 0, &[2018, 2020, 2021, 2023, 2024, 2030]),
+    ];
+    for (stated, correcting, expected) in cases {
+        let w = World::new().await;
+        w.ranked_kind().await;
+        let (older, e1, e2) = (
+            w.episode(2017, 0).await,
+            w.episode(2019, stated).await,
+            w.episode(2020, correcting).await,
+        );
+        let mut read = Vec::new();
+        for copies in [true, false] {
+            let edge = w.edge_of("employs", e1, span(Some(2018), Some(2025))).await;
+            w.another_stint(edge, older, 2030).await;
+            if copies {
+                let mut nothing = Map::new();
+                nothing.insert("holds".into(), Value::Null);
+                let patch = Patch::new(e2, span(Some(2018), Some(2025)), nothing);
+                w.caller()
+                    .correct_edge(w.tenant, edge, &patch)
+                    .await
+                    .unwrap();
+            } else {
+                w.correct_both_sides(edge, e2, 2020).await;
+            }
+            let held = w.holds(edge, &YEARS).await;
+            assert_eq!(
+                held, expected,
+                "{stated} against {correcting}, copies: {copies}"
+            );
+            read.push((held, w.corrections(edge).await));
+        }
+        assert_eq!(read[0], read[1], "{stated} against {correcting}");
+    }
 }
 
 #[tokio::test]

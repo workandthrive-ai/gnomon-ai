@@ -2,7 +2,7 @@
 //! saves in its records. They run here, in the ordinary suite, because CI does
 //! not run the performance suite. The plans of an Erase Episode's reads of a
 //! Node's or an Edge's rows (#301, #377), and of `gnomon.list_statements`'s
-//! lookup of a borrowed end (#622), are here too.
+//! lookups of borrowed bounds (#622, #624), are here too.
 
 #![allow(clippy::unwrap_used)]
 
@@ -723,7 +723,7 @@ async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
 /// security the planner can misjudge row counts, and a scan of either table
 /// touches over two hundred blocks (CODING_STANDARDS.md, ADR-0010).
 #[tokio::test]
-async fn list_statements_reads_a_borrowed_end_by_keyed_probes() {
+async fn list_statements_reads_borrowed_bounds_by_keyed_probes() {
     let w = World::new().await;
     load_other_rows(&w, 5_000).await;
     // `contribution_statement` holds only the Contributions of a statement,
