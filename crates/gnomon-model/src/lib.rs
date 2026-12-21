@@ -806,6 +806,9 @@ fn suppliers(c: &Case, s: &Stored, t: usize, node: usize, at: Day) -> BTreeSet<u
 /// supplies the instant. Then each bound the Episode states that differs, the
 /// start before the end, is stated over the Version, unless the Version cannot
 /// take it. One of these statements refused refuses the whole transaction.
+/// Where a start leaves no value at `day`, the repeat stops: what it stored so
+/// far stays, and the end is not stated, as `restate` of the Pipeline does
+/// (#630).
 fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     let Tx::Restate {
         node,

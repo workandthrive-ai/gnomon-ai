@@ -16,7 +16,8 @@ use gnomon::pipeline::{
     Timing,
 };
 use gnomon::{
-    AsOf, Caller, EdgeId, EdgeVersion, EpisodeId, Error, NewEdge, Patch, Scope, ValidTime,
+    AsOf, Bound, Caller, EdgeId, EdgeVersion, EpisodeId, Error, NewEdge, Patch, Precision, Scope,
+    ValidTime,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -742,4 +743,70 @@ async fn a_restatement_older_than_a_contradicting_edge_ends_where_that_edge_star
 
     assert!(holds(&w, engineer, at(2022, 1, 1)).await);
     assert!(!holds(&w, engineer, at(2024, 2, 1)).await);
+}
+
+/// A repeat stops once the start it states leaves no value at its day (#630).
+/// Ana works at Acme from January to June 2024, and another Episode writes the
+/// same Edge with no verb over all time, so the Edge holds before January with
+/// no value. A repeat on 15 March states May to September. Its start moves the
+/// Version past 15 March, where the Edge now holds no value. The repeat stops
+/// there: its write and its start stay, and the end it stated is not applied,
+/// since the stretch it would read again is not the relation it repeated.
+#[tokio::test]
+async fn a_repeat_stops_when_its_start_leaves_no_value_at_its_day() {
+    let w = World::new().await;
+    let works = Stated {
+        from: "2024-01",
+        to: "2024-06",
+        ..ana("works at")
+    };
+    let first = add(
+        &w,
+        &says(&[works]),
+        "Ana worked at Acme from January to June.",
+    )
+    .await;
+    let edge = edges_of(&first)[0];
+    let bare = w.episode(at(2024, 1, 1), None).await;
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(bare, ValidTime::UNKNOWN, Map::new()),
+        )
+        .await
+        .unwrap();
+    let model = repeating(
+        &[Stated {
+            from: "2024-05",
+            to: "2024-09",
+            ..ana("works at")
+        }],
+        Some("works at"),
+    );
+
+    let second = add(&w, &model, "Ana works at Acme from May to September.").await;
+
+    assert_eq!(edges_of(&second), [edge]);
+    let month = |m| Bound::Period {
+        at: at(2024, m, 1),
+        precision: Precision::Month,
+    };
+    let may = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 5, 15)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(may.values["verb"], "works at");
+    assert_eq!(
+        may.valid_time,
+        ValidTime {
+            from: month(5),
+            to: month(6),
+        }
+    );
+    let citations = w.caller().list_citations(w.tenant, may.id).await.unwrap();
+    assert!(citations.iter().any(|c| c.episode == second.episode));
+    assert_eq!(read(&w, edge).await.values, Map::new());
 }

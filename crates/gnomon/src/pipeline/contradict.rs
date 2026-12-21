@@ -463,7 +463,8 @@ pub(super) async fn apply(
 /// already has is its own, stored on the Citation's Contribution. Any other
 /// bound the Version has is borrowed from the Episodes that stated it, so an
 /// Erasure or a Retract Episode of every one of them leaves it unstated. A
-/// bound that differs is stated through `state_edge_bound` below, as before.
+/// bound that differs is stated through `state_edge_bound` below, as before,
+/// until the Edge no longer holds the repeated value at the Reference time.
 pub(super) async fn restate(
     tx: &mut crate::Transaction,
     edge: EdgeId,
@@ -477,6 +478,7 @@ pub(super) async fn restate(
     // A repeat states the verb the Edge holds, whatever words it used, so
     // the verb stays while any Episode that stated the relation does.
     let values = verb_values(verb_of(&v));
+    let states_a_value = !values.is_empty();
     let (valid_time, borrow) = own_and_borrowed(&v, stated_times);
     let patch = Patch::new(episode.id, valid_time, values);
     let mut status = match borrow {
@@ -490,8 +492,17 @@ pub(super) async fn restate(
         let Some(stated) = start(bound) else {
             continue;
         };
-        let Some(v) = tx.read_edge(edge, as_of).await? else {
-            break;
+        // A start stated first can move the Version past the Episode's
+        // Reference time. The Edge may then hold no value there, as where
+        // another Episode wrote it with none: a stretch the repeat did not
+        // repeat, whose bound would be refused as empty or move another
+        // Episode's Version. The repeat stops there (#630). Its write and the
+        // statements before stay, and the rest are not applied. A repeat of
+        // an Edge with no value, which every Edge of a registered Kind is,
+        // has no value to lose, so only a Version that does not hold stops it.
+        let v = match tx.read_edge(edge, as_of).await? {
+            Some(v) if !states_a_value || !v.values.is_empty() => v,
+            _ => break,
         };
         // A bound the Version cannot take is left, as an empty period is.
         let fits = match side {

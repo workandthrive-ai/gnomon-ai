@@ -10,7 +10,8 @@
   The verb is recomputed on Erasure, only an Edge of the Episode's Scope can match, no other Edge
   Kind takes a verb, and `context` returns it. A restatement is kept when the same Episode ends the
   Edge it restates, two statements of one held Edge list it once, and a blank verb keeps the Edge
-  without one.
+  without one. A repeat whose stated start leaves the Edge with no verb at its Reference time stops
+  there: it keeps its write and that start, and states no end (#630).
 - `crates/gnomon/tests/add_episode_contradiction.rs` is seam 1 for the Pipeline's handling of an
   Edge that an Episode states again, and of contradiction between Edges (#33), through `add_episode`
   with a scripted model. A repeat writes only the bounds its Episode stated and borrows the bounds

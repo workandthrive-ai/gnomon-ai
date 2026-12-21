@@ -1346,9 +1346,9 @@ async fn a_bound_the_repeating_episode_stated_itself_survives_the_erasure_of_the
 /// The case the long run of #630 shrank to. Episode 0 states the Edge over
 /// `[1, 7)` and repeats it with no dates. A second repeat states a start of day
 /// 6 and an end of day 8. The start moves past day 1, so no value holds there
-/// and the end is left, in the model and in the test. The Pipeline's `restate`
-/// would state the end on the stretch before day 6 that holds no value, and the
-/// Store refuses it: a follow-up, since nothing in ADR-0058 decides it.
+/// and the end is left, in the model, in the test and in the Pipeline's
+/// `restate`. Stating it on the stretch before day 6 that holds no value would
+/// be refused, and the whole write with it.
 #[tokio::test]
 async fn a_repeat_stops_when_its_start_leaves_no_version_at_its_day() {
     let (db, store, tenant) = setup().await;
@@ -1757,9 +1757,8 @@ async fn restate_in(
         };
         // A first statement can move the start past `day`. The Edge then
         // holds no value there, and the Version read is a stretch with no
-        // value that the Episode did not repeat. The Pipeline's `restate`
-        // states the next bound on it and the Store refuses that, which is
-        // reported as a follow-up of #630. The test stops, as the model does.
+        // value that the Episode did not repeat. The repeat stops, as the
+        // Pipeline's `restate` and the model do (#630).
         let v = match tx.read_edge(edge, as_of).await? {
             Some(v) if !v.values.is_empty() => v,
             _ => break,

@@ -134,10 +134,10 @@ is made through `Transaction::write_edge_borrowing` and `state_edge_bound`, in o
 `restate` of the Pipeline does. The test reads each Edge as it reads each Node and compares it
 with the model's place for it. A write of an Edge before a repeat gives it a Version to repeat in
 most cases. A repeat the Store refuses, because no Version holds at its day, rolls back whole and is
-counted as refused. The test stops stating the bounds of a repeat once its
-first statement leaves no value at its day, as the model does. `restate` of the Pipeline states
-the next bound on the stretch that holds no value there, and the Store refuses it; ADR-0058 does
-not decide that case, and #630 reports it. Repeats state bounds under either merge rule. Before the first Erasure and after each, the test recomputes
+counted as refused. A repeat stops stating its bounds once its first statement leaves no value
+at its day, and keeps what it wrote so far: the model, the test and `restate` of the Pipeline all
+do this (#630). Stating the end on the stretch that holds no value there would be refused, and the
+whole repeat with it. Repeats state bounds under either merge rule. Before the first Erasure and after each, the test recomputes
 the whole timeline of every remaining Node and Edge and fails if that changes a Version (ADR-0055).
 After each Erasure they run the same no-residue checks as the cases of writes alone
 ([Erasure](erasure.md)). They run 32 cases by default, and `GNOMON_ORACLE_CASES` sets that number:
