@@ -1342,6 +1342,42 @@ async fn a_bound_the_repeating_episode_stated_itself_survives_the_erasure_of_the
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The case the long run of #630 shrank to. Episode 0 states the Edge over
+/// `[1, 7)` and repeats it with no dates. A second repeat states a start of day
+/// 6 and an end of day 8. The start moves past day 1, so no value holds there
+/// and the end is left, in the model and in the test. The Pipeline's `restate`
+/// would state the end on the stretch before day 6 that holds no value, and the
+/// Store refuses it: a follow-up, since nothing in ADR-0058 decides it.
+#[tokio::test]
+async fn a_repeat_stops_when_its_start_leaves_no_version_at_its_day() {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::LatestWins,
+        episodes: repeating_episodes(),
+        sequence: vec![
+            Tx::Writes(vec![edge_write_of(0, 1, Some(7), None, Some("x"))]),
+            Tx::Restate {
+                node: REPEATED_EDGE,
+                episode: 0,
+                day: 1,
+                from: None,
+                to: None,
+            },
+            Tx::Restate {
+                node: REPEATED_EDGE,
+                episode: 0,
+                day: 1,
+                from: Some(6),
+                to: Some(8),
+            },
+        ],
+        erasures: vec![Erasure::Episode(0)],
+    };
+    let (wrong, _, ran) = check(&db, &store, tenant, &case).await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(ran[0], 1);
+}
+
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
 /// over the same days, so one Version holds both. Episode 0 ends it at day 5,
 /// and its statement row names that Version. Erasing Episode 1 replays the
@@ -1674,8 +1710,14 @@ async fn restate_in(
         let Some(stated) = start(bound) else {
             continue;
         };
-        let Some(v) = tx.read_edge(edge, as_of).await? else {
-            break;
+        // A first statement can move the start past `day`. The Edge then
+        // holds no value there, and the Version read is a stretch with no
+        // value that the Episode did not repeat. The Pipeline's `restate`
+        // states the next bound on it and the Store refuses that, which is
+        // reported as a follow-up of #630. The test stops, as the model does.
+        let v = match tx.read_edge(edge, as_of).await? {
+            Some(v) if !v.values.is_empty() => v,
+            _ => break,
         };
         // A bound the Version cannot take is left, as an empty period is.
         let fits = match side {
