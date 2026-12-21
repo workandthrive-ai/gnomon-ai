@@ -44,6 +44,12 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   tables hold the 10,000 rows of each kind above, analyzed, with each other Contribution naming a
   statement, because `contribution_statement` holds only those. A scan of `contribution` there
   touches over 500 blocks. The call runs once for each setting, under `auto_explain`.
+- `crates/gnomon/tests/query_plans.rs` also shows that a merge finds a Node's Retractions with
+  nothing left to retract (#623) by keyed probes: its statements through `statement_versioned`, the
+  Episodes behind each through `retracted_version_episode_pkey` and their Episode Retractions
+  through `episode_retraction_pkey`, each touching at most 6 blocks, with nested loops on and off,
+  beside the 10,000 Retractions of other Nodes and Edges above, each with a retracted Episode
+  behind it.
 
 ## Exploring query plans
 

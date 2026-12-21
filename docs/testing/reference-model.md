@@ -52,11 +52,12 @@ orders the values there, and each bound statement is judged under its own rule.
   rule at the day nor which other Contributions are in effect there.
 - **T4** (`t4_erasures_commute`). Erasing two Episodes in either order gives the same reads.
 - **T1b** (`t1b_retract_episode_reads_as_never_existed`). From its Recorded time on, Episode
-  Retraction gives the same reads as if the Episode never existed, under four hypotheses: it is
+  Retraction gives the same reads as if the Episode never existed, under five hypotheses: it is
   the Episode's first Retraction, no later batch cites the Episode, and no other Episode ended a
-  Version, or stated a bound of one, or repeated one, of a Node the Episode contributed to or
-  stated a bound of before the Retraction. The repeat is the last: it borrows a bound from the
-  Episodes that stated it, so without the Episode it has no Version to repeat, or another one
+  Version, or stated a bound of one, repeated one or retracted one, of a Node the Episode
+  contributed to or stated a bound of before the Retraction. A repeat borrows a bound from the
+  Episodes that stated it, and a Retraction borrows both and stands while any Episode that cited
+  its Version does, so without the Episode each has no Version to act on, or another one
   (ADR-0058).
 - **T5** (`t5_a_rule_change_reaches_a_value_only_where_something_new_is_stated`). Leaving a rule
   change out gives the same value wherever neither sequence has a Contribution in effect recorded
@@ -70,8 +71,8 @@ orders the values there, and each bound statement is judged under its own rule.
   property and an Episode exactly when a Contribution of that Episode in effect on one of its days
   states the Version's value for it. ADR-0007 records both rules.
 - **T8** (`t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beats_it`). A
-  repeat borrows the bounds it needs, and an End of validity the end of the Version it ends, from
-  the Episodes that stated them, one borrowed bound statement for each (ADR-0058). Under any step of
+  repeat borrows the bounds it needs, an End of validity the end of the Version it ends, and a
+  Retraction both bounds of the Version it retracts, from the Episodes that stated them, one borrowed bound statement for each (ADR-0058). Under any step of
   Erasures and any read, a bound of a Contribution with borrowed bound statements is the instant
   borrowed while an Episode that supplied it remains and nothing else is stated for the bound,
   whatever the Authority of that Episode. A real statement that counts gives the bound instead, and
@@ -139,7 +140,8 @@ The test needs Docker, as the other database suites do ([Running the database su
 It calls the model in process, through `mod oracle`.
 
 The extended cases add Ends of validity, Episode Retractions, merge rule changes in both directions,
-bound statements, writes to the Edges and repeats of an Edge's Version to the sequence. The Edges
+bound statements, writes to the Edges, repeats of an Edge's Version and Retractions of a Version of
+a Node or an Edge to the sequence. The Edges
 have a Kind of their own that states a `label` and `tags`, the model's name and Aliases, since the
 Store reserves `name` and `aliases` for Nodes, and its merge rule follows the Nodes' Kind. A repeat
 is made through `Transaction::write_edge_borrowing` and `state_edge_bound`, in one transaction, as
@@ -175,7 +177,8 @@ An aimed statement cites an Episode not yet retracted, where its Node's Scope ha
 validity never comes first in the sequence, so there is always a read to aim at. The generator's
 runs are left out of the time in the model that the test prints. A run with `GNOMON_ORACLE_CASES`
 set to 32 or more fails unless at least half of the Ends of validity were accepted and some were
-refused, at least half of the repeats were accepted, and one case in ten stores a borrowed bound. A
+refused, at least half of the repeats and of the Retractions of a Version were accepted, and one
+case in ten stores a borrowed bound. A
 default run, as in CI, only prints the tally, since at 32 cases the share would fall short by chance
 in about one run in ten thousand.
 
@@ -259,8 +262,10 @@ body, because a wrong statement can still pass. The model is inside mutation tes
 fails one of its own tests or disagrees with the database, or it is accepted with a reason
 ([Mutation testing](mutation.md)).
 
-Precision, Correction, Retraction and `holds: null` are not modelled yet, nor is a repeat of a Node,
-which the Store does not borrow for. Of `holds`, the model has only the Contribution that creates an
-Edge place. The
+Precision, Correction and `holds: null` are not modelled yet, nor is a repeat of a Node, which the
+Store does not borrow for. Of `holds`, the model has the Contribution that creates an Edge place,
+one for each write and repeat of it, and the null of an End of validity or a Retraction of it. It
+takes an End of validity, a repeat, a statement of a bound and a Retraction only where a Version
+with values holds, though the Store also takes some of them on an Edge's Version with none. The
 test's precision check, `support/bounds.rs`, stays outside the model and runs on cases of writes
 alone.

@@ -122,13 +122,15 @@
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
   sequences. A second test runs the extended cases, 32 by default or `GNOMON_ORACLE_CASES`, against
   the model with the same no-residue checks after each Erasure. They add Ends of validity, Episode
-  Retractions, merge rule changes, bound statements, writes to the Edges and repeats of an Edge's
-  Version to the sequence, and the test recomputes the whole timeline of each Node and Edge to show
+  Retractions, merge rule changes, bound statements, writes to the Edges, repeats of an Edge's
+  Version and Retractions of a Version to the sequence, and the test recomputes the whole timeline of each Node and Edge to show
   that this changes nothing. A repeat borrows the bounds it needs from the Episodes that stated them
   (ADR-0058, #630), so an Erasure of every Episode that supplied one leaves it unstated, as it would
   have been had the Episode never existed. An End of validity borrows the end of the Version it ends
   the same way (#622), so an Erasure of every Episode that stated that end leaves the ending
-  open-ended, which is not the history without the Episode and is why T1b assumes none. The model
+  open-ended, which is not the history without the Episode and is why T1b assumes none. A
+  Retraction borrows both bounds of its Version (#623): it goes once every Episode that cited the
+  Version is erased, and Retract Episode of them leaves it counting for nothing. The model
   reads each Edge as a place beside the Nodes, and an Edge another Episode wrote to survives the
   erasure of the Episode that created it. The model starts each Edge with the `holds` Contribution
   its creation wrote, so under ranked merge a statement over a bound the Edge leaves unknown is held
