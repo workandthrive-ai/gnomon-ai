@@ -822,9 +822,10 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
     // and would fail by chance in about one run in ten thousand, so a default
     // run, as in CI, only prints the tally above.
     let (accepted, refused) = oracle::ends_of_validity();
-    // The repeats draw about 20 accepted and 5 refused in a run of [`CASES`],
-    // and about one case in three stores a borrowed bound in the model. A run
-    // of [`CASES`] with no refused repeat is not rare enough to assert one.
+    // 100 cases drew 56 repeats accepted and 35 refused, and 40 cases that
+    // store a borrowed bound in the model. Repeats the Store refuses are common,
+    // so the run asserts that more are accepted than refused, and that one case
+    // in ten borrows.
     let (repeated, unrepeated) = oracle::repeats();
     if long.is_some_and(|n| n >= CASES) {
         assert!(
