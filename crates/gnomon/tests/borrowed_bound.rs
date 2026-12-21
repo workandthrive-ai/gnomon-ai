@@ -288,6 +288,29 @@ impl World {
             .unwrap();
     }
 
+    /// Registers the Edge Kind `employs`, between root Nodes, under ranked
+    /// merge.
+    async fn ranked_kind(&self) {
+        self.caller()
+            .register_kind(&NewKind {
+                tenant: Some(self.tenant),
+                name: "employs".into(),
+                of: KindOf::Edge {
+                    source: vec![ROOT_NODE_KIND.into()],
+                    target: vec![ROOT_NODE_KIND.into()],
+                },
+                parent: None,
+                properties: json!({ "type": "object", "properties": { "verb": { "type": "string" } } }),
+                search: vec![],
+            })
+            .await
+            .unwrap();
+        self.caller()
+            .set_merge_rule(self.tenant, "employs", MergeRule::Ranked)
+            .await
+            .unwrap();
+    }
+
     /// The Episodes that own a borrowed bound statement, and its side. Each
     /// Contribution of the write that borrowed has a row for each of them.
     async fn borrowed(&self) -> Vec<(EpisodeId, String)> {
@@ -496,24 +519,7 @@ async fn a_real_statement_of_a_lower_authority_still_beats_the_borrowed_bound() 
 #[tokio::test]
 async fn a_ranked_kind_never_holds_a_borrowed_bound() {
     let w = World::new().await;
-    w.caller()
-        .register_kind(&NewKind {
-            tenant: Some(w.tenant),
-            name: "employs".into(),
-            of: KindOf::Edge {
-                source: vec![ROOT_NODE_KIND.into()],
-                target: vec![ROOT_NODE_KIND.into()],
-            },
-            parent: None,
-            properties: json!({ "type": "object", "properties": { "verb": { "type": "string" } } }),
-            search: vec![],
-        })
-        .await
-        .unwrap();
-    w.caller()
-        .set_merge_rule(w.tenant, "employs", MergeRule::Ranked)
-        .await
-        .unwrap();
+    w.ranked_kind().await;
     // The repeating Episode outranks the one that stated the start, so a
     // ranked merge would hold a bound statement of the lower one.
     let (e1, e2, e3) = (
@@ -832,24 +838,7 @@ async fn an_episode_whose_own_bound_a_statement_moved_is_no_supplier() {
 #[tokio::test]
 async fn a_statement_a_ranked_merge_holds_does_not_make_its_episode_a_supplier() {
     let w = World::new().await;
-    w.caller()
-        .register_kind(&NewKind {
-            tenant: Some(w.tenant),
-            name: "employs".into(),
-            of: KindOf::Edge {
-                source: vec![ROOT_NODE_KIND.into()],
-                target: vec![ROOT_NODE_KIND.into()],
-            },
-            parent: None,
-            properties: json!({ "type": "object", "properties": { "verb": { "type": "string" } } }),
-            search: vec![],
-        })
-        .await
-        .unwrap();
-    w.caller()
-        .set_merge_rule(w.tenant, "employs", MergeRule::Ranked)
-        .await
-        .unwrap();
+    w.ranked_kind().await;
     let (e1, e2, e3) = (
         w.episode(2019, 5).await,
         w.episode(2020, 5).await,
@@ -1005,4 +994,205 @@ async fn what_the_same_transaction_wrote_supplies_and_what_it_retracted_does_not
             (e7, "year".to_owned())
         ]
     );
+}
+
+/// A borrowed bound sits on the repeating Episode's Contributions and belongs
+/// to the supplier. Erasing either Episode first, and then the other, leaves
+/// nothing of the bound.
+#[tokio::test]
+async fn erasing_the_repeating_episode_before_or_after_the_supplier_leaves_nothing() {
+    let w = World::new().await;
+    let (e1, e2, e3, e4) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2018, 0).await,
+        w.episode(2020, 0).await,
+    );
+    let supplier_first = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(supplier_first, e2, 2020).await;
+    let repeat_first = w.edge(e3, span(Some(2018), None)).await;
+    w.repeat(repeat_first, e4, 2020).await;
+    assert_eq!(
+        w.borrowed().await,
+        [(e1, "from".to_owned()), (e3, "from".to_owned())]
+    );
+
+    w.erase(e1).await;
+    assert_eq!(w.start(supplier_first, 2020).await, Bound::Unknown);
+    w.erase(e2).await;
+    assert_eq!(w.rows_holding(2019).await, 0);
+
+    // The Episode that stated the start keeps it, now with no borrowed row.
+    w.erase(e4).await;
+    assert_eq!(w.start(repeat_first, 2020).await, Bound::At(at(2018)));
+    assert!(w.borrowed().await.is_empty());
+    w.erase(e3).await;
+    assert_eq!(w.rows_holding(2018).await, 0);
+}
+
+/// Retract Episode of the repeating Episode leaves the supplier's own bound,
+/// and then of the supplier leaves the Edge holding nowhere.
+#[tokio::test]
+async fn a_retract_episode_of_the_repeating_episode_leaves_the_suppliers_own_bound() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.caller().retract_episode(w.tenant, e2).await.unwrap();
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.caller().retract_episode(w.tenant, e1).await.unwrap();
+    assert!(w.holds(edge, &YEARS).await.is_empty());
+}
+
+/// Erase Edge and Erase Scope erase the supplier's and the repeating
+/// Episode's rows together, the borrowed bounds with them.
+#[tokio::test]
+async fn erase_edge_and_erase_scope_take_the_borrowed_bounds_with_them() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.caller().erase_edge(w.tenant, edge).await.unwrap();
+    assert!(w.borrowed().await.is_empty());
+    assert_eq!(w.rows_holding(2019).await, 0);
+
+    let edge = w.edge(e1, span(Some(2018), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+    w.caller()
+        .erase_scope(w.tenant, &Scope::new(SCOPE))
+        .await
+        .unwrap();
+    assert!(w.borrowed().await.is_empty());
+    assert_eq!(w.rows_holding(2018).await, 0);
+}
+
+/// A repeat of a repeat borrows from the Episode that stated the instant,
+/// not from the first repeat's Episode, which never stated it.
+#[tokio::test]
+async fn a_repeat_of_a_repeat_borrows_from_the_episode_that_stated_the_instant() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.repeat(edge, e3, 2020).await;
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+    assert_eq!(w.rows_holding(2019).await, 0);
+}
+
+/// Under ranked merge a borrowed bound counts for the repeat's
+/// Contributions whatever the Authority of the Episode it belongs to, so a
+/// repeat of that repeat finds its supplier through it. The first bound here
+/// came from another Edge, so its supplier has no Contribution on this one.
+#[tokio::test]
+async fn a_ranked_repeat_of_a_repeat_finds_the_supplier_through_the_borrowed_bound() {
+    let w = World::new().await;
+    w.ranked_kind().await;
+    let (e0, e1, e2, e3) = (
+        w.episode(2000, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2020, 5).await,
+        w.episode(2021, 0).await,
+    );
+    let source = w.edge_of("employs", e1, span(Some(2019), None)).await;
+    let edge = w.edge_of("employs", e0, span(Some(2000), Some(2001))).await;
+    // Episode 2 outranks Episode 1 and takes its start from the other Edge.
+    let v = w.version(source, 2020).await;
+    w.borrowing(edge, e2, (None, None), json!({ "from": side(v, "from") }))
+        .await
+        .unwrap();
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.repeat(edge, e3, 2020).await;
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+    assert_eq!(w.rows_holding(2019).await, 0);
+}
+
+/// A Version of another Scope is no Version to borrow from, even for a
+/// caller that can read both Scopes.
+#[tokio::test]
+async fn a_version_of_another_scope_is_refused() {
+    const OTHER: &str = "billing";
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), Some(2025))).await;
+
+    let elsewhere = w.store.as_worker(w.tenant, Scope::new(OTHER), None);
+    let e3 = elsewhere
+        .record_episode(&NewEpisode {
+            tenant: Some(w.tenant),
+            scope: Scope::new(OTHER),
+            content: "an Episode of another Scope".into(),
+            reference_time: at(2017),
+            authority: Some(0),
+        })
+        .await
+        .unwrap();
+    let mut ends = Vec::new();
+    for _ in 0..2 {
+        let mut values = Map::new();
+        values.insert("name".into(), json!("someone"));
+        let (node, ..) = elsewhere
+            .create_node(
+                &NewNode {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(OTHER),
+                    kind: ROOT_NODE_KIND.into(),
+                },
+                &Patch::new(e3, ValidTime::UNKNOWN, values),
+            )
+            .await
+            .unwrap();
+        ends.push(node);
+    }
+    let (there, ..) = elsewhere
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(OTHER),
+                kind: ROOT_EDGE_KIND.into(),
+                source: ends[0],
+                target: ends[1],
+            },
+            &Patch::new(e3, span(Some(2017), None), verb("works at")),
+        )
+        .await
+        .unwrap();
+    let v = elsewhere
+        .read_edge(w.tenant, there, AsOf::current(at(2020)))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+
+    let claims = json!({
+        "role": "authenticated",
+        "app_metadata": { "tenant_id": w.tenant.0.to_string(), "scopes": [SCOPE, OTHER] }
+    })
+    .to_string();
+    w.raw
+        .query_typed(
+            "select set_config('request.jwt.claims', $1, false)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+    for borrow in [
+        json!({ "from": side(v, "from") }),
+        json!({ "to": side(v, "from") }),
+    ] {
+        let message = refusal(w.borrowing(edge, e2, (None, None), borrow).await);
+        assert!(
+            message.contains("current Version of the Scope"),
+            "{message}"
+        );
+    }
+    assert!(w.borrowed().await.is_empty());
 }
