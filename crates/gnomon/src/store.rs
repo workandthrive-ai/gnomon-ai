@@ -757,9 +757,8 @@ impl Caller<'_> {
     }
 
     /// Records an End of validity of an Edge: the Edge holds no Version from
-    /// the stated instant, whatever property values remain.
-    /// The ending borrows the end of the Version as an End of validity of a
-    /// Node does ([`Caller::end_node_validity`]).
+    /// the stated instant, whatever property values remain. It borrows the
+    /// end of the Version as [`Caller::end_node_validity`] does.
     pub async fn end_edge_validity(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -830,11 +829,12 @@ impl Caller<'_> {
     /// Episode touched, current and closed, from the Contributions that
     /// remain, each under the merge rule it recorded. Another Episode's End
     /// of validity borrows the end of the Version it ends from the Episodes
-    /// that stated it (ADR-0058), so it loses the end this Episode supplied.
-    /// As-of reads afterwards do not always return the history as if the
-    /// Episode had never existed (ADR-0031). A Node or Edge left with nothing is erased too, and a Node
-    /// only once no Edge joins it, in whichever Scope it is. The result names
-    /// only the Nodes and Edges the caller can read.
+    /// that stated it (ADR-0058), so it has no end once this Episode was the
+    /// last of them. As-of reads afterwards do not always return the history
+    /// as if the Episode had never existed (ADR-0031). A Node or Edge left
+    /// with nothing is erased too, and a Node only once no Edge joins it, in
+    /// whichever Scope it is. The result names only the Nodes and Edges the
+    /// caller can read.
     ///
     /// Erasure is a definer function that the migrations grant to no caller
     /// role, so a call fails with [`Error::Forbidden`] until the deployment

@@ -71,11 +71,12 @@ orders the values there, and each bound statement is judged under its own rule.
   states the Version's value for it. ADR-0007 records both rules.
 - **T8** (`t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beats_it`). A
   repeat borrows the bounds it needs, and an End of validity the end of the Version it ends, from
-  the Episodes that stated them, one borrowed bound statement for each (ADR-0058). Under any step of Erasures and any read, a bound of a Contribution
-  with borrowed bound statements is the instant borrowed while an Episode that supplied it remains
-  and nothing else is stated for the bound, whatever the Authority of that Episode. A real
-  statement that counts gives the bound instead, and with no supplier left the Contribution has the
-  bound it would have with its borrowed statements left out, so the borrowed bound is unstated.
+  the Episodes that stated them, one borrowed bound statement for each (ADR-0058). Under any step of
+  Erasures and any read, a bound of a Contribution with borrowed bound statements is the instant
+  borrowed while an Episode that supplied it remains and nothing else is stated for the bound,
+  whatever the Authority of that Episode. A real statement that counts gives the bound instead, and
+  with no supplier left the Contribution has the bound it would have with its borrowed statements
+  left out, so the borrowed bound is unstated.
 
 Three more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
 `never_existed_without_hypotheses_is_found_false`,
@@ -108,15 +109,16 @@ Episode and is why T1b assumes no End of validity of another Episode
 (`erasing_or_retracting_the_episode_that_stated_the_end_leaves_the_ending_without_it` shows it).
 
 A place of the model is a Node or an Edge, since the merge is the same. The Store borrows for a
-repeat only on an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the model removes
-an Edge as the Store does, once no Episode with a Contribution to it remains. Each Edge place starts
-with the Contribution of `holds` that created it, of the first Episode of its Scope over all time,
-as the Store creates an Edge (ADR-0007). No read returns `holds`, but a statement of a bound the
-Edge leaves unknown names that Contribution too. Under ranked merge such a statement by an Episode
-of lower Authority than the writer's is held whole (#182) until the writer is erased or retracted,
-which `a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge` shows in
-the model and against the database. A long run of #630 found this as a disagreement: the model then
-left that Contribution out.
+repeat only on an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the
+model removes an Edge as the Store does, once no Episode with a Contribution to it remains. Each
+Edge place starts with the Contribution of `holds` that created it, of the first Episode of its
+Scope over all time, as the Store creates an Edge (ADR-0007). No read returns `holds`, but a
+statement of a bound the Edge leaves unknown names that Contribution too. Under ranked merge such a
+statement by an Episode of lower Authority than the writer's is held whole (#182) until the writer
+is erased or retracted, which
+`a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge` shows in the
+model and against the database. A long run of #630 found this as a disagreement: the model then left
+that Contribution out.
 
 ## How much 5,000 cases find
 

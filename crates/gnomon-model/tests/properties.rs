@@ -872,10 +872,10 @@ fn t7(g: &Generated) -> Result<(), TestCaseError> {
 /// Take a bound of a Contribution of a repeat or of an End of validity that has
 /// borrowed bound statements. Where none of their Episodes remains, the
 /// Contribution's Valid time is what it is with its borrowed bound statements
-/// left out, so the borrowed bound is unstated. Where one remains and no other statement counts
-/// for the bound, the bound is the instant borrowed. Where one counts, the
-/// bound is what it gives, whatever the Authority of the Episode that supplied
-/// the borrowed one.
+/// left out, so the borrowed bound is unstated. Where one remains and no other
+/// statement counts for the bound, the bound is the instant borrowed. Where one
+/// counts, the bound is what it gives, whatever the Authority of the Episode
+/// that supplied the borrowed one.
 fn t8(g: &Generated) -> Result<(), TestCaseError> {
     let c = &g.case;
     let s = stored(c);

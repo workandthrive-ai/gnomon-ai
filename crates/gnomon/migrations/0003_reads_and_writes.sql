@@ -151,12 +151,13 @@
 --                     Version is closed in Recorded time and a new one opens,
 --                     so the earlier Version stays readable As-of before the
 --                     Correction.
---   End of validity   Contributions of JSON null, from the stated instant to
---                     the end of the Version that held across it, for each
---                     property of that Version. For an Edge it is one
---                     Contribution of the built-in `holds`, so the Edge holds
---                     no Version from that instant whatever property values
---                     remain.
+--   End of validity   Contributions of JSON null from the stated instant,
+--                     for each property of the Version that held across it.
+--                     For an Edge it is one Contribution of the built-in
+--                     `holds`, so the Edge holds no Version from that instant
+--                     whatever property values remain. They state no end:
+--                     the end of that Version is borrowed from the Episodes
+--                     that stated it (ADR-0058).
 --   Retraction        Contributions of JSON null over the whole Valid time of
 --                     a current Version, for each property of that Version
 --                     and, for an Edge, `holds`. The Version is closed in
@@ -2607,7 +2608,7 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
     from gnomon.statement s
     left join lateral (
       -- A keyed lookup of the statement's Contributions and their bound
-      -- statements, as the merge's.
+      -- statements, as the merge's. `query_plans.rs` covers it.
       select b.bound_at, b.bound_precision
       from gnomon.contribution c
       cross join lateral (
@@ -2620,6 +2621,7 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
         offset 0
       ) b
       where c.tenant_id = s.tenant_id and c.statement_id = s.id
+      -- `time_precision` is declared from coarsest to finest.
       order by b.bound_precision desc
       limit 1
     ) u on true

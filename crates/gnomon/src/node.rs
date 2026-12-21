@@ -472,8 +472,11 @@ pub struct Statement {
     /// takes effect, but that Version no longer exists (ADR-0003).
     pub version: Option<VersionId>,
     /// The Valid time the statement is about: the span a Correction states,
-    /// from the stated instant to the end of the Version for an End of
-    /// validity, and the whole Valid time of the Version for a Retraction.
+    /// and the whole Valid time of the Version for a Retraction. An End of
+    /// validity runs from the stated instant to the end of the Version it
+    /// ended, which it borrowed from the Episodes that stated that end
+    /// (ADR-0058). Its end is unknown when the Version had none, and once
+    /// every one of those Episodes is erased or retracted.
     pub valid_time: ValidTime,
     /// When gnomon recorded the statement: when its transaction started.
     pub recorded_at: Timestamp,

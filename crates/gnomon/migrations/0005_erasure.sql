@@ -60,9 +60,10 @@
 -- An Erasure deletes the Episode's rows and merges again from what remains.
 -- Another Episode's End of validity stores only its own instant and borrows
 -- the end of the Version it ends from the Episodes that stated that end
--- (ADR-0058), so it loses the end the erased Episode supplied, and nothing
--- else gives it one. So the result is not always the history as if the
--- Episode had never existed. When another Episode's End of validity ended a
+-- (ADR-0058). Once the erased Episode was the last of them, the ending has
+-- no end and covers all later time, where without the Episode it would have
+-- ended where the Version did. So the result is not always the history as
+-- if the Episode had never existed. When another Episode's End of validity ended a
 -- Version the erased Episode contributed to, it still applies to what
 -- remains. Without the Episode, that instant can fall where no Version held,
 -- and the Store would then have refused the End of validity. ADR-0031's T1b
@@ -92,7 +93,8 @@
 -- statement of another Episode about the erased Episode's Contributions goes
 -- too. Another Episode's End of validity stays, because the instant it
 -- states is its own, and it takes effect once the values it lost to are
--- gone.
+-- gone. The end it borrowed is a bound statement owned by each Episode that
+-- supplied it, and goes with that Episode (ADR-0058).
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
 -- The replay applies an Episode Retraction at the step that recorded it: from
