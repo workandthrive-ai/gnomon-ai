@@ -2608,7 +2608,11 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
     from gnomon.statement s
     left join lateral (
       -- A keyed lookup of the statement's Contributions and their bound
-      -- statements, as the merge's. `query_plans.rs` covers it.
+      -- statements, as the merge's. `query_plans.rs` covers it. Only an End
+      -- of validity borrows on a statement's Contribution, and only its end,
+      -- so no test yet tells `b.side = 'to'` from true (.cargo/sql-mutants.toml
+      -- accepts it). A Retraction that borrows its start (#623) shows it here
+      -- too, and its tests must tell the sides apart.
       select b.bound_at, b.bound_precision
       from gnomon.contribution c
       cross join lateral (
