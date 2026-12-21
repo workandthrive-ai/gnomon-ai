@@ -1237,3 +1237,66 @@ async fn a_version_of_another_scope_is_refused() {
     }
     assert!(w.borrowed().await.is_empty());
 }
+
+/// A statement of the other bound at the same instant, which a later
+/// statement overtook, supplies nothing: only a statement of the bound the
+/// Contribution has there now does.
+#[tokio::test]
+async fn an_overtaken_statement_of_the_other_bound_at_the_instant_is_no_supplier() {
+    let w = World::new().await;
+    let (e1, e2, e3, e4, e5) = (
+        w.episode(2017, 0).await,
+        w.episode(2026, 0).await,
+        w.episode(2018, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2017), Some(2025))).await;
+    let statement = |episode, version, side, year| BoundStatement {
+        episode,
+        version,
+        side,
+        bound: Bound::At(at(year)),
+    };
+    // Episode 3 ends the Edge in 2019, Episode 4 moves the end back to 2025
+    // and Episode 5 then starts it in 2019.
+    for (episode, side, year, held) in [
+        (e3, BoundSide::End, 2019, 2018),
+        (e4, BoundSide::End, 2025, 2018),
+        (e5, BoundSide::Start, 2019, 2020),
+    ] {
+        let version = w.version(edge, held).await;
+        w.caller()
+            .state_edge_bound(w.tenant, edge, &statement(episode, version, side, year))
+            .await
+            .unwrap();
+    }
+    assert_eq!(w.valid_time(edge, 2020).await, span(Some(2019), Some(2025)));
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(
+        w.borrowed().await,
+        [
+            (e1, "to".to_owned()),
+            (e4, "to".to_owned()),
+            (e5, "from".to_owned())
+        ]
+    );
+}
+
+/// Under latest-wins merge a bound statement counts whatever the Authority
+/// of its Episode, so a lower Authority's statement supplies the instant.
+#[tokio::test]
+async fn a_latest_wins_statement_of_a_lower_authority_supplies_the_instant() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2018, 5).await,
+        w.episode(2020, 0).await,
+        w.episode(2019, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), None)).await;
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.repeat(edge, e2, 2020).await;
+    assert_eq!(w.borrowed().await, [(e3, "from".to_owned())]);
+}
