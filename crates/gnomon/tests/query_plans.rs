@@ -1,7 +1,8 @@
 //! The query plans performance work reads (#124): those the performance suite
 //! saves in its records. They run here, in the ordinary suite, because CI does
 //! not run the performance suite. The plans of an Erase Episode's reads of a
-//! Node's or an Edge's rows (#301, #377) are here too.
+//! Node's or an Edge's rows (#301, #377), and of `gnomon.list_statements`'s
+//! lookup of a borrowed end (#622), are here too.
 
 #![allow(clippy::unwrap_used)]
 
@@ -13,8 +14,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use gnomon::{
-    AsOf, Mention, NewEpisode, NewNode, Patch, ROOT_NODE_KIND, Retraction, Scope, SearchRequest,
-    Store, TenantId, ValidTime,
+    AsOf, Bound, EndOfValidity, Mention, NewEpisode, NewNode, Patch, ROOT_NODE_KIND, Retraction,
+    Scope, SearchRequest, Store, TenantId, ValidTime,
 };
 use serde_json::{Value, json};
 use support::erasure::World;
@@ -711,4 +712,100 @@ async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
     .map(|(erasure, table, index)| (erasure, table.to_owned(), index.to_owned()))
     .into();
     assert_eq!(deletes, expected);
+}
+
+/// What `gnomon.list_statements` reads to find the end an End of validity
+/// borrowed (#622): the statement's Contributions by `contribution_statement`
+/// and their bound statements by `bound_statement_contribution`, each a probe
+/// of a few blocks, with and without nested loops, on analyzed tables that
+/// hold 10,000 rows of each kind of other Nodes and Edges. Under row-level
+/// security the planner can misjudge row counts, and a scan of either table
+/// touches over two hundred blocks (CODING_STANDARDS.md, ADR-0010).
+#[tokio::test]
+async fn list_statements_reads_a_borrowed_end_by_keyed_probes() {
+    let w = World::new().await;
+    load_other_rows(&w, 5_000).await;
+    // `contribution_statement` holds only the Contributions of a statement,
+    // so the other Contributions name the other statements.
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         update gnomon.contribution c set statement_id = s.id
+           from gnomon.statement s
+           where s.tenant_id = c.tenant_id and s.versioned_id = c.versioned_id
+             and c.statement_id is null;",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let writer = w.episode(support::utc(2024, 1, 1), None).await;
+    let ender = w.episode(support::utc(2024, 6, 1), None).await;
+    let vt = ValidTime {
+        from: Bound::At(support::utc(2024, 1, 1)),
+        to: Bound::At(support::utc(2025, 1, 1)),
+    };
+    let account = w
+        .node("account", writer, vt, json!({ "plan": "basic" }))
+        .await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            account,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(support::utc(2024, 6, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    // The ending borrowed its end, which the listing shows.
+    let listed = w
+        .caller()
+        .list_node_statements(w.tenant, account)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].valid_time.to, Bound::At(support::utc(2025, 1, 1)));
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+
+    for settings in ["", "set local enable_nestloop = off"] {
+        let plans = plans::of_rolled_back_write_under(
+            &w.db.name,
+            &w.claims(),
+            settings,
+            "select count(*) from gnomon.list_statements($1, $2)",
+            &[(&w.tenant.0, Type::UUID), (&account.0, Type::UUID)],
+        )
+        .await;
+        let mut seen = BTreeSet::new();
+        for plan in &plans {
+            let text = plan["explain"]["Query Text"].as_str().unwrap();
+            if !text.contains("b.borrowed") {
+                continue;
+            }
+            let mut reads = vec![];
+            table_reads(
+                &plan["explain"]["Plan"],
+                &["contribution", "bound_statement"],
+                &mut reads,
+            );
+            for read in reads {
+                assert!(
+                    read.blocks <= PROBE_BLOCKS,
+                    "with {settings:?}, a read of {} through {} touched {} blocks: {plan:#}",
+                    read.table,
+                    read.through,
+                    read.blocks,
+                );
+                seen.insert((read.table, read.through));
+            }
+        }
+        let expected: BTreeSet<_> = [
+            ("contribution", "contribution_statement"),
+            ("bound_statement", "bound_statement_contribution"),
+        ]
+        .map(|(table, index)| (table.to_owned(), index.to_owned()))
+        .into();
+        assert_eq!(seen, expected, "with {settings:?}: {plans:#?}");
+    }
 }
