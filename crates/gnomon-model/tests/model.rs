@@ -1102,6 +1102,47 @@ fn a_later_real_statement_moves_a_borrowed_bound_and_outlasts_its_supplier() {
     assert_eq!(read_erased(&c, 3, 3, 0), [(Name, "a")]);
 }
 
+/// A repeat borrows a moved bound from the Episode that moved it, and not from
+/// the Episode that stated the instant before: Episode 2 moves the start from
+/// day 5 to day 7 over the Version Episode 0 wrote and Episode 1 repeated, so
+/// the borrowed bound of Episode 1 stays below the statement and Episode 3's
+/// repeat takes day 7 from Episode 2 alone.
+#[test]
+fn a_repeat_borrows_a_moved_bound_from_the_episode_that_moved_it() {
+    let c = case(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 3, 0),
+            episode(0, 4, 0),
+            episode(0, 5, 0),
+        ],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            Tx::StateBound {
+                node: 0,
+                episode: 2,
+                day: 6,
+                side: Side::From,
+                at: 7,
+            },
+            repeat(3, 8, None, None),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, true, true]);
+    let s = stored(&c);
+    let of_last: Vec<usize> = s
+        .bounds
+        .iter()
+        .filter(|b| b.tx == 3)
+        .map(|b| b.episode)
+        .collect();
+    assert_eq!(of_last, [2]);
+    // With Episode 2 erased, the start is day 5 again.
+    assert_eq!(read_erased(&c, 4, 8, 2), [(Name, "a")]);
+    assert_eq!(read_erased(&c, 4, 6, 2), [(Name, "a")]);
+}
+
 /// A start the repeat states and the Version does not have is stated over the
 /// Version: it moves the start, and stays when Episode 0 is erased.
 #[test]

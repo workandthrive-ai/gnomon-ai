@@ -561,9 +561,12 @@ pub fn edge_remains(c: &Case, s: &Stored, er: &Erased, i: usize) -> bool {
 /// Whether place `n` is gone: a Node erased or in an erased Scope, or an Edge
 /// that does not remain ([`edge_remains`]).
 pub fn place_gone(c: &Case, s: &Stored, er: &Erased, n: usize) -> bool {
-    match n.checked_sub(c.node_scopes.len()) {
-        Some(p) if p < c.edge_places.len() => !edge_remains(c, s, er, c.edge_places[p]),
-        _ => er.node_gone(c, n),
+    match n
+        .checked_sub(c.node_scopes.len())
+        .and_then(|p| c.edge_places.get(p))
+    {
+        Some(&edge) => !edge_remains(c, s, er, edge),
+        None => er.node_gone(c, n),
     }
 }
 
@@ -856,7 +859,8 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
         }
     }
     // What the Episode stated over the Version, read as the transaction has
-    // left it.
+    // left it. Each statement is a call of its own, and the borrowed bounds
+    // above, which are never in a group, share call 0 with the first.
     let k = t + 1;
     for (call, (side, stated)) in [(Side::From, from), (Side::To, to)].into_iter().enumerate() {
         let Some(at) = stated else { continue };
@@ -867,7 +871,7 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             Side::From => version_end(c, s, k, node, day).is_none_or(|end| at < end),
             Side::To => version_start(c, s, k, node, day).is_none_or(|start| start < at),
         };
-        if fits && !state_bound_in(c, s, (k, t, call + 1), (node, episode, day), (side, at)) {
+        if fits && !state_bound_in(c, s, (k, t, call), (node, episode, day), (side, at)) {
             *s = before;
             return false;
         }
