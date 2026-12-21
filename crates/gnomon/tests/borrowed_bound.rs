@@ -4,7 +4,9 @@
 //! through SQL as a caller does, and read the Edge through the Store before
 //! and after an Erasure or an Episode Retraction of the supplier. The last
 //! two call it through `Transaction::write_edge_borrowing`, as the Pipeline's
-//! repeat does.
+//! repeat does. An End of validity borrows the end of the Version it ends
+//! with no call of the caller's, so its tests, at the end, use the Store's
+//! own calls.
 
 #![allow(clippy::unwrap_used)]
 
@@ -12,8 +14,9 @@ mod support;
 
 use gnomon::{
     AsOf, BorrowedBound, BorrowedBounds, Bound, BoundSide, BoundStatement, EdgeId, EdgeVersion,
-    EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, Patch, Precision,
-    ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime, VersionId,
+    EndOfValidity, EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId,
+    Patch, Precision, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, StatementKind, Store, TenantId,
+    ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -327,6 +330,74 @@ impl World {
             .iter()
             .map(|r| (EpisodeId(r.get(0)), r.get(1)))
             .collect()
+    }
+}
+
+impl World {
+    /// An End of validity of the Edge at the start of `year`.
+    async fn end_edge(&self, edge: EdgeId, episode: EpisodeId, year: i16) {
+        self.caller()
+            .end_edge_validity(
+                self.tenant,
+                edge,
+                &EndOfValidity {
+                    episode,
+                    at: Bound::At(at(year)),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The `name` a Node reads as at the start of each of `years`.
+    async fn names(&self, node: NodeId, years: &[i16]) -> Vec<(i16, Option<Value>)> {
+        let mut out = Vec::new();
+        for &y in years {
+            let read = self
+                .caller()
+                .read_node(self.tenant, node, AsOf::current(at(y)))
+                .await
+                .unwrap();
+            out.push((y, read.map(|v| v.values["name"].clone())));
+        }
+        out
+    }
+
+    /// The End of validity statements of an Edge, in order, as the Episode
+    /// that made each and the end it lists.
+    async fn endings(&self, edge: EdgeId) -> Vec<(EpisodeId, Bound)> {
+        self.caller()
+            .list_edge_statements(self.tenant, edge)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == StatementKind::EndOfValidity)
+            .map(|s| (s.episode, s.valid_time.to))
+            .collect()
+    }
+
+    /// Edge `edge` is written by `e0` over 2019 to 2025. Episode `e1` ends it
+    /// at 2023 and then Episode `e2` ends it at 2021, so the Version `e2`
+    /// ends stops at 2023, where `e1` stated it. Last, Episode `e3`, whose
+    /// Reference time is before the others, writes "left" over 2022 to 2030:
+    /// the Version ends hide it until 2025, and then it holds.
+    async fn two_endings(&self) -> (EdgeId, [EpisodeId; 4]) {
+        let e0 = self.episode(2016, 0).await;
+        let e1 = self.episode(2022, 0).await;
+        let e2 = self.episode(2021, 0).await;
+        let e3 = self.episode(2018, 0).await;
+        let edge = self.edge(e0, span(Some(2019), Some(2025))).await;
+        self.end_edge(edge, e1, 2023).await;
+        self.end_edge(edge, e2, 2021).await;
+        self.caller()
+            .write_edge(
+                self.tenant,
+                edge,
+                &Patch::new(e3, span(Some(2022), Some(2030)), verb("left")),
+            )
+            .await
+            .unwrap();
+        (edge, [e0, e1, e2, e3])
     }
 }
 
@@ -1387,4 +1458,210 @@ async fn the_transaction_call_with_no_side_to_borrow_is_refused() {
         .await
         .unwrap_err();
     assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
+}
+
+// ---------------------------------------------------------------------------
+// An End of validity borrows the end of the Version it ends (#622).
+
+/// The years the tests below read an Edge at.
+const READS: [i16; 7] = [2018, 2020, 2021, 2022, 2024, 2026, 2030];
+
+/// E1 ends a Version at 2023 and E2 ends it at 2021, so E2's ending stops
+/// where E1's starts. While both stand it reads as an ending copied that end.
+/// Erasing E1 leaves E2's ending with no end: it states none and no Episode
+/// that stands supplied one, so it hides what a later Episode wrote at 2026.
+#[tokio::test]
+async fn erasing_the_episode_that_stated_the_end_leaves_the_ending_without_it() {
+    let w = World::new().await;
+    let (edge, [_, e1, e2, _]) = w.two_endings().await;
+    assert_eq!(w.holds(edge, &READS).await, [2020, 2026]);
+    assert_eq!(
+        w.endings(edge).await,
+        [(e1, Bound::At(at(2025))), (e2, Bound::At(at(2023)))]
+    );
+
+    w.erase(e1).await;
+    assert_eq!(w.holds(edge, &READS).await, [2020]);
+    // E2 states no end, and nothing that stands says one.
+    assert_eq!(w.endings(edge).await, [(e2, Bound::Unknown)]);
+    assert_eq!(w.rows_holding(2023).await, 0);
+}
+
+#[tokio::test]
+async fn a_retract_episode_of_the_episode_that_stated_the_end_does_the_same() {
+    let w = World::new().await;
+    let (edge, [e0, e1, e2, _]) = w.two_endings().await;
+    w.caller().retract_episode(w.tenant, e1).await.unwrap();
+    assert_eq!(w.holds(edge, &READS).await, [2020]);
+    let endings = w.endings(edge).await;
+    assert_eq!(endings.last(), Some(&(e2, Bound::Unknown)));
+    // An Erasure of the ending's Episode then takes the retracted supplier's
+    // borrowed bound with it.
+    w.erase(e2).await;
+    // E1's own ending still holds the end it borrowed from E0.
+    assert_eq!(w.borrowed().await, [(e0, "to".to_owned())]);
+}
+
+/// The end of the Version a first ending borrowed came from E0, which wrote
+/// the Version. Erasing E0 leaves that ending open as well: no row of the
+/// Store keeps 2025, which only E0 stated.
+#[tokio::test]
+async fn erasing_the_episode_that_wrote_the_version_leaves_its_ending_open() {
+    let w = World::new().await;
+    let (edge, [e0, e1, _, _]) = w.two_endings().await;
+    assert!(w.rows_holding(2025).await > 0);
+    w.erase(e0).await;
+    assert_eq!(w.endings(edge).await[0], (e1, Bound::Unknown));
+    assert_eq!(w.rows_holding(2025).await, 0);
+}
+
+/// Erasing the ending's Episode before or after the one that supplied its end
+/// leaves no borrowed bound behind.
+#[tokio::test]
+async fn erasing_the_ending_and_its_supplier_in_either_order_leaves_nothing_borrowed() {
+    for ending_first in [true, false] {
+        let w = World::new().await;
+        let (_, [_, e1, e2, _]) = w.two_endings().await;
+        let order = if ending_first { [e2, e1] } else { [e1, e2] };
+        for e in order {
+            w.erase(e).await;
+        }
+        assert!(
+            w.borrowed().await.is_empty(),
+            "ending first: {ending_first}"
+        );
+    }
+}
+
+/// A ranked merge never holds a borrowed end. E0 (Authority 1) wrote the
+/// Version, and E1 (Authority 9) ends it at 2021 and so borrows 2025 from E0,
+/// which ranks lower. E2 (Authority 5) then writes "left" over 2025 to 2030.
+/// Were the end held, E1's ending would run on and outrank it.
+#[tokio::test]
+async fn a_ranked_kind_never_holds_a_borrowed_end() {
+    let w = World::new().await;
+    w.ranked_kind().await;
+    let e0 = w.episode(2016, 1).await;
+    let e1 = w.episode(2021, 9).await;
+    let e2 = w.episode(2018, 5).await;
+    let edge = w.edge_of("employs", e0, span(Some(2019), Some(2025))).await;
+    w.end_edge(edge, e1, 2021).await;
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e2, span(Some(2025), Some(2030)), verb("left")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.holds(edge, &READS).await, [2020, 2026]);
+    assert_eq!(w.endings(edge).await, [(e1, Bound::At(at(2025)))]);
+    // With E0 gone nothing says where E1's ending stops, and it outranks E2.
+    w.erase(e0).await;
+    assert!(w.holds(edge, &READS).await.is_empty());
+}
+
+/// A Node's End of validity borrows the end of its Version the same way.
+#[tokio::test]
+async fn an_end_of_validity_of_a_node_borrows_its_end_too() {
+    let w = World::new().await;
+    let e0 = w.episode(2016, 0).await;
+    let e1 = w.episode(2022, 0).await;
+    let e2 = w.episode(2018, 0).await;
+    let name = |n: &str| {
+        let mut m = Map::new();
+        m.insert("name".into(), json!(n));
+        m
+    };
+    let node = w
+        .caller()
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: ROOT_NODE_KIND.into(),
+            },
+            &Patch::new(e0, span(Some(2019), Some(2025)), name("first")),
+        )
+        .await
+        .unwrap()
+        .0;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            node,
+            &EndOfValidity {
+                episode: e1,
+                at: Bound::At(at(2021)),
+            },
+        )
+        .await
+        .unwrap();
+    w.caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(e2, span(Some(2022), Some(2030)), name("later")),
+        )
+        .await
+        .unwrap();
+    // E1's ending hides "later" until the Version it ends stops, in 2025.
+    assert_eq!(
+        w.names(node, &[2020, 2022, 2026]).await,
+        [
+            (2020, Some(json!("first"))),
+            (2022, None),
+            (2026, Some(json!("later")))
+        ]
+    );
+    w.erase(e0).await;
+    assert_eq!(
+        w.names(node, &[2020, 2022, 2026]).await,
+        [(2020, None), (2022, None), (2026, None)]
+    );
+    assert_eq!(w.rows_holding(2025).await, 0);
+}
+
+/// The Episode that wrote the Version ends it too, so it supplies the end its
+/// own ending borrows. An Erasure or a Retract Episode of it takes both.
+#[tokio::test]
+async fn an_episode_that_ends_the_version_it_wrote_supplies_its_own_ending() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (e0, other) = (w.episode(2016, 0).await, w.episode(2017, 0).await);
+        let edge = w.edge(e0, span(Some(2019), Some(2025))).await;
+        w.end_edge(edge, e0, 2021).await;
+        assert_eq!(w.borrowed().await, [(e0, "to".to_owned())]);
+        assert_eq!(w.endings(edge).await, [(e0, Bound::At(at(2025)))]);
+        // Another Episode ends it too, and then the first Episode goes.
+        w.end_edge(edge, other, 2020).await;
+        if erase {
+            w.erase(e0).await;
+            assert!(w.borrowed().await.is_empty());
+            assert_eq!(w.rows_holding(2025).await, 0);
+        } else {
+            w.caller().retract_episode(w.tenant, e0).await.unwrap();
+            assert_eq!(w.endings(edge).await[1], (other, Bound::Unknown));
+        }
+    }
+}
+
+/// Erase Edge and Erase Scope take the Episodes' endings and the bounds they
+/// borrowed.
+#[tokio::test]
+async fn erase_edge_and_erase_scope_take_the_borrowed_ends_with_them() {
+    let w = World::new().await;
+    let (edge, _) = w.two_endings().await;
+    w.caller().erase_edge(w.tenant, edge).await.unwrap();
+    assert!(w.borrowed().await.is_empty());
+    assert_eq!(w.rows_holding(2025).await, 0);
+
+    let (_, _) = w.two_endings().await;
+    assert!(!w.borrowed().await.is_empty());
+    w.caller()
+        .erase_scope(w.tenant, &Scope::new(SCOPE))
+        .await
+        .unwrap();
+    assert!(w.borrowed().await.is_empty());
+    assert_eq!(w.rows_holding(2025).await, 0);
 }

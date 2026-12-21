@@ -126,13 +126,15 @@
   Version to the sequence, and the test recomputes the whole timeline of each Node and Edge to show
   that this changes nothing. A repeat borrows the bounds it needs from the Episodes that stated them
   (ADR-0058, #630), so an Erasure of every Episode that supplied one leaves it unstated, as it would
-  have been had the Episode never existed. The model reads each Edge as a place beside the Nodes,
-  and an Edge another Episode wrote to survives the erasure of the Episode that created it. The
-  model starts each Edge with the `holds` Contribution its creation wrote, so under ranked merge a
-  statement over a bound the Edge leaves unknown is held until the Episode that created it is
-  erased, as the Store holds it. Repeats state bounds under either rule. Its generator runs the
-  model on the sequence before each End of validity and aims four in five at a Node and day where a
-  Version holds across the day before. The rest go where none does, so the Store refuses them, and
+  have been had the Episode never existed. An End of validity borrows the end of the Version it
+  ends the same way (#622), so an Erasure of every Episode that stated that end leaves the ending
+  open-ended, which is not the history without the Episode and is why T1b assumes none. The model
+  reads each Edge as a place beside the Nodes, and an Edge another Episode wrote to survives the
+  erasure of the Episode that created it. The model starts each Edge with the `holds` Contribution
+  its creation wrote, so under ranked merge a statement over a bound the Edge leaves unknown is held
+  until the Episode that created it is erased, as the Store holds it. Repeats state bounds under
+  either rule. Its generator runs the model on the sequence before each End of validity and aims
+  four in five at a Node and day where a Version holds across the day before. The rest go where none does, so the Store refuses them, and
   where there is no such Node and day they fall back to one where a Version holds. An aimed
   statement cites an Episode not yet retracted, where there is one, and an unaimed one may cite a
   retracted Episode. With `GNOMON_ORACLE_CASES` set to 32 or more, the test fails unless at least

@@ -542,14 +542,19 @@ fn without_the_episode_a_batch_that_cites_it_after_its_retraction_is_accepted() 
     assert_eq!(node_1(&without, &Erased::default()), [(Name, "a")]);
 }
 
-/// Why T1b's hypothesis on Ends of validity also covers one that the Store
-/// accepts either way. Episode 0 ends the Version at day 4, so Episode 1's
-/// End of validity at day 3 is stored with the end 4. It keeps that end once
-/// Episode 0 is retracted. Without Episode 0 its end would be 5.
-#[test]
-fn another_episodes_end_of_validity_keeps_the_end_it_was_stored_with() {
-    let c = case(
-        vec![episode(0, 3, 0), episode(0, 2, 0)],
+/// ADR-0058: an End of validity stores only its own instant and borrows the
+/// end of the Version it ends. Episode 1 wrote "b" over days 2 to 5 and
+/// Episode 0 ended it at day 4, so Episode 1's End of validity at day 3 ends
+/// where Episode 0's does and borrows that end from Episode 0. Episode 2
+/// then writes "c" over days 4 to 8 at a lower Reference time, which the End
+/// of validity of Episode 1 outranks wherever it reaches. Retracting or
+/// erasing Episode 0 leaves it no end, so it hides "c" on days 5 to 7 too.
+/// This is not the history without Episode 0, where the Version it ends runs
+/// to day 5 and "c" shows from there, which is why T1b assumes no End of
+/// validity of another Episode.
+fn borrowed_end() -> Case {
+    case(
+        vec![episode(0, 3, 0), episode(0, 2, 0), episode(0, 1, 0)],
         vec![
             Tx::Writes(vec![write(
                 0,
@@ -568,20 +573,153 @@ fn another_episodes_end_of_validity_keeps_the_end_it_was_stored_with() {
                 episode: 1,
                 at: 3,
             },
+            Tx::Writes(vec![write(0, 2, Some(4), Some(8), &[(Name, Some("c"))])]),
             Tx::RetractEpisode(0),
         ],
-    );
-    assert_eq!(read(&c, 4, 3), []);
-    assert_eq!(read(&c, 4, 4), [(Name, "b"), (Aliases, "y")]);
-    let erased = Erased::default().erase_episode(0);
-    assert_eq!(
-        read_at(&c, &stored(&c), &erased, 4, 0, 4),
-        [(Name, "b"), (Aliases, "y")]
-    );
+    )
+}
 
+#[test]
+fn an_end_of_validity_stores_only_its_instant_and_borrows_the_end() {
+    let c = borrowed_end();
+    assert_eq!(elaborate(&c).0, [true, true, true, true, true]);
+    let s = stored(&c);
+    // Episode 1's two nulls, one for each property, start at day 3 and state
+    // no end of their own.
+    let mine: Vec<usize> = s
+        .contributions
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.episode == 1 && x.value.is_none())
+        .map(|(i, x)| {
+            assert_eq!(
+                x.valid,
+                ValidTime {
+                    start: Some(3),
+                    stop: None
+                }
+            );
+            i
+        })
+        .collect();
+    assert_eq!(mine.len(), 2);
+    // Each holds a borrowed bound statement of the end, owned by Episode 0,
+    // the only Episode that stated day 4 as a bound.
+    let borrowed: Vec<(usize, usize, Side, Day)> = s
+        .bounds
+        .iter()
+        .filter(|b| mine.contains(&b.contribution))
+        .map(|b| {
+            assert!(b.borrowed);
+            (b.contribution, b.episode, b.side, b.at)
+        })
+        .collect();
+    assert_eq!(
+        borrowed,
+        [(mine[0], 0, Side::To, 4), (mine[1], 0, Side::To, 4)]
+    );
+    // Episode 0's own End of validity borrows day 5 from Episode 1, who wrote
+    // the Version.
+    assert!(s.bounds.iter().any(|b| b.episode == 1 && b.at == 5));
+}
+
+/// While every Episode stands, an End of validity reads as it does when the
+/// end is copied.
+#[test]
+fn while_every_episode_stands_an_end_of_validity_reads_as_a_copy() {
+    let c = borrowed_end();
+    // After Episode 1's End of validity: "b" until day 3, nothing after.
+    assert_eq!(read(&c, 3, 2), [(Name, "b"), (Aliases, "y")]);
+    assert_eq!(read(&c, 3, 3), []);
+    assert_eq!(read(&c, 3, 4), []);
+    // "c" shows from day 5, where the two Ends of validity stop.
+    assert_eq!(read(&c, 4, 4), []);
+    assert_eq!(read(&c, 4, 5), [(Name, "c")]);
+    assert_eq!(read(&c, 4, 7), [(Name, "c")]);
+    assert_eq!(read(&c, 4, 8), []);
+}
+
+/// E1 ends a Version at day 4 and E2 ends it at day 3. Retracting or erasing
+/// E1 leaves E2's End of validity with the end it stated, none, and no end E1
+/// supplied.
+#[test]
+fn erasing_or_retracting_the_episode_that_stated_the_end_leaves_the_ending_without_it() {
+    let c = borrowed_end();
+    let s = stored(&c);
+    for k in [4, 5] {
+        for (day, expected) in [
+            (2, vec![(Name, "b"), (Aliases, "y")]),
+            (5, vec![]),
+            (7, vec![]),
+        ] {
+            let erased = Erased::default().erase_episode(0);
+            assert_eq!(
+                read_at(&c, &s, &erased, k, 0, day),
+                expected,
+                "erased, k={k}, day {day}"
+            );
+        }
+    }
+    // The Retraction reads as the Erasure, from its Recorded time on.
+    for day in 0..10 {
+        let erased = Erased::default().erase_episode(0);
+        assert_eq!(
+            read(&c, 5, day),
+            read_at(&c, &s, &erased, 5, 0, day),
+            "day {day}"
+        );
+    }
+    // The end copied from Episode 0 would show "c" from day 5.
+    assert_eq!(read(&c, 5, 6), []);
+    // Without Episode 0 the same sequence ends the Version at day 5 instead.
     let without = c.without_episode(0);
-    assert_eq!(elaborate(&without).0, [true, true, true, true]);
-    assert_eq!(read(&without, 4, 4), []);
+    assert_eq!(read(&without, 4, 6), [(Name, "c")]);
+}
+
+/// A ranked merge never holds a borrowed end. Episode 0 (Authority 1) wrote
+/// "b" over days 2 to 5, and Episode 1 (Authority 9) ends it at day 3 and so
+/// borrows day 5 from Episode 0, whose Authority is lower than Episode 1's.
+/// Episode 2 (Authority 5) then writes "c" over days 5 to 8. If the end were
+/// held the End of validity would run on and outrank "c" at day 6.
+#[test]
+fn a_ranked_merge_never_holds_a_borrowed_end() {
+    let c = Case {
+        rule: Rule::Ranked,
+        ..case(
+            vec![episode(0, 1, 1), episode(0, 2, 9), episode(0, 3, 5)],
+            vec![
+                Tx::Writes(vec![write(0, 0, Some(2), Some(5), &[(Name, Some("b"))])]),
+                Tx::EndValidity {
+                    node: 0,
+                    episode: 1,
+                    at: 3,
+                },
+                Tx::Writes(vec![write(0, 2, Some(5), Some(8), &[(Name, Some("c"))])]),
+            ],
+        )
+    };
+    assert_eq!(elaborate(&c).0, [true, true, true]);
+    assert_eq!(read(&c, 3, 4), []);
+    assert_eq!(read(&c, 3, 6), [(Name, "c")]);
+    // With Episode 0 erased the end is unknown, and Episode 1 outranks "c".
+    assert_eq!(read_erased(&c, 3, 6, 0), []);
+}
+
+/// An End of validity of a Version with no end borrows none.
+#[test]
+fn an_end_of_validity_of_a_version_with_no_end_borrows_nothing() {
+    let c = case(
+        vec![episode(0, 1, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), None, &[(Name, Some("a"))])]),
+            Tx::EndValidity {
+                node: 0,
+                episode: 0,
+                at: 5,
+            },
+        ],
+    );
+    assert!(stored(&c).bounds.is_empty());
 }
 
 // ---------------------------------------------------------------------------

@@ -743,7 +743,10 @@ impl Caller<'_> {
     /// was true and stopped being true at the stated instant. The Version is
     /// replaced by one that ends there, and stays current As-of earlier
     /// valid-at instants. The instant must fall inside a current Version, not
-    /// at its start, which is a Retraction.
+    /// at its start, which is a Retraction. The ending states only its own
+    /// instant. It borrows the end of the Version from the Episodes that
+    /// stated it (ADR-0058), so erasing or retracting every one of them
+    /// leaves it with no end.
     pub async fn end_node_validity(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -755,6 +758,8 @@ impl Caller<'_> {
 
     /// Records an End of validity of an Edge: the Edge holds no Version from
     /// the stated instant, whatever property values remain.
+    /// The ending borrows the end of the Version as an End of validity of a
+    /// Node does ([`Caller::end_node_validity`]).
     pub async fn end_edge_validity(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -824,9 +829,10 @@ impl Caller<'_> {
     /// every Version derived from it alone. It recomputes every Version the
     /// Episode touched, current and closed, from the Contributions that
     /// remain, each under the merge rule it recorded. Another Episode's End
-    /// of validity keeps the end it was stored with, so As-of reads afterwards
-    /// do not always return the history as if the Episode had never existed
-    /// (ADR-0031). A Node or Edge left with nothing is erased too, and a Node
+    /// of validity borrows the end of the Version it ends from the Episodes
+    /// that stated it (ADR-0058), so it loses the end this Episode supplied.
+    /// As-of reads afterwards do not always return the history as if the
+    /// Episode had never existed (ADR-0031). A Node or Edge left with nothing is erased too, and a Node
     /// only once no Edge joins it, in whichever Scope it is. The result names
     /// only the Nodes and Edges the caller can read.
     ///

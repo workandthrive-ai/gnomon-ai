@@ -439,8 +439,9 @@ fn ends_of_validity(c: &Case) -> impl Iterator<Item = (usize, usize, usize)> {
 ///
 /// Every read after the Retraction of `e`, under any step of Erasures, equals
 /// the read with `e` erased as well. Erasure deletes `e`'s rows and merges
-/// again from what remains, and another Episode's End of validity keeps the
-/// end it was stored with.
+/// again from what remains, and another Episode's End of validity borrows the
+/// end of its Version from the Episodes that stated it, so it loses the end
+/// the Episode supplied (ADR-0058).
 fn t1(g: &Generated) -> Result<(), TestCaseError> {
     let c = &g.case;
     let s = stored(c);
@@ -868,10 +869,10 @@ fn t7(g: &Generated) -> Result<(), TestCaseError> {
 /// T8. ADR-0058: "Erasing or retracting every supplier leaves that bound
 /// unstated", and "A real bound statement beats a borrowed bound."
 ///
-/// Take a bound of a Contribution of a repeat that has borrowed bound
-/// statements. Where none of their Episodes remains, the Contribution's Valid
-/// time is what it is with its borrowed bound statements left out, so the
-/// borrowed bound is unstated. Where one remains and no other statement counts
+/// Take a bound of a Contribution of a repeat or of an End of validity that has
+/// borrowed bound statements. Where none of their Episodes remains, the
+/// Contribution's Valid time is what it is with its borrowed bound statements
+/// left out, so the borrowed bound is unstated. Where one remains and no other statement counts
 /// for the bound, the bound is the instant borrowed. Where one counts, the
 /// bound is what it gives, whatever the Authority of the Episode that supplied
 /// the borrowed one.
@@ -954,7 +955,7 @@ fn holds(property: fn(&Generated) -> Result<(), TestCaseError>) {
 
 /// The fixed seeds of the naive statements, each a generator's seed with all
 /// its bytes alike. Without the hypothesis on Ends of validity, seeds 0 to 7
-/// took at most 19,736 cases to fail, and without the one on repeats at most
+/// took at most 13,683 cases to fail, and without the one on repeats at most
 /// 1,111. A generator that draws more kinds of statement makes each rarer.
 const SEEDS: u8 = 8;
 
@@ -1050,13 +1051,14 @@ fn never_existed_without_the_repeat_hypothesis_is_found_false() {
 /// for want of a repeat: a share of cases at least the floor below have a repeat
 /// the model accepts that borrows a bound, one that borrows from two Episodes,
 /// one that states a bound as the Version has it, one whose statement over the
-/// Version the model accepts, and one the model refuses. The floors are a third
+/// Version the model accepts, and one the model refuses, and an End of validity
+/// the model accepts that borrows the end of its Version. The floors are a third
 /// of the shares measured in a run of 5,000 cases, printed by the test.
 #[test]
 fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
     use std::cell::Cell;
     // Cases, then the cases with each shape.
-    let counts = Cell::new([0u32; 6]);
+    let counts = Cell::new([0u32; 7]);
     let result = TestRunner::new(config(CASES)).run(&extended_case(), |g| {
         let c = &g.case;
         let (accepted, s) = elaborate(c);
@@ -1085,6 +1087,10 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
         let over =
             repeats().any(|(t, (_, &ok))| ok && s.bounds.iter().any(|b| b.tx == t && !b.borrowed));
         let refused = repeats().any(|(_, (_, &ok))| !ok);
+        let ending = s
+            .bounds
+            .iter()
+            .any(|b| b.borrowed && matches!(c.sequence[b.tx], Tx::EndValidity { .. }));
         let shapes = [
             true,
             s.bounds.iter().any(|b| b.borrowed),
@@ -1092,6 +1098,7 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
             own,
             over,
             refused,
+            ending,
         ];
         let mut n = counts.get();
         for (n, shape) in n.iter_mut().zip(shapes) {
@@ -1104,13 +1111,15 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
     let n = counts.get();
     let share = |i: usize| f64::from(n[i]) / f64::from(n[0]);
     eprintln!(
-        "{} cases: borrow {:.2}, two suppliers {:.2}, own bound {:.2}, statement {:.2}, refused {:.2}",
+        "{} cases: borrow {:.2}, two suppliers {:.2}, own bound {:.2}, statement {:.2}, \
+         refused {:.2}, ending {:.2}",
         n[0],
         share(1),
         share(2),
         share(3),
         share(4),
-        share(5)
+        share(5),
+        share(6)
     );
     for (i, what, floor) in [
         (1, "a borrowed bound", 0.14),
@@ -1118,6 +1127,7 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
         (3, "a repeat's own bound", 0.1),
         (4, "a statement over the Version", 0.06),
         (5, "a refused repeat", 0.015),
+        (6, "an End of validity that borrows", 0.09),
     ] {
         assert!(share(i) >= floor, "{what}: {:.3} of {}", share(i), n[0]);
     }

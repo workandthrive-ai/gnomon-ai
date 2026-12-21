@@ -57,14 +57,16 @@
 --      bound statement is merged under the rule its row recorded (ADR-0055),
 --      so the replay reads no rule history and chooses what the write chose.
 --
--- An Erasure deletes the Episode's rows and merges again from what remains,
--- and another Episode's End of validity keeps the end it was stored with. So
--- the result is not always the history as if the Episode had never existed.
--- When another Episode's End of validity ended a Version the erased Episode
--- contributed to, its end still applies to what remains. Without the Episode,
--- that instant can fall where no Version held, and the Store would then have
--- refused the End of validity. ADR-0031's T1b states when the two readings
--- agree. The checked `example` beside T1b in
+-- An Erasure deletes the Episode's rows and merges again from what remains.
+-- Another Episode's End of validity stores only its own instant and borrows
+-- the end of the Version it ends from the Episodes that stated that end
+-- (ADR-0058), so it loses the end the erased Episode supplied, and nothing
+-- else gives it one. So the result is not always the history as if the
+-- Episode had never existed. When another Episode's End of validity ended a
+-- Version the erased Episode contributed to, it still applies to what
+-- remains. Without the Episode, that instant can fall where no Version held,
+-- and the Store would then have refused the End of validity. ADR-0031's T1b
+-- states when the two readings agree. The checked `example` beside T1b in
 -- `lean/GnomonModel/Theorems.lean` at the `archive/lean-reference-model`
 -- tag shows a case where they differ.
 --

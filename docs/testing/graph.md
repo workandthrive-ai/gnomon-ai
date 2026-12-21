@@ -24,7 +24,12 @@
 - `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
   borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
   borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
-  order, and `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes.
+  order, and `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes. Its
+  last tests are for the End of validity (#622), which borrows the end of the Version it ends from
+  the Episodes that stated it: erasing or retracting the Episode that stated the end, or the one
+  that wrote the Version, leaves the ending open-ended and no row keeps the instant, a ranked merge
+  never holds the borrowed end, a Node's ending borrows the same way, and `list_statements` shows
+  the borrowed end only while a supplier remains.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

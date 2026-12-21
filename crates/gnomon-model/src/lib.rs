@@ -17,7 +17,8 @@
 //!
 //! A repeat of a Version borrows the bounds it needs from the Episodes that
 //! stated them (ADR-0058). It stores only the bounds its own Episode stated.
-//! A borrowed bound is a bound statement owned by each Episode that supplied
+//! An End of validity does the same for the end of the Version it ends. A
+//! borrowed bound is a bound statement owned by each Episode that supplied
 //! the instant, so it goes when every one of them does.
 //!
 //! The model's places are Nodes and, where a case asks for them, Edges: a
@@ -796,6 +797,29 @@ fn suppliers(c: &Case, s: &Stored, t: usize, node: usize, at: Day) -> BTreeSet<u
     out
 }
 
+/// Records, for each Contribution of transaction `t` from index `first` on, a
+/// borrowed bound statement of `side` at `at` for each Episode in `from`: the
+/// Episodes that supplied the instant (ADR-0058). None is in a group, since a
+/// ranked merge never holds a borrowed bound.
+fn borrow(s: &mut Stored, t: usize, first: usize, side: Side, at: Day, from: &BTreeSet<usize>) {
+    let rule = s.rule;
+    for contribution in first..s.contributions.len() {
+        for &episode in from {
+            s.bounds.push(BoundStatement {
+                contribution,
+                episode,
+                side,
+                at,
+                tx: t,
+                call: 0,
+                ord: 0,
+                rule,
+                borrowed: true,
+            });
+        }
+    }
+}
+
 /// Stores a repeat of the Version of a place that holds at `day` at
 /// transaction `t`, and returns whether the Store accepts it (`restate` of the
 /// Pipeline over `gnomon.write_edge_borrowing`). It is refused where the
@@ -855,21 +879,8 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
         }
     }
     for (side, _, borrowed) in plan {
-        let Some((at, from)) = borrowed else { continue };
-        for contribution in first..s.contributions.len() {
-            for &episode in &from {
-                s.bounds.push(BoundStatement {
-                    contribution,
-                    episode,
-                    side,
-                    at,
-                    tx: t,
-                    call: 0,
-                    ord: 0,
-                    rule,
-                    borrowed: true,
-                });
-            }
+        if let Some((at, from)) = borrowed {
+            borrow(s, t, first, side, at, &from);
         }
     }
     // What the Episode stated over the Version, read as the transaction has
@@ -897,8 +908,9 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
 /// retracted Episode takes no new Contribution (ADR-0028), so the Store
 /// refuses a whole batch that cites one. An End of validity needs a current
 /// Version that holds across its day, not one that starts there. It is held as
-/// nulls, from its day to the end of that Version, of each property of that
-/// Version, at its Episode's rank. Every row records the rule in force.
+/// nulls, from its day, of each property of that Version, at its Episode's
+/// rank. The end of that Version is not the ending's own: it is borrowed from
+/// the Episodes that stated it (ADR-0058). Every row records the rule in force.
 fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     match *tx {
         Tx::Writes(ref ws) => {
@@ -916,9 +928,17 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             {
                 return false;
             }
+            // The ending states only its own instant. The end of the Version
+            // is borrowed from the Episodes that stated it, which the Store
+            // works out before it stores the ending (ADR-0058).
+            let end = version_end(c, s, t, node, at).map(|e| (e, suppliers(c, s, t, node, e)));
+            if end.as_ref().is_some_and(|(_, from)| from.is_empty()) {
+                return false;
+            }
+            let first = s.contributions.len();
             let valid = ValidTime {
                 start: Some(at),
-                stop: version_end(c, s, t, node, at),
+                stop: None,
             };
             let nulls = Property::ALL
                 .into_iter()
@@ -935,6 +955,9 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
                     rule: s.rule,
                 });
             s.contributions.extend(nulls);
+            if let Some((end, from)) = end {
+                borrow(s, t, first, Side::To, end, &from);
+            }
             true
         }
         Tx::RetractEpisode(e) => {

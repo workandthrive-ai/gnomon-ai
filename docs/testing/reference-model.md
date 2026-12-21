@@ -70,8 +70,8 @@ orders the values there, and each bound statement is judged under its own rule.
   property and an Episode exactly when a Contribution of that Episode in effect on one of its days
   states the Version's value for it. ADR-0007 records both rules.
 - **T8** (`t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beats_it`). A
-  repeat borrows the bounds it needs from the Episodes that stated them, one borrowed bound
-  statement for each (ADR-0058). Under any step of Erasures and any read, a bound of a Contribution
+  repeat borrows the bounds it needs, and an End of validity the end of the Version it ends, from
+  the Episodes that stated them, one borrowed bound statement for each (ADR-0058). Under any step of Erasures and any read, a bound of a Contribution
   with borrowed bound statements is the instant borrowed while an Episode that supplied it remains
   and nothing else is stated for the bound, whatever the Authority of that Episode. A real
   statement that counts gives the bound instead, and with no supplier left the Contribution has the
@@ -82,11 +82,12 @@ Three more tests assert that proptest finds a counter-example to T1b with fewer 
 `never_existed_without_the_end_of_validity_hypothesis_is_found_false` and
 `never_existed_without_the_repeat_hypothesis_is_found_false`. They run fixed seeds 0 to 7, so their
 result does not change from run to run, and each seed has up to 50,000 cases to find one. A seed
-took at most 19,736 cases without the hypothesis on Ends of validity and 1,111 without the one on
+took at most 13,683 cases without the hypothesis on Ends of validity and 1,111 without the one on
 repeats. A further test, `the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not`, fails
 when the generator draws too few cases with a repeat that borrows a bound, one that borrows from two
 Episodes, one that states a bound as the Version has it, one that states another over the Version,
-and one the model refuses, so that none of T1, T1b and T8 holds for want of a repeat.
+one the model refuses, and an End of validity that borrows the end of its Version, so that none of
+T1, T1b and T8 holds for want of a repeat or an ending.
 
 A repeat in the model, `Tx::Restate`, is a repeat of the Version of a place that holds at a day. It
 states the Version's values. Each bound of the Version that the Episode states as the Version has
@@ -98,8 +99,16 @@ suppliers of an instant are each Episode that states it now, by its own bound or
 statement that counts, a borrowed one among them. A borrowed bound ranks below every real statement
 and is never held, and a statement made by the same transaction is its own group.
 
-A place of the model is a Node or an Edge, since the merge is the same. The Store borrows only for
-an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the model removes
+An End of validity in the model, `Tx::EndValidity`, stores only its own instant: its nulls start at
+the day and state no end. The end of the Version it ends is borrowed, with one borrowed bound
+statement for each Episode that states it now and each null, as `gnomon.write_ending` does through
+`gnomon.borrow_bound`. A Version with no end borrows nothing. Erasing or retracting every supplier
+leaves the nulls open-ended, so they cover all later time, which is not the history without the
+Episode and is why T1b assumes no End of validity of another Episode
+(`erasing_or_retracting_the_episode_that_stated_the_end_leaves_the_ending_without_it` shows it).
+
+A place of the model is a Node or an Edge, since the merge is the same. The Store borrows for a
+repeat only on an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the model removes
 an Edge as the Store does, once no Episode with a Contribution to it remains. Each Edge place starts
 with the Contribution of `holds` that created it, of the first Episode of its Scope over all time,
 as the Store creates an Edge (ADR-0007). No read returns `holds`, but a statement of a bound the
@@ -112,10 +121,11 @@ left that Contribution out.
 ## How much 5,000 cases find
 
 The rarest fault known is the one that T1b's hypothesis on Ends of validity guards against. Without
-that hypothesis, seeds 0 to 255 of the generator took a median of 1,098 cases to fail and at most
-10,432, and 19 of the 256 (7.4%) needed more than 5,000. So a run at the default count misses a
-fault that rare about one time in 13. The named tests in `tests/model.rs` pin the known
-counter-examples whatever the seed.
+that hypothesis, seeds 0 to 255 of the generator took a median of 3,312 cases to fail and at most
+27,693, and 88 of the 256 (34%) needed more than 5,000. So a run at the default count misses a
+fault that rare about one time in three. (Before an End of validity borrowed its end, #622, the
+median was 1,098, the most 10,432 and 19 seeds (7.4%) needed more than 5,000.) The named tests in
+`tests/model.rs` pin the known counter-examples whatever the seed.
 
 ## Running the oracle test
 

@@ -2583,7 +2583,11 @@ create function gnomon.correct_edge(
 -- Lists the statements about a Node or an Edge, in the order they were
 -- recorded, with the Episode that made each. A statement that lost on
 -- Authority is listed too: it is held. One whose Version an Erasure deleted
--- names no Version (see 0005).
+-- names no Version (see 0005). An End of validity states no end of its own
+-- and shows the end it borrowed (ADR-0058) while an Episode that supplied it
+-- remains: none of its suppliers is retracted, and an Erasure deletes the
+-- bounds of the Episodes it erases. Where several suppliers state the instant
+-- in different precisions it shows the finest, as the merge reads it.
 create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
   returns table (
     kind text,
@@ -2598,8 +2602,27 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select s.kind, s.episode_id, s.version_id, s.valid_from, s.valid_from_precision,
-           s.valid_to, s.valid_to_precision, s.recorded_at
+           coalesce(u.bound_at, s.valid_to), coalesce(u.bound_precision, s.valid_to_precision),
+           s.recorded_at
     from gnomon.statement s
+    left join lateral (
+      -- A keyed lookup of the statement's Contributions and their bound
+      -- statements, as the merge's.
+      select b.bound_at, b.bound_precision
+      from gnomon.contribution c
+      cross join lateral (
+        select b.bound_at, b.bound_precision
+        from gnomon.bound_statement b
+        where b.tenant_id = c.tenant_id and b.contribution_id = c.id
+          and b.side = 'to' and b.borrowed
+          and not exists (select from gnomon.episode_retraction r
+                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id)
+        offset 0
+      ) b
+      where c.tenant_id = s.tenant_id and c.statement_id = s.id
+      order by b.bound_precision desc
+      limit 1
+    ) u on true
     where s.tenant_id = p_tenant_id and s.versioned_id = p_id
     order by s.id
   $$;
@@ -2686,7 +2709,13 @@ create constraint trigger community_citation_of_retracted_episode
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
 
--- An End of validity or a Retraction.
+-- An End of validity or a Retraction. An End of validity stores only its own
+-- instant: it ends the Version that holds across it from that instant, and
+-- borrows the end of that Version from the Episodes that stated it, one
+-- borrowed bound for each, owned by that Episode (ADR-0058). Erasing or
+-- retracting every one of them leaves the ending with no end, where it
+-- covers all later time. A Retraction stores both bounds of the Version it
+-- retracts, as it did.
 create function gnomon.write_ending(
   p_tenant_id uuid,
   p_id uuid,
@@ -2712,7 +2741,12 @@ create function gnomon.write_ending(
     v gnomon.version;
     sf timestamptz;
     sfp gnomon.time_precision;
+    -- The end the ending states itself, which is the end of the Version it
+    -- retracts for a Retraction, and none for an End of validity.
+    st timestamptz;
+    stp gnomon.time_precision;
     v_statement bigint;
+    v_new bigint[];
     step record;
   begin
     if p_episode_id is null then
@@ -2747,6 +2781,8 @@ create function gnomon.write_ending(
       end if;
       sf := v.valid_from;
       sfp := v.valid_from_precision;
+      st := v.valid_to;
+      stp := v.valid_to_precision;
     else
       select * into v from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
@@ -2758,6 +2794,8 @@ create function gnomon.write_ending(
       end if;
       sf := v_at;
       sfp := v_precision;
+      st := 'infinity';
+      stp := 'unknown';
     end if;
 
     insert into gnomon.statement (
@@ -2767,7 +2805,7 @@ create function gnomon.write_ending(
     ) values (
       p_tenant_id, v_scope, case when not p_is_edge then p_id end,
       case when p_is_edge then p_id end, p_episode_id, p_kind, v.id,
-      sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at
+      sf, sfp, st, stp, v_reference_time, v_recorded_at
     ) returning id into v_statement;
 
     -- A Retraction records every Episode that cites the Version it retracts,
@@ -2785,23 +2823,37 @@ create function gnomon.write_ending(
     end if;
 
     -- In property order, as a write's Contributions are.
-    insert into gnomon.contribution (
-      tenant_id, scope, node_id, edge_id, episode_id, property, value,
-      valid_from, valid_from_precision, valid_to, valid_to_precision,
-      episode_reference_time, episode_recorded_at, statement_id, merge_rule
+    with inserted as (
+      insert into gnomon.contribution (
+        tenant_id, scope, node_id, edge_id, episode_id, property, value,
+        valid_from, valid_from_precision, valid_to, valid_to_precision,
+        episode_reference_time, episode_recorded_at, statement_id, merge_rule
+      )
+      select p_tenant_id, v_scope,
+             case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
+             p_episode_id, x.property, 'null'::jsonb,
+             sf, sfp, st, stp, v_reference_time, v_recorded_at, v_statement,
+             v_rule
+      from (
+        select k as property from jsonb_object_keys(v.props) k
+          where not p_is_edge or p_kind = 'retraction'
+        union
+        select b.property from gnomon.edge_builtin_rules() b where p_is_edge
+      ) x
+      order by x.property
+      returning id
     )
-    select p_tenant_id, v_scope,
-           case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-           p_episode_id, x.property, 'null'::jsonb,
-           sf, sfp, v.valid_to, v.valid_to_precision, v_reference_time, v_recorded_at, v_statement,
-           v_rule
-    from (
-      select k as property from jsonb_object_keys(v.props) k
-        where not p_is_edge or p_kind = 'retraction'
-      union
-      select b.property from gnomon.edge_builtin_rules() b where p_is_edge
-    ) x
-    order by x.property;
+    select array_agg(i.id) into v_new from inserted i;
+
+    -- The end of the Version an End of validity ends is not the ending's own:
+    -- it is borrowed from the Episodes that stated it, from the Node or Edge
+    -- itself. A Version with no end leaves nothing to borrow. The recompute
+    -- below covers to the end of the Version, as it did when the end was
+    -- copied.
+    if p_kind = 'end_of_validity' and v.valid_to <> 'infinity' then
+      perform gnomon.borrow_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, v_new, 'to', v.valid_to, v_rule, p_id);
+    end if;
 
     select * into step from gnomon.recompute_versions(
       p_tenant_id, p_id, p_is_edge, sf, v.valid_to);
