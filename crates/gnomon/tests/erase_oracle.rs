@@ -11,8 +11,12 @@
 //! model is compared with As-of reads of every Node at every known-at instant
 //! the sequence produced and at points across the Valid-time axis, with which
 //! Edges exist, and with which transactions the Store accepted. The extended
-//! cases add Ends of validity, Episode Retractions, changes of the Nodes' merge
-//! rule and statements of a bound to the sequence. Each Contribution and bound
+//! cases add writes to the Edges, repeats of an Edge's Version, Ends of
+//! validity, Episode Retractions, changes of the merge rule of the Nodes' and
+//! Edges' Kinds and statements of a bound to the sequence, and the reads cover
+//! each Edge as they cover each Node. A repeat borrows the bounds it needs
+//! from the Episodes that stated them (ADR-0058), so that Erasure and Retract
+//! Episode read as they would had the Episode never existed. Each Contribution and bound
 //! statement is merged under the rule recorded on it (ADR-0055), so an
 //! Erasure's replay must give the Versions the writes gave, whatever rule the
 //! Kind has when it runs. Before the first Erasure and after each, recomputing
@@ -39,8 +43,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, KindOf, MergeRule,
-    NewEdge, NewEpisode, NewKind, NodeId, Patch, ROOT_EDGE_KIND, Scope, Store, TenantId, ValidTime,
+    AsOf, BorrowedBound, BorrowedBounds, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity,
+    EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NodeId, Patch, Scope, Store,
+    TenantId, ValidTime,
 };
 use gnomon_model::{Rule, Side};
 use proptest::prelude::*;
@@ -61,6 +66,12 @@ const KIND: &str = "person";
 /// The Scope of each Node, by index.
 const NODE_SCOPES: [usize; 3] = [0, 0, 1];
 
+/// The number of Nodes. The model holds each Edge's Versions as a place after
+/// the Nodes, place `NODES + k` for Edge `k`, because the merge is the same.
+/// The Store borrows a bound only for an Edge, so a repeat in the cases is a
+/// repeat of an Edge's Version.
+const NODES: usize = NODE_SCOPES.len();
+
 /// An Edge of the case: its Scope, its source Node and its target Node, each
 /// by index.
 #[derive(Debug, Clone, Copy)]
@@ -69,6 +80,23 @@ struct EdgeAt {
     source: usize,
     target: usize,
 }
+
+/// The number of places the model reads: the Nodes, then the Edges.
+const PLACES: usize = NODES + EDGES.len();
+
+/// The Scope of place `p`, a Node or, from [`NODES`], an Edge.
+fn place_scope(p: usize) -> usize {
+    if p < NODES {
+        NODE_SCOPES[p]
+    } else {
+        EDGES[p - NODES].scope
+    }
+}
+
+/// The Kind of the Edges. It states a label and tags, which the model holds as
+/// it holds a Node's name and Aliases, and it takes the rule the Nodes' Kind
+/// takes.
+const EDGE_KIND: &str = "relation";
 
 /// The first Edge crosses from support to billing's Node, the second from
 /// billing to support's, and the third stays in support.
@@ -107,7 +135,8 @@ fn traits(scope: usize, reference_day: u32, authority: i32) -> EpisodeTraits {
     }
 }
 
-/// One write: the Node it writes and the Episode it cites, both by index, a
+/// One write: the Node or Edge it writes, as a place, and the Episode it
+/// cites, both by index, a
 /// Valid time in whole days (`None` for an unknown bound), whether each bound
 /// is stated as its day rather than as an instant, and a value or a null for
 /// each property it states.
@@ -123,14 +152,25 @@ struct Write {
     aliases: Option<Option<&'static str>>,
 }
 
+/// The names of the properties the model calls the name and the Aliases, of a
+/// Node and of an Edge. The Store reserves `name` and `aliases` for Nodes.
+fn property_names(edge: bool) -> (&'static str, &'static str) {
+    if edge {
+        ("label", "tags")
+    } else {
+        ("name", "aliases")
+    }
+}
+
 impl Write {
     fn values(&self) -> Map<String, Value> {
+        let (name, aliases) = property_names(self.node >= NODES);
         let mut m = Map::new();
         if let Some(v) = self.name {
-            m.insert("name".into(), v.map_or(Value::Null, |s| json!(s)));
+            m.insert(name.into(), v.map_or(Value::Null, |s| json!(s)));
         }
         if let Some(v) = self.aliases {
-            m.insert("aliases".into(), v.map_or(Value::Null, |s| json!([s])));
+            m.insert(aliases.into(), v.map_or(Value::Null, |s| json!([s])));
         }
         m
     }
@@ -145,10 +185,11 @@ impl Write {
     }
 }
 
-/// One transaction of the sequence: a batch of writes, or, from the extended
-/// generator alone, an End of validity of a Node at a whole day, an Episode
-/// Retraction, a change of the Nodes' merge rule, or a statement that the
-/// start or end of the Version of a Node that holds at `day` is `at`.
+/// One transaction of the sequence: a batch of writes, all to Nodes or all to
+/// Edges, and the Edges' from the extended generator alone, or, from it alone,
+/// an End of validity of a Node at a whole day, an Episode Retraction, a change
+/// of the merge rule, a statement that the start or end of the Version of a
+/// Node that holds at `day` is `at`, or a repeat of the Version of an Edge.
 #[derive(Debug, Clone)]
 enum Tx {
     Writes(Vec<Write>),
@@ -166,6 +207,15 @@ enum Tx {
         side: Side,
         at: u32,
     },
+    /// A repeat of the Version of an Edge that holds at `day`, citing an
+    /// Episode, that states `from` and `to` as its Valid time (`restate`).
+    Restate {
+        node: usize,
+        episode: usize,
+        day: u32,
+        from: Option<u32>,
+        to: Option<u32>,
+    },
 }
 
 impl Tx {
@@ -175,7 +225,8 @@ impl Tx {
             Tx::EndOfValidity { .. }
             | Tx::EpisodeRetraction(_)
             | Tx::SetRule(_)
-            | Tx::StateBound { .. } => &[],
+            | Tx::StateBound { .. }
+            | Tx::Restate { .. } => &[],
         }
     }
 }
@@ -225,6 +276,53 @@ fn first_episode(case: &Case, scope: usize) -> usize {
     case.episodes.iter().position(|e| e.scope == scope).unwrap()
 }
 
+/// A write to one of the places `places`, a Node or an Edge, citing an
+/// Episode of its Scope, that states a name or Aliases or both.
+fn write_to(
+    traits: Vec<EpisodeTraits>,
+    places: std::ops::Range<usize>,
+) -> impl Strategy<Value = Write> {
+    let value = |xs: &'static [&'static str]| {
+        prop_oneof![
+            2 => Just(None),
+            1 => Just(Some(None)),
+            4 => proptest::sample::select(xs).prop_map(|s| Some(Some(s))),
+        ]
+    };
+    (
+        places,
+        0..2usize,
+        proptest::option::weighted(0.8, 1..25u32),
+        proptest::option::weighted(0.8, 1..8u32),
+        any::<(bool, bool)>(),
+        value(&["a", "b", "c"]),
+        value(&["x", "y"]),
+    )
+        .prop_filter_map(
+            "a write states something",
+            move |(node, slot, from, len, (from_day, to_day), name, aliases)| {
+                if name.is_none() && aliases.is_none() {
+                    return None;
+                }
+                // An Episode of the place's Scope.
+                let mine: Vec<usize> = (0..traits.len())
+                    .filter(|&e| traits[e].scope == place_scope(node))
+                    .collect();
+                let e = mine[slot % mine.len()];
+                Some(Write {
+                    node,
+                    episode: e,
+                    from,
+                    to: len.map(|l| from.unwrap_or(1) + l),
+                    from_day,
+                    to_day,
+                    name,
+                    aliases,
+                })
+            },
+        )
+}
+
 fn case() -> impl Strategy<Value = Case> {
     (
         any::<bool>(),
@@ -243,46 +341,7 @@ fn case() -> impl Strategy<Value = Case> {
                 })
                 .collect();
             let n = traits.len();
-            let value = |xs: &'static [&'static str]| {
-                prop_oneof![
-                    2 => Just(None),
-                    1 => Just(Some(None)),
-                    4 => proptest::sample::select(xs).prop_map(|s| Some(Some(s))),
-                ]
-            };
-            let in_scope = traits.clone();
-            let write = (
-                0..NODE_SCOPES.len(),
-                0..2usize,
-                proptest::option::weighted(0.8, 1..25u32),
-                proptest::option::weighted(0.8, 1..8u32),
-                any::<(bool, bool)>(),
-                value(&["a", "b", "c"]),
-                value(&["x", "y"]),
-            )
-                .prop_filter_map(
-                    "a write states something",
-                    move |(node, slot, from, len, (from_day, to_day), name, aliases)| {
-                        if name.is_none() && aliases.is_none() {
-                            return None;
-                        }
-                        // An Episode of the Node's Scope.
-                        let mine: Vec<usize> = (0..in_scope.len())
-                            .filter(|&e| in_scope[e].scope == NODE_SCOPES[node])
-                            .collect();
-                        let e = mine[slot % mine.len()];
-                        Some(Write {
-                            node,
-                            episode: e,
-                            from,
-                            to: len.map(|l| from.unwrap_or(1) + l),
-                            from_day,
-                            to_day,
-                            name,
-                            aliases,
-                        })
-                    },
-                );
+            let write = write_to(traits.clone(), 0..NODES);
             // Every Episode is erased, in some order, among up to three
             // Erasures of a Node, an Edge or a Scope.
             let graph = prop_oneof![
@@ -348,6 +407,23 @@ async fn setup() -> (TestDb, Store, TenantId) {
             of: KindOf::Node,
             parent: None,
             properties: json!({ "type": "object", "properties": {} }),
+            search: vec![],
+        })
+        .await
+        .unwrap();
+    caller
+        .register_kind(&NewKind {
+            tenant: Some(tenant),
+            name: EDGE_KIND.into(),
+            of: KindOf::Edge {
+                source: vec![KIND.into()],
+                target: vec![KIND.into()],
+            },
+            parent: None,
+            properties: json!({ "type": "object", "properties": {
+                "label": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+            } }),
             search: vec![],
         })
         .await
@@ -423,26 +499,45 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         let side = if from { Side::From } else { Side::To };
                         (i, Statement::StateBound { pick, episode, side, at })
                     }),
+                REPEAT_WEIGHT => (
+                    1..=len,
+                    proptest::option::weighted(0.7, write_to(case.episodes.clone(), NODES..PLACES)),
+                    any::<(usize, usize)>(),
+                    stated(),
+                    stated(),
+                )
+                    .prop_map(|(i, write, (pick, episode), from, to)| {
+                        (i, Statement::Restate { write, pick, episode, from, to })
+                    }),
+                EDGE_WRITE_WEIGHT => (1..=len, write_to(case.episodes.clone(), NODES..PLACES))
+                    .prop_map(|(i, w)| (i, Statement::EdgeWrite(w))),
             ];
-            (Just(case), proptest::collection::vec(statement, 1..5))
+            (
+                Just(case),
+                proptest::collection::vec(statement, 1..STATEMENTS),
+            )
         })
         .prop_map(|(mut case, mut statements)| {
             // In the order of their places, so that each End of validity and
             // statement of a bound is aimed at the sequence before it,
             // statements included.
             statements.sort_by_key(|(i, _)| *i);
-            for (k, (i, statement)) in statements.into_iter().enumerate() {
-                let place = i + k;
-                // An Episode of the Node's Scope, one not yet retracted where
-                // `live` and there is one.
-                let cite = |case: &Case, node: usize, live: bool, pick: usize| {
+            // The transactions put in so far: a repeat can bring a write of its
+            // own, so a statement does not always put in one.
+            let mut inserted = 0;
+            for (i, statement) in statements {
+                let mut place = i + inserted;
+                // An Episode of the place's Scope, one not yet retracted where
+                // `live` and there is one, as the sequence stands before the
+                // transaction at `place`.
+                let cite = |case: &Case, place: usize, node: usize, live: bool, pick: usize| {
                     let retracted = |e: &usize| {
                         case.sequence[..place]
                             .iter()
                             .any(|tx| matches!(tx, Tx::EpisodeRetraction(r) if r == e))
                     };
                     let mine: Vec<usize> = (0..case.episodes.len())
-                        .filter(|&e| case.episodes[e].scope == NODE_SCOPES[node])
+                        .filter(|&e| case.episodes[e].scope == place_scope(node))
                         .collect();
                     let unretracted: Vec<usize> =
                         mine.iter().copied().filter(|e| !retracted(e)).collect();
@@ -462,7 +557,7 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         let (node, at) = aim(&case, place, aimed, pick);
                         Tx::EndOfValidity {
                             node,
-                            episode: cite(&case, node, aimed, episode),
+                            episode: cite(&case, place, node, aimed, episode),
                             at,
                         }
                     }
@@ -477,14 +572,43 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         let (node, day, at) = aim_bound(&case, place, pick, side, at);
                         Tx::StateBound {
                             node,
-                            episode: cite(&case, node, true, episode),
+                            episode: cite(&case, place, node, true, episode),
                             day,
                             side,
                             at,
                         }
                     }
+                    Statement::EdgeWrite(w) => Tx::Writes(vec![w]),
+                    Statement::Restate {
+                        write,
+                        pick,
+                        episode,
+                        from,
+                        to,
+                    } => {
+                        if let Some(w) = write {
+                            case.sequence.insert(place, Tx::Writes(vec![w]));
+                            place += 1;
+                            inserted += 1;
+                        }
+                        let (node, day) = aim_repeat(&case, place, pick);
+                        let (start, end) = held_bounds(&case, place, node, day);
+                        let day_of = |s: Stated, held: Option<u32>| match s {
+                            Stated::Nothing => None,
+                            Stated::Held => held,
+                            Stated::At(d) => Some(d),
+                        };
+                        Tx::Restate {
+                            node,
+                            episode: cite(&case, place, node, true, episode),
+                            day,
+                            from: day_of(from, start),
+                            to: day_of(to, end),
+                        }
+                    }
                 };
                 case.sequence.insert(place, tx);
+                inserted += 1;
             }
             case
         })
@@ -510,7 +634,47 @@ enum Statement {
         side: Side,
         at: u32,
     },
+    /// A write of one Edge, which gives the repeats a Version to repeat.
+    EdgeWrite(Write),
+    /// A repeat of the Version of an Edge that holds, aimed by `pick`, with
+    /// what it states of each bound, after a write of an Edge that gives it a
+    /// Version to repeat where it has one.
+    Restate {
+        write: Option<Write>,
+        pick: usize,
+        episode: usize,
+        from: Stated,
+        to: Stated,
+    },
 }
+
+/// What a repeat states of one bound of its Valid time.
+#[derive(Debug, Clone, Copy)]
+enum Stated {
+    /// Nothing, so the bound is borrowed.
+    Nothing,
+    /// The bound the Version has, so the repeat's own bound is that.
+    Held,
+    /// A whole day, which the repeat states over the Version where it can.
+    At(u32),
+}
+
+/// What a repeat states of a bound, by weight: nothing most often, the bound
+/// the Version has next, and a day least.
+fn stated() -> impl Strategy<Value = Stated> {
+    prop_oneof![
+        3 => Just(Stated::Nothing),
+        3 => Just(Stated::Held),
+        2 => (1..LAST_DAY).prop_map(Stated::At),
+    ]
+}
+
+/// The weights of the statements of the extended generator that give the
+/// Edges Versions and repeat them, among the others' 3, 1, 2 and 3, and the
+/// number of statements a case gets, from one to one fewer.
+const REPEAT_WEIGHT: u32 = 6;
+const EDGE_WRITE_WEIGHT: u32 = 3;
+const STATEMENTS: usize = 6;
 
 /// The share of generated Ends of validity aimed at a Version. The other
 /// fifth keeps the model's account of refused statements tested (#340).
@@ -550,6 +714,33 @@ fn reads_after(case: &Case, place: usize) -> Vec<Vec<oracle::Read>> {
         erasures: vec![],
     };
     oracle::reads(&so_far).swap_remove(place - 1)
+}
+
+/// An Edge and a day where a Version of it holds values, by `pick`, among the
+/// model's reads after the first `place` transactions, or day 1 of the first
+/// Edge where none does, which the Store refuses.
+fn aim_repeat(case: &Case, place: usize, pick: usize) -> NodeDay {
+    let reads = reads_after(case, place);
+    let held: Vec<NodeDay> = (NODES..PLACES)
+        .flat_map(|n| (0..=LAST_DAY).map(move |d| (n, d)))
+        .filter(|&(n, d)| reads[n][d as usize].is_some())
+        .collect();
+    held.get(pick % held.len().max(1))
+        .copied()
+        .unwrap_or((NODES, 1))
+}
+
+/// The start and the end, in whole days, of the Version of place `node` that
+/// holds at `day` after the first `place` transactions, `None` where unknown
+/// or open.
+fn held_bounds(case: &Case, place: usize, node: usize, day: u32) -> (Option<u32>, Option<u32>) {
+    let reads = reads_after(case, place);
+    let read = |d: u32| &reads[node][d as usize];
+    let here = read(day);
+    (
+        (1..=day).rev().find(|&d| read(d - 1) != here),
+        (day + 1..=LAST_DAY).find(|&d| read(d) != here),
+    )
 }
 
 /// The Node, day and stated day of a statement of a bound placed after the
@@ -610,10 +801,23 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
     // and would fail by chance in about one run in ten thousand, so a default
     // run, as in CI, only prints the tally above.
     let (accepted, refused) = oracle::ends_of_validity();
+    // The repeats draw about 20 accepted and 5 refused in a run of [`CASES`],
+    // and about one case in three stores a borrowed bound in the model. A run
+    // of [`CASES`] with no refused repeat is not rare enough to assert one.
+    let (repeated, unrepeated) = oracle::repeats();
     if long.is_some_and(|n| n >= CASES) {
         assert!(
             accepted >= refused && refused > 0,
             "Ends of validity accepted/refused: {accepted}/{refused}"
+        );
+        assert!(
+            repeated >= unrepeated,
+            "repeats accepted/refused: {repeated}/{unrepeated}"
+        );
+        assert!(
+            oracle::borrowing_cases() * 10 >= u64::from(cases),
+            "{} of {cases} cases borrow a bound",
+            oracle::borrowing_cases()
         );
     }
 }
@@ -978,6 +1182,166 @@ async fn compute_and_the_model_agree_on_the_sequence_of_577() {
     assert!(model.over(5, 0, (None, None)).is_empty());
 }
 
+/// The Edge the named repeats below use: the third, in the Scope of Episode 0,
+/// whose Versions are the model's place after the Nodes and the first two Edges.
+const REPEATED_EDGE: usize = NODES + 2;
+
+/// A write to the third Edge over `[from, to)` in whole days, of a label or
+/// tags.
+fn edge_write_of(
+    episode: usize,
+    from: u32,
+    to: Option<u32>,
+    label: Option<&'static str>,
+    tag: Option<&'static str>,
+) -> Write {
+    Write {
+        node: REPEATED_EDGE,
+        episode,
+        from: Some(from),
+        to,
+        from_day: false,
+        to_day: false,
+        name: label.map(Some),
+        aliases: tag.map(Some),
+    }
+}
+
+/// A repeat of the third Edge's Version that holds at day 6, by `episode`,
+/// that states `from` and `to`.
+fn repeat_of(episode: usize, from: Option<u32>, to: Option<u32>) -> Tx {
+    Tx::Restate {
+        node: REPEATED_EDGE,
+        episode,
+        day: 6,
+        from,
+        to,
+    }
+}
+
+/// The Episodes of the named repeats: three in the Scope of the Edge, the
+/// first of which wrote it, and the one the other Scope needs.
+fn repeating_episodes() -> Vec<EpisodeTraits> {
+    vec![
+        traits(0, 1, 0),
+        traits(0, 3, 0),
+        traits(0, 2, 0),
+        traits(1, 1, 0),
+    ]
+}
+
+/// What the Store holds of the third Edge, as the model reads it, at day
+/// `day` before any Erasure (`step` 0) or after the first `step`, after `k`
+/// transactions.
+fn edge_read(case: &Case, step: usize, k: usize, day: usize) -> oracle::Read {
+    oracle::expect(case).steps[step].reads[k - 1][REPEATED_EDGE][day].clone()
+}
+
+fn label(v: &str) -> oracle::Read {
+    Some(Map::from_iter([("label".to_string(), json!(v))]))
+}
+
+/// The example of #621, and the first acceptance criterion of #630, in days.
+/// Episode 0 states the Edge from day 5 and Episode 1 repeats it without a
+/// date. While Episode 0 remains the start is day 5, and once it is erased the
+/// start is unknown, not Episode 1's Reference time. The model and the Store
+/// agree before the Erasure and after each.
+#[tokio::test]
+async fn a_repeat_borrows_the_start_from_the_episode_that_stated_it() {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::LatestWins,
+        episodes: repeating_episodes(),
+        sequence: vec![
+            Tx::Writes(vec![edge_write_of(0, 5, None, Some("a"), None)]),
+            repeat_of(1, None, None),
+        ],
+        erasures: vec![Erasure::Episode(0), Erasure::Episode(1)],
+    };
+    assert_eq!(edge_read(&case, 0, 2, 4), None);
+    assert_eq!(edge_read(&case, 0, 2, 5), label("a"));
+    assert_eq!(edge_read(&case, 1, 2, 1), label("a"));
+    assert_eq!(edge_read(&case, 1, 2, 31), label("a"));
+    assert_eq!(edge_read(&case, 2, 2, 5), None);
+    let (wrong, _, ran) = check(&db, &store, tenant, &case).await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(ran, [2, 0, 0, 0]);
+}
+
+/// The same for Retract Episode in place of Erasure: from its Recorded time on,
+/// the start reads as unknown.
+#[tokio::test]
+async fn a_repeat_borrows_the_start_from_an_episode_that_is_then_retracted() {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::LatestWins,
+        episodes: repeating_episodes(),
+        sequence: vec![
+            Tx::Writes(vec![edge_write_of(0, 5, None, Some("a"), None)]),
+            repeat_of(1, None, None),
+            Tx::EpisodeRetraction(0),
+        ],
+        erasures: vec![Erasure::Episode(0), Erasure::Episode(1)],
+    };
+    assert_eq!(edge_read(&case, 0, 2, 1), None);
+    assert_eq!(edge_read(&case, 0, 3, 1), label("a"));
+    assert_eq!(edge_read(&case, 0, 3, 31), label("a"));
+    let (wrong, _, _) = check(&db, &store, tenant, &case).await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A bound two Episodes stated stays while either remains, and goes with the
+/// second.
+#[tokio::test]
+async fn a_bound_two_episodes_stated_stays_while_either_remains() {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::LatestWins,
+        episodes: repeating_episodes(),
+        sequence: vec![
+            Tx::Writes(vec![edge_write_of(0, 5, None, Some("a"), None)]),
+            Tx::Writes(vec![edge_write_of(1, 5, None, None, Some("x"))]),
+            repeat_of(2, None, None),
+        ],
+        erasures: vec![
+            Erasure::Episode(0),
+            Erasure::Episode(1),
+            Erasure::Episode(2),
+        ],
+    };
+    // Episode 1 states the start still, so the repeat starts at day 5.
+    assert_eq!(edge_read(&case, 1, 3, 1), None);
+    assert_eq!(edge_read(&case, 1, 3, 5).map(|m| m.len()), Some(2));
+    // Nothing states it once Episode 1 is gone, and the repeat holds from
+    // always.
+    assert_eq!(edge_read(&case, 2, 3, 1).map(|m| m.len()), Some(2));
+    let (wrong, _, _) = check(&db, &store, tenant, &case).await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A bound the repeating Episode stated itself is its own: it survives the
+/// erasure of the Episode it matches.
+#[tokio::test]
+async fn a_bound_the_repeating_episode_stated_itself_survives_the_erasure_of_the_episode_it_matches()
+ {
+    let (db, store, tenant) = setup().await;
+    let case = Case {
+        rule: Rule::LatestWins,
+        episodes: repeating_episodes(),
+        sequence: vec![
+            Tx::Writes(vec![edge_write_of(0, 5, Some(9), Some("a"), None)]),
+            repeat_of(1, Some(5), None),
+        ],
+        erasures: vec![Erasure::Episode(0), Erasure::Episode(1)],
+    };
+    assert_eq!(edge_read(&case, 1, 2, 4), None);
+    assert_eq!(edge_read(&case, 1, 2, 5), label("a"));
+    // The end it did not state is borrowed, and goes with Episode 0.
+    assert_eq!(edge_read(&case, 1, 2, 20), label("a"));
+    let (wrong, _, _) = check(&db, &store, tenant, &case).await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
 /// over the same days, so one Version holds both. Episode 0 ends it at day 5,
 /// and its statement row names that Version. Erasing Episode 1 replays the
@@ -1212,6 +1576,128 @@ struct Written {
     instants: Vec<Option<jiff::Timestamp>>,
 }
 
+/// What a repeat of the Version of an Edge that holds at `day` writes, as
+/// `restate` of the Pipeline (`crates/gnomon/src/pipeline/contradict.rs`)
+/// writes a repeat, in one transaction. It states the Version's values over the
+/// bounds the Episode stated that the Version has, as they are, and borrows the
+/// Version's other bounds through `Transaction::write_edge_borrowing`: a bound
+/// the Version leaves unknown is left unknown and borrows nothing. Then it
+/// states, over the Version, each bound the Episode stated that the Version
+/// does not have and can take, the starts before the ends. The Pipeline reads
+/// the Version at the Episode's Reference time and the test at `day`, to aim.
+/// An Edge Version that holds no value is no Version to repeat: the model
+/// holds an Edge by its values alone.
+///
+/// A refusal of the Store rolls the whole transaction back and is an
+/// `InvalidWrite`, as for any other write. Returns the Recorded time.
+async fn restate(
+    writer: &gnomon::Caller<'_>,
+    tenant: TenantId,
+    edge: EdgeId,
+    episode: EpisodeId,
+    day: jiff::Timestamp,
+    (from, to): (Option<jiff::Timestamp>, Option<jiff::Timestamp>),
+) -> Result<jiff::Timestamp, gnomon::Error> {
+    let mut tx = writer.transaction(tenant).await?;
+    let written = restate_in(&mut tx, edge, episode, day, (from, to)).await;
+    match written {
+        Ok(recorded_at) => {
+            tx.commit().await?;
+            Ok(recorded_at)
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
+async fn restate_in(
+    tx: &mut gnomon::Transaction,
+    edge: EdgeId,
+    episode: EpisodeId,
+    day: jiff::Timestamp,
+    (from, to): (Option<jiff::Timestamp>, Option<jiff::Timestamp>),
+) -> Result<jiff::Timestamp, gnomon::Error> {
+    let as_of = AsOf::current(day);
+    let held = match tx.read_edge(edge, as_of).await? {
+        Some(v) if !v.values.is_empty() => v,
+        _ => return Err(gnomon::Error::InvalidWrite("no Version holds".into())),
+    };
+    let start = |b: Bound| match b {
+        Bound::At(t) | Bound::Period { at: t, .. } => Some(t),
+        _ => None,
+    };
+    // A day the Episode states is the Version's bound where it is that day,
+    // as the Version has it, and else an instant.
+    let stated = |day: Option<jiff::Timestamp>, held: Bound| match day {
+        Some(d) if start(held) == Some(d) => held,
+        Some(d) => Bound::At(d),
+        None => Bound::Unknown,
+    };
+    let (stated_from, stated_to) = (
+        stated(from, held.valid_time.from),
+        stated(to, held.valid_time.to),
+    );
+    // What the write states of one side: unknown where the Version's bound is,
+    // the bound where the Episode stated it as it is, and else a borrow.
+    let side = |side: BoundSide, held_bound: Bound, stated: Bound| {
+        if start(held_bound).is_none() {
+            (Bound::Unknown, None)
+        } else if stated == held_bound {
+            (held_bound, None)
+        } else {
+            let version = held.id;
+            (Bound::Unknown, Some(BorrowedBound { version, side }))
+        }
+    };
+    let (own_from, borrow_from) = side(BoundSide::Start, held.valid_time.from, stated_from);
+    let (own_to, borrow_to) = side(BoundSide::End, held.valid_time.to, stated_to);
+    let patch = Patch::new(
+        episode,
+        ValidTime {
+            from: own_from,
+            to: own_to,
+        },
+        held.values.clone(),
+    );
+    let written = if borrow_from.is_some() || borrow_to.is_some() {
+        let borrow = BorrowedBounds {
+            start: borrow_from,
+            end: borrow_to,
+        };
+        tx.write_edge_borrowing(edge, &patch, &borrow).await?
+    } else {
+        tx.write_edge(edge, &patch).await?
+    };
+    for (side, bound) in [(BoundSide::Start, stated_from), (BoundSide::End, stated_to)] {
+        let Some(stated) = start(bound) else {
+            continue;
+        };
+        let Some(v) = tx.read_edge(edge, as_of).await? else {
+            break;
+        };
+        // A bound the Version cannot take is left, as an empty period is.
+        let fits = match side {
+            BoundSide::Start => start(v.valid_time.to).is_none_or(|e| stated < e),
+            _ => start(v.valid_time.from).is_none_or(|f| f < stated),
+        };
+        if fits {
+            tx.state_edge_bound(
+                edge,
+                &BoundStatement {
+                    episode,
+                    version: v.id,
+                    side,
+                    bound,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(written.recorded_at)
+}
+
 /// Writes the case's Episodes, its Nodes and Edges, and its transactions.
 async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -> Written {
     let writer = user_of_both_scopes(store, tenant);
@@ -1230,13 +1716,16 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                 .unwrap(),
         );
     }
-    let worker = store.as_worker(tenant, Scope::new(SCOPES[0]), None);
+    let worker = &store.as_worker(tenant, Scope::new(SCOPES[0]), None);
     let set_rule = |rule: Rule| {
         let rule = match rule {
             Rule::Ranked => MergeRule::Ranked,
             Rule::LatestWins => MergeRule::Recency,
         };
-        worker.set_merge_rule(tenant, KIND, rule)
+        async move {
+            worker.set_merge_rule(tenant, KIND, rule).await?;
+            worker.set_merge_rule(tenant, EDGE_KIND, rule).await
+        }
     };
     set_rule(case.rule).await.unwrap();
     // The Nodes start bare, so every value they hold is one a write states.
@@ -1288,7 +1777,7 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                     &NewEdge {
                         tenant: Some(tenant),
                         scope: Scope::new(SCOPES[scope]),
-                        kind: ROOT_EDGE_KIND.into(),
+                        kind: EDGE_KIND.into(),
                         source: nodes[source],
                         target: nodes[target],
                     },
@@ -1351,6 +1840,22 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                     None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
                 }
             }
+            // A batch writes Nodes alone or Edges alone.
+            Tx::Writes(ws) if ws.iter().all(|w| w.node >= NODES) => {
+                let batch: Vec<_> = ws
+                    .iter()
+                    .map(|w| {
+                        (
+                            edges[w.node - NODES],
+                            Patch::new(episodes[w.episode], w.bounds().valid_time(), w.values()),
+                        )
+                    })
+                    .collect();
+                writer
+                    .write_edges(tenant, &batch)
+                    .await
+                    .map(|o| o[0].recorded_at)
+            }
             Tx::Writes(ws) => {
                 let batch: Vec<_> = ws
                     .iter()
@@ -1365,6 +1870,23 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                     .write_nodes(tenant, &batch)
                     .await
                     .map(|o| o[0].recorded_at)
+            }
+            &Tx::Restate {
+                node,
+                episode,
+                day,
+                from,
+                to,
+            } => {
+                restate(
+                    &writer,
+                    tenant,
+                    edges[node - NODES],
+                    episodes[episode],
+                    at(f64::from(day)),
+                    (from.map(f64::from).map(at), to.map(f64::from).map(at)),
+                )
+                .await
             }
             Tx::EndOfValidity {
                 node,
@@ -1428,6 +1950,10 @@ async fn check(
     // Precision is outside the model, and the precision check knows writes
     // alone.
     let writes_alone = case.sequence.iter().all(|tx| matches!(tx, Tx::Writes(_)));
+    let edge_writes = case
+        .sequence
+        .iter()
+        .any(|tx| matches!(tx, Tx::Writes(ws) if ws.iter().any(|w| w.node >= NODES)));
     if accepted != expected.accepted {
         wrong.push(format!(
             "the Store accepted {accepted:?}, the model {:?}",
@@ -1565,6 +2091,26 @@ async fn check(
                     }
                     previous[n] = version;
                 }
+                // The Edges' Versions, which the model reads as places after
+                // the Nodes, in a case that writes any. An Edge holds
+                // whether or not a write stated a value, and the model holds
+                // an Edge by its values alone.
+                for (k, edge) in edges.iter().enumerate().filter(|_| edge_writes) {
+                    let got = writer
+                        .read_edge(tenant, *edge, as_of)
+                        .await
+                        .unwrap()
+                        .map(|v| v.values)
+                        .filter(|values| !values.is_empty());
+                    reads += 1;
+                    let want = &expected.steps[step].reads[txs - 1][NODES + k][day as usize];
+                    if got != *want {
+                        wrong.push(format!(
+                            "{erased:?}, Edge {k}, after transaction {txs}, at day {d}: \
+                             read {got:?}, the model {want:?}"
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1670,7 +2216,8 @@ fn long_run() -> Option<u32> {
 /// reads as the Store returns them.
 mod oracle {
     use super::{
-        Candidate, Case, EDGES, Erasure, LAST_DAY, NODE_SCOPES, Tx, Window, Write, day_text,
+        Candidate, Case, EDGES, Erasure, LAST_DAY, NODE_SCOPES, NODES, Tx, Window, Write, day_text,
+        property_names,
     };
     use gnomon_model::{self as model, Day, Outcome, Property};
     use serde_json::{Map, Value, json};
@@ -1737,11 +2284,11 @@ mod oracle {
                     } else {
                         text(run.stop)
                     },
-                    values: read(&run.values).unwrap(),
+                    values: read(&run.values, n >= NODES).unwrap(),
                     citations: run
                         .citations
                         .into_iter()
-                        .map(|(p, e)| (name(p).to_string(), e))
+                        .map(|(p, e)| (name(p, n >= NODES).to_string(), e))
                         .collect(),
                 })
                 .collect()
@@ -1753,22 +2300,28 @@ mod oracle {
 
         /// Whether a bound statement is taken and another of its group is
         /// not, for Contributions that count at the end of the sequence
-        /// (#576).
+        /// (#576). A group is what one call of a transaction stated, and a
+        /// borrowed bound is a group of its own that is never held.
         pub fn takes_a_statement_group_in_part(&self) -> bool {
             let (c, s) = (&self.case, &self.stored);
             let (none, k) = (model::Erased::default(), c.sequence.len());
-            (0..k).any(|tx| {
-                let taken: Vec<bool> = s
-                    .bounds
-                    .iter()
-                    .filter(|b| {
-                        b.tx == tx
-                            && model::counts(c, s, &none, k, &s.contributions[b.contribution])
-                    })
-                    .map(|b| model::taken(c, s, &none, k, b.contribution, b.side) == Some(*b))
-                    .collect();
-                taken.contains(&true) && taken.contains(&false)
-            })
+            let calls = s.bounds.iter().map(|b| b.call).max().map_or(0, |m| m + 1);
+            (0..k)
+                .flat_map(|tx| (0..calls).map(move |call| (tx, call)))
+                .any(|(tx, call)| {
+                    let taken: Vec<bool> = s
+                        .bounds
+                        .iter()
+                        .filter(|b| {
+                            b.tx == tx
+                                && b.call == call
+                                && !b.borrowed
+                                && model::counts(c, s, &none, k, &s.contributions[b.contribution])
+                        })
+                        .map(|b| model::taken(c, s, &none, k, b.contribution, b.side) == Some(*b))
+                        .collect();
+                    taken.contains(&true) && taken.contains(&false)
+                })
         }
 
         /// Whether a Contribution that counts at the end of the sequence is
@@ -1784,11 +2337,12 @@ mod oracle {
         }
     }
 
-    /// A property's name as the Store has it.
-    fn name(p: Property) -> &'static str {
+    /// A property's name as the Store has it, for a Node or an Edge.
+    fn name(p: Property, edge: bool) -> &'static str {
+        let (name, aliases) = property_names(edge);
         match p {
-            Property::Name => "name",
-            Property::Aliases => "aliases",
+            Property::Name => name,
+            Property::Aliases => aliases,
         }
     }
 
@@ -1831,6 +2385,7 @@ mod oracle {
                     target: e.target,
                 })
                 .collect(),
+            edge_places: (0..EDGES.len()).collect(),
             sequence: case
                 .sequence
                 .iter()
@@ -1843,6 +2398,19 @@ mod oracle {
                     },
                     &Tx::EpisodeRetraction(e) => model::Tx::RetractEpisode(e),
                     &Tx::SetRule(rule) => model::Tx::SetRule(rule),
+                    &Tx::Restate {
+                        node,
+                        episode,
+                        day,
+                        from,
+                        to,
+                    } => model::Tx::Restate {
+                        node,
+                        episode,
+                        day: Day::from(day),
+                        from: from.map(Day::from),
+                        to: to.map(Day::from),
+                    },
                     &Tx::StateBound {
                         node,
                         episode,
@@ -1877,16 +2445,20 @@ mod oracle {
     }
 
     /// A read of the model as the Store returns it: an Alias token `x` is
-    /// `["x"]`.
-    fn read(r: &model::Read) -> Read {
+    /// `["x"]`. `edge` says whether the place is an Edge, whose properties
+    /// have other names.
+    fn read(r: &model::Read, edge: bool) -> Read {
         if r.is_empty() {
             return None;
         }
         Some(
             r.iter()
-                .map(|&(p, v)| match p {
-                    Property::Name => ("name".to_string(), json!(v)),
-                    Property::Aliases => ("aliases".to_string(), json!([v])),
+                .map(|&(p, v)| {
+                    let value = match p {
+                        Property::Name => json!(v),
+                        Property::Aliases => json!([v]),
+                    };
+                    (name(p, edge).to_string(), value)
                 })
                 .collect(),
         )
@@ -1903,7 +2475,12 @@ mod oracle {
                     reads: s
                         .reads
                         .iter()
-                        .map(|k| k.iter().map(|n| n.iter().map(read).collect()).collect())
+                        .map(|k| {
+                            k.iter()
+                                .enumerate()
+                                .map(|(p, days)| days.iter().map(|r| read(r, p >= NODES)).collect())
+                                .collect()
+                        })
                         .collect(),
                 })
                 .collect(),
@@ -1913,6 +2490,8 @@ mod oracle {
     /// What the model expects of the case.
     pub fn expect(case: &Case) -> Expected {
         let start = Instant::now();
+        let borrows = Versions::of(case).stored.bounds.iter().any(|b| b.borrowed);
+        BORROWING_CASES.fetch_add(u64::from(borrows), Ordering::Relaxed);
         let expected = expected(outcome(case));
         NANOS.fetch_add(
             u64::try_from(start.elapsed().as_nanos()).unwrap(),
@@ -1930,9 +2509,9 @@ mod oracle {
     }
 
     /// Counts of transactions by kind and outcome: accepted and refused
-    /// batches of writes, Ends of validity, Episode Retractions, rule changes
-    /// and statements of a bound.
-    pub static TALLY: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    /// batches of writes, Ends of validity, Episode Retractions, rule changes,
+    /// statements of a bound and repeats.
+    pub static TALLY: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
 
     /// The places in [`TALLY`] of the accepted batches of writes, Ends of
     /// validity, Episode Retractions, rule changes and statements of a bound.
@@ -1942,6 +2521,7 @@ mod oracle {
     const EPISODE_RETRACTION: usize = 4;
     const RULE_CHANGE: usize = 6;
     const BOUND: usize = 8;
+    const REPEAT: usize = 10;
 
     pub fn tally(tx: &Tx, ok: bool) {
         let kind = match tx {
@@ -1950,6 +2530,7 @@ mod oracle {
             Tx::EpisodeRetraction(_) => EPISODE_RETRACTION,
             Tx::SetRule(_) => RULE_CHANGE,
             Tx::StateBound { .. } => BOUND,
+            Tx::Restate { .. } => REPEAT,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
     }
@@ -1966,20 +2547,34 @@ mod oracle {
         counted(END_OF_VALIDITY)
     }
 
+    /// The repeats the Store accepted and refused so far.
+    pub fn repeats() -> (u64, u64) {
+        counted(REPEAT)
+    }
+
+    /// The cases run so far whose model stores a borrowed bound.
+    pub static BORROWING_CASES: AtomicU64 = AtomicU64::new(0);
+
+    pub fn borrowing_cases() -> u64 {
+        BORROWING_CASES.load(Ordering::Relaxed)
+    }
+
     /// Prints the time spent in the model beside the time of the whole run.
     pub fn report(total: std::time::Duration) {
         let t = |kind: usize| {
             let (accepted, refused) = counted(kind);
             format!("{accepted}/{refused}")
         };
+        println!("Cases whose repeats borrow a bound: {}", borrowing_cases());
         println!(
             "Transactions accepted/refused: writes {}, Ends of validity {}, Episode Retractions \
-             {}, rule changes {}, statements of a bound {}",
+             {}, rule changes {}, statements of a bound {}, repeats {}",
             t(WRITES),
             t(END_OF_VALIDITY),
             t(EPISODE_RETRACTION),
             t(RULE_CHANGE),
-            t(BOUND)
+            t(BOUND),
+            t(REPEAT)
         );
         let runs = RUNS.load(Ordering::Relaxed).max(1);
         let model = NANOS.load(Ordering::Relaxed);

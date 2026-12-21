@@ -33,6 +33,7 @@ fn case(episodes: Vec<Episode>, sequence: Vec<Tx>) -> Case {
         episodes,
         node_scopes: vec![0, 0],
         edges: vec![],
+        edge_places: vec![],
         sequence,
     }
 }
@@ -336,6 +337,7 @@ fn two_scopes() -> Case {
         episodes: vec![episode(0, 1, 0), episode(0, 2, 0), episode(1, 1, 0)],
         node_scopes: vec![0, 0, 1],
         edges: vec![edge(0, 0, 2), edge(1, 2, 1), edge(0, 0, 1)],
+        edge_places: vec![],
         sequence: vec![Tx::Writes(vec![
             write(0, 0, None, None, &[(Name, Some("older"))]),
             write(0, 1, None, None, &[(Name, Some("newer"))]),
@@ -356,7 +358,11 @@ fn after(erasures: &[Erasure]) -> ([Option<&'static str>; 3], Vec<bool>) {
         let read = read_at(&c, &stored(&c), &er, 1, n, 0);
         read.first().map(|&(_, v)| v)
     });
-    (names, (0..4).map(|i| edge_remains(&c, &er, i)).collect())
+    let s = stored(&c);
+    (
+        names,
+        (0..4).map(|i| edge_remains(&c, &s, &er, i)).collect(),
+    )
 }
 
 #[test]
@@ -931,4 +937,342 @@ fn a_version_cites_each_episode_that_states_its_value_and_no_other() {
             run_of(5, 7, &[(Name, "b")], &[(Name, 1)]),
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Repeats and borrowed bounds (ADR-0058, #598).
+
+/// A repeat by `episode` of the Version of Node 0 that holds at `day`, stating
+/// `from` and `to`.
+fn repeat(episode: usize, day: Day, from: Option<Day>, to: Option<Day>) -> Tx {
+    Tx::Restate {
+        node: 0,
+        episode,
+        day,
+        from,
+        to,
+    }
+}
+
+/// The read of Node 0 after `k` transactions at day `d`, with Episode `e`
+/// erased.
+fn read_erased(c: &Case, k: usize, d: Day, e: usize) -> Read {
+    read_at(c, &stored(c), &Erased::default().erase_episode(e), k, 0, d)
+}
+
+const A: Values = &[(Name, Some("a"))];
+
+/// The example of #621, in days: Episode 0 states a Version from day 5, and
+/// Episode 1 repeats it without a date. The repeat takes the start from
+/// Episode 0, so the start is 5 while Episode 0 remains and unknown once it is
+/// erased or retracted, not Episode 1's Reference time.
+#[test]
+fn a_repeat_borrows_the_start_from_the_episode_that_stated_it() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            Tx::RetractEpisode(0),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, true]);
+    assert_eq!(read(&c, 2, 4), []);
+    assert_eq!(read(&c, 2, 5), [(Name, "a")]);
+    // Episode 0 is erased, or retracted: nothing says the Version starts at 5.
+    assert_eq!(read_erased(&c, 2, 0, 0), [(Name, "a")]);
+    assert_eq!(read(&c, 3, 0), [(Name, "a")]);
+    assert_eq!(read(&c, 3, 100), [(Name, "a")]);
+}
+
+/// The repeat stores no bound of its own, only borrowed bound statements owned
+/// by the Episode that supplied the instant.
+#[test]
+fn a_repeat_stores_a_borrowed_bound_statement_and_no_bound_of_its_own() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), Some(9), A)]),
+            repeat(1, 6, None, None),
+        ],
+    );
+    let s = stored(&c);
+    assert_eq!(s.contributions.len(), 2);
+    assert_eq!(
+        s.contributions[1].valid,
+        ValidTime {
+            start: None,
+            stop: None
+        }
+    );
+    let borrowed: Vec<_> = s
+        .bounds
+        .iter()
+        .map(|b| (b.contribution, b.episode, b.side, b.at, b.borrowed))
+        .collect();
+    assert_eq!(
+        borrowed,
+        [(1, 0, Side::From, 5, true), (1, 0, Side::To, 9, true),]
+    );
+}
+
+/// A bound that two Episodes stated has both as suppliers and stays while
+/// either remains.
+#[test]
+fn a_bound_two_episodes_stated_stays_while_either_remains() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            Tx::Writes(vec![write(0, 1, Some(5), None, &[(Aliases, Some("x"))])]),
+            repeat(2, 6, None, None),
+        ],
+    );
+    let s = stored(&c);
+    // One borrowed bound for each supplier and each Contribution of the repeat.
+    let suppliers: Vec<usize> = s.bounds.iter().map(|b| b.episode).collect();
+    assert_eq!(suppliers, [0, 1, 0, 1]);
+    assert_eq!(read_erased(&c, 3, 4, 0), []);
+    assert_eq!(read_erased(&c, 3, 4, 1), []);
+    let both = Erased::default().erase_episode(0).erase_episode(1);
+    assert_eq!(
+        read_at(&c, &s, &both, 3, 0, 4),
+        [(Name, "a"), (Aliases, "x")]
+    );
+}
+
+/// A bound the repeating Episode states itself is its own and is stored on its
+/// Contribution, so it survives the erasure of the Episode it matches.
+#[test]
+fn a_bound_the_repeating_episode_states_itself_is_not_borrowed() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), Some(9), A)]),
+            repeat(1, 6, Some(5), None),
+        ],
+    );
+    let s = stored(&c);
+    assert_eq!(s.contributions[1].valid.start, Some(5));
+    assert!(s.bounds.iter().all(|b| b.side == Side::To));
+    assert_eq!(read_erased(&c, 2, 4, 0), []);
+    assert_eq!(read_erased(&c, 2, 5, 0), [(Name, "a")]);
+    // The end it did not state is borrowed, and goes with Episode 0.
+    assert_eq!(read_erased(&c, 2, 20, 0), [(Name, "a")]);
+}
+
+/// A bound the Version leaves unknown is left unknown and borrows nothing.
+#[test]
+fn a_repeat_borrows_nothing_for_a_bound_the_version_leaves_unknown() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, None, Some(9), A)]),
+            repeat(1, 6, None, None),
+        ],
+    );
+    let s = stored(&c);
+    let sides: Vec<Side> = s.bounds.iter().map(|b| b.side).collect();
+    assert_eq!(sides, [Side::To]);
+}
+
+/// A bound the repeat states over the borrowed one is a real statement. It
+/// moves the bound and outlasts the supplier.
+#[test]
+fn a_later_real_statement_moves_a_borrowed_bound_and_outlasts_its_supplier() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            Tx::StateBound {
+                node: 0,
+                episode: 2,
+                day: 6,
+                side: Side::From,
+                at: 3,
+            },
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, true]);
+    assert_eq!(read(&c, 3, 2), []);
+    assert_eq!(read(&c, 3, 3), [(Name, "a")]);
+    // The statement beat the borrowed bound on the repeat, and Episode 0 goes.
+    assert_eq!(read_erased(&c, 3, 2, 0), []);
+    assert_eq!(read_erased(&c, 3, 3, 0), [(Name, "a")]);
+}
+
+/// A start the repeat states and the Version does not have is stated over the
+/// Version: it moves the start, and stays when Episode 0 is erased.
+#[test]
+fn a_start_the_repeat_states_differently_is_a_real_statement() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, Some(3), None),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true]);
+    assert_eq!(read(&c, 2, 2), []);
+    assert_eq!(read(&c, 2, 3), [(Name, "a")]);
+    assert_eq!(read_erased(&c, 2, 3, 0), [(Name, "a")]);
+    assert_eq!(read_erased(&c, 2, 2, 0), []);
+}
+
+/// A bound the Version cannot take is left, as an empty Valid time is.
+#[test]
+fn a_stated_bound_the_version_cannot_take_is_left() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), Some(9), A)]),
+            // A start at the end, and an end at the start.
+            repeat(1, 6, Some(9), Some(5)),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true]);
+    assert_eq!(read(&c, 2, 5), [(Name, "a")]);
+    assert_eq!(read(&c, 2, 9), []);
+    assert_eq!(read_erased(&c, 2, 6, 0), [(Name, "a")]);
+}
+
+/// A repeat of a repeat takes its bound from the Episodes the first one took
+/// it from, since the first one never stated it.
+#[test]
+fn a_repeat_of_a_repeat_borrows_from_the_episode_that_supplied_the_first() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            repeat(2, 6, None, None),
+        ],
+    );
+    let s = stored(&c);
+    let of_third: Vec<usize> = s
+        .bounds
+        .iter()
+        .filter(|b| b.contribution == 2)
+        .map(|b| b.episode)
+        .collect();
+    assert_eq!(of_third, [0]);
+    // Episode 1 is erased and Episode 0 still states the start.
+    assert_eq!(read_erased(&c, 3, 4, 1), []);
+    // Episode 0 is erased and nothing does.
+    assert_eq!(read_erased(&c, 3, 4, 0), [(Name, "a")]);
+}
+
+/// ADR-0058: a ranked merge never holds a borrowed bound. Episode 0, of
+/// Authority 1, states "a" from day 5. Episode 1, of Authority 0, states "b"
+/// over every day. Episode 2, of Authority 2, repeats "a". A bound Episode 0
+/// stated on Episode 2's Contribution would be held, as its Authority is
+/// lower, and the repeat would reach back before day 5 and outrank "b" there.
+/// The bound it borrows is not held, so it does not.
+#[test]
+fn a_ranked_merge_never_holds_a_borrowed_bound() {
+    let c = Case {
+        rule: Rule::Ranked,
+        ..case(
+            vec![episode(0, 1, 1), episode(0, 2, 0), episode(0, 3, 2)],
+            vec![
+                Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+                Tx::Writes(vec![write(0, 1, None, None, &[(Name, Some("b"))])]),
+                repeat(2, 6, None, None),
+            ],
+        )
+    };
+    assert_eq!(elaborate(&c).0, [true, true, true]);
+    assert_eq!(read(&c, 3, 4), [(Name, "b")]);
+    assert_eq!(read(&c, 3, 5), [(Name, "a")]);
+    // With Episode 0 erased the repeat starts nowhere and outranks "b".
+    assert_eq!(read_erased(&c, 3, 4, 0), [(Name, "a")]);
+}
+
+#[test]
+fn a_repeat_with_no_version_to_repeat_or_a_retracted_episode_is_refused() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            repeat(1, 6, None, None),
+            Tx::Writes(vec![write(0, 0, Some(5), Some(9), A)]),
+            repeat(1, 9, None, None),
+            Tx::RetractEpisode(1),
+            repeat(1, 6, None, None),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [false, true, false, true, false]);
+    assert_eq!(stored(&c).contributions.len(), 1);
+}
+
+/// A case without the Episode that wrote the Version leaves a repeat nothing
+/// to repeat, which is why T1b leaves out a case where another Episode
+/// repeated a Version the Episode stated.
+#[test]
+fn a_repeat_of_a_version_an_episode_wrote_is_refused_without_that_episode() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+        ],
+    );
+    let without = c.without_episode(0);
+    assert_eq!(elaborate(&without).0, [true, false]);
+}
+
+// ---------------------------------------------------------------------------
+// Edges as places (ADR-0058: the Store borrows a bound only for an Edge).
+
+/// Scope 0 holds Nodes 0 and 1, Episodes 0 and 1 and Edge 0 between the
+/// Nodes, whose Versions are place 2. The first Episode of the Scope wrote the
+/// Edge.
+fn with_an_edge(sequence: Vec<Tx>) -> Case {
+    Case {
+        node_scopes: vec![0, 0],
+        edges: vec![EdgeAt {
+            scope: 0,
+            source: 0,
+            target: 1,
+        }],
+        edge_places: vec![0],
+        ..case(vec![episode(0, 1, 0), episode(0, 2, 0)], sequence)
+    }
+}
+
+/// The Store deletes an Edge once no row names it, so an Edge another Episode
+/// wrote to remains when the Episode that wrote it is erased, with the values
+/// of the one that remains.
+#[test]
+fn an_edge_another_episode_wrote_to_remains_when_its_writer_is_erased() {
+    let c = with_an_edge(vec![Tx::Writes(vec![write(2, 1, Some(2), None, A)])]);
+    let after = |er: &Erased| {
+        (
+            run(&c, &[], 4).steps[0].edges.clone(),
+            read_at(&c, &stored(&c), er, 1, 2, 3),
+        )
+    };
+    assert_eq!(
+        after(&Erased::default()),
+        (vec![true], [(Name, "a")].to_vec())
+    );
+    let writer_gone = Erased::default().erase_episode(0);
+    assert!(edge_remains(&c, &stored(&c), &writer_gone, 0));
+    assert_eq!(
+        read_at(&c, &stored(&c), &writer_gone, 1, 2, 3),
+        [(Name, "a")]
+    );
+    // With both gone, nothing names the Edge.
+    let both = writer_gone.erase_episode(1);
+    assert!(!edge_remains(&c, &stored(&c), &both, 0));
+    assert_eq!(read_at(&c, &stored(&c), &both, 1, 2, 3), []);
+}
+
+/// An Edge no other Episode wrote to goes with the Episode that wrote it.
+#[test]
+fn an_edge_nothing_else_names_goes_with_its_writer() {
+    let c = with_an_edge(vec![]);
+    let gone = Erased::default().erase_episode(0);
+    assert!(!edge_remains(&c, &stored(&c), &gone, 0));
+    assert!(edge_remains(&c, &stored(&c), &Erased::default(), 0));
 }

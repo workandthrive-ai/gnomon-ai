@@ -19,12 +19,13 @@ jobs of CI do ([What CI runs](ci.md)).
   tests here.
 - `crates/gnomon-model/tests/properties.rs` holds the property tests.
 
-Each of T1 to T7 and T1b takes 5,000 generated cases, on a new random seed each run.
+Each of T1 to T8 and T1b takes 5,000 generated cases, on a new random seed each run.
 `GNOMON_MODEL_CASES` sets that number. Run a long search with `cargo test`, because nextest ends a
-test after 180 s:
+test after 180 s. A change to the merge or to a bound statement's rule is searched at 100,000 cases
+before it merges (#630):
 
 ```sh
-GNOMON_MODEL_CASES=200000 cargo test -p gnomon-model --test properties
+GNOMON_MODEL_CASES=100000 cargo test -p gnomon-model --test properties
 ```
 
 The root `Cargo.toml` builds this package with `opt-level = 3` in the test profile, which makes
@@ -51,10 +52,12 @@ orders the values there, and each bound statement is judged under its own rule.
   rule at the day nor which other Contributions are in effect there.
 - **T4** (`t4_erasures_commute`). Erasing two Episodes in either order gives the same reads.
 - **T1b** (`t1b_retract_episode_reads_as_never_existed`). From its Recorded time on, Episode
-  Retraction gives the same reads as if the Episode never existed, under three hypotheses: it is
+  Retraction gives the same reads as if the Episode never existed, under four hypotheses: it is
   the Episode's first Retraction, no later batch cites the Episode, and no other Episode ended a
-  Version, or stated a bound of one, of a Node the Episode contributed to or stated a bound of
-  before the Retraction.
+  Version, or stated a bound of one, or repeated one, of a Node the Episode contributed to or
+  stated a bound of before the Retraction. The repeat is the last: it borrows a bound from the
+  Episodes that stated it, so without the Episode it has no Version to repeat, or another one
+  (ADR-0058).
 - **T5** (`t5_a_rule_change_reaches_a_value_only_where_something_new_is_stated`). Leaving a rule
   change out gives the same value wherever neither sequence has a Contribution in effect recorded
   after it, nor a bound statement of that Node recorded after it.
@@ -66,11 +69,38 @@ orders the values there, and each bound statement is judged under its own rule.
   a day without one is in none, two Versions that meet hold different values, and a Version cites a
   property and an Episode exactly when a Contribution of that Episode in effect on one of its days
   states the Version's value for it. ADR-0007 records both rules.
+- **T8** (`t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beats_it`). A
+  repeat borrows the bounds it needs from the Episodes that stated them, one borrowed bound
+  statement for each (ADR-0058). Under any step of Erasures and any read, a bound of a Contribution
+  with borrowed bound statements is the instant borrowed while an Episode that supplied it remains
+  and nothing else is stated for the bound, whatever the Authority of that Episode. A real
+  statement that counts gives the bound instead, and with no supplier left the Contribution has the
+  bound it would have with its borrowed statements left out, so the borrowed bound is unstated.
 
-Two more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
-`never_existed_without_hypotheses_is_found_false` and
-`never_existed_without_the_end_of_validity_hypothesis_is_found_false`. Both run fixed seeds 0 to 7,
-so their result does not change from run to run.
+Three more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
+`never_existed_without_hypotheses_is_found_false`,
+`never_existed_without_the_end_of_validity_hypothesis_is_found_false` and
+`never_existed_without_the_repeat_hypothesis_is_found_false`. They run fixed seeds 0 to 7, so their
+result does not change from run to run, and each seed has up to 50,000 cases to find one. A seed
+took at most 19,736 cases without the hypothesis on Ends of validity and 1,111 without the one on
+repeats. A further test, `the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not`, fails
+when the generator draws too few cases with a repeat that borrows a bound, one that borrows from two
+Episodes, one that states a bound as the Version has it, one that states another over the Version,
+and one the model refuses, so that none of T1, T1b and T8 holds for want of a repeat.
+
+A repeat in the model, `Tx::Restate`, is a repeat of the Version of a place that holds at a day. It
+states the Version's values. Each bound of the Version that the Episode states as the Version has
+it is its own, on its Contribution, and each other bound is borrowed, unless the Version leaves it
+unknown, which borrows nothing. A bound the Episode states that differs, and that the Version can
+take, is then stated over the Version as a statement of a bound is. This is what `restate` in
+`crates/gnomon/src/pipeline/contradict.rs` writes, over `gnomon.write_edge_borrowing`. The
+suppliers of an instant are each Episode that states it now, by its own bound or by a bound
+statement that counts, a borrowed one among them. A borrowed bound ranks below every real statement
+and is never held, and a statement made by the same transaction is its own group.
+
+A place of the model is a Node or an Edge, since the merge is the same. The Store borrows only for
+an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the model removes
+an Edge as the Store does, once no Episode with a Contribution to it remains.
 
 ## How much 5,000 cases find
 
@@ -89,8 +119,15 @@ cargo nextest run -p gnomon --test erase_oracle
 The test needs Docker, as the other database suites do ([Running the database suites](running.md)).
 It calls the model in process, through `mod oracle`.
 
-The extended cases add Ends of validity, Episode Retractions, merge rule changes in both directions
-and bound statements to the sequence. Before the first Erasure and after each, the test recomputes
+The extended cases add Ends of validity, Episode Retractions, merge rule changes in both directions,
+bound statements, writes to the Edges and repeats of an Edge's Version to the sequence. The Edges
+have a Kind of their own that states a `label` and `tags`, the model's name and Aliases, since the
+Store reserves `name` and `aliases` for Nodes, and its merge rule follows the Nodes' Kind. A repeat
+is made through `Transaction::write_edge_borrowing` and `state_edge_bound`, in one transaction, as
+`restate` of the Pipeline does. The test reads each Edge as it reads each Node and compares it
+with the model's place for it. A write of an Edge before a repeat gives it a Version to repeat in
+most cases. A repeat the Store refuses, because no Version holds at its day, rolls back whole and is
+counted as refused. Before the first Erasure and after each, the test recomputes
 the whole timeline of every remaining Node and Edge and fails if that changes a Version (ADR-0055).
 After each Erasure they run the same no-residue checks as the cases of writes alone
 ([Erasure](erasure.md)). They run 32 cases by default, and `GNOMON_ORACLE_CASES` sets that number:
@@ -101,9 +138,10 @@ GNOMON_ORACLE_CASES=300 cargo test -p gnomon --test erase_oracle \
 ```
 
 `.config/nextest.toml` gives each test of the binary eight minutes (a 60 s `slow-timeout`,
-terminated after 8). A case takes about 4.7 s, so a run of more than about 100 cases passes that
+terminated after 8). A case takes about 8 s, so a run of more than about 50 cases passes that
 limit: run a longer one with `cargo test` as above. The test prints how many
-transactions of each kind the Store accepted and refused, and the time spent in the model.
+transactions of each kind the Store accepted and refused, how many cases store a borrowed bound in
+the model, and the time spent in the model.
 
 The extended generator also runs the model, once for each End of validity it draws, on the case's
 sequence up to that statement. From the reads at step 0 after the last of those transactions it
@@ -114,8 +152,8 @@ An aimed statement cites an Episode not yet retracted, where its Node's Scope ha
 validity never comes first in the sequence, so there is always a read to aim at. The generator's
 runs are left out of the time in the model that the test prints. A run with `GNOMON_ORACLE_CASES`
 set to 32 or more fails unless at least half of the Ends of validity were accepted and some were
-refused. A default run, as in CI, only prints the tally, since at 32 cases the share would fall
-short by chance in about one run in ten thousand.
+refused, at least half of the repeats were accepted, and one case in ten stores a borrowed bound. A default run, as in CI, only prints the tally, since at 32 cases the share would
+fall short by chance in about one run in ten thousand.
 
 ## The compute step against the model
 
@@ -141,9 +179,10 @@ Erasure. It compares no precision, which the model does not have (#343), no Cita
 `fresh` mark or the Episode times it carries, and no Edge. Citations are compared as a set of
 property and Episode, so one Episode that compute cites twice for one property, `fresh` and not,
 counts once. The property checks what compute returns, not the Citations the merge stores, which
-differ in the case of #587. The test creates each Edge once with no
-property and never writes it again, and the model holds no Edge Contribution, so comparing Edges
-would hold one constant Version of each.
+differ in the case of #587. The cases now write Edges, but an Edge holds whether or not a write
+stated a value, so compute returns Versions of an Edge with no value that the model does not hold.
+The property compares the Nodes only, and the Edges' Versions are compared through the reads of the
+oracle properties.
 
 A property that reads each day finds a value on the wrong day. This one also compares where each
 bound falls, to the microsecond, and which Episodes are cited. The older two properties compare no
@@ -196,6 +235,7 @@ body, because a wrong statement can still pass. The model is inside mutation tes
 fails one of its own tests or disagrees with the database, or it is accepted with a reason
 ([Mutation testing](mutation.md)).
 
-Precision, Correction, Retraction and `holds: null` are not modelled yet. The
+Precision, Correction, Retraction and `holds: null` are not modelled yet, nor is a repeat of a Node,
+which the Store does not borrow for. The
 test's precision check, `support/bounds.rs`, stays outside the model and runs on cases of writes
 alone.
