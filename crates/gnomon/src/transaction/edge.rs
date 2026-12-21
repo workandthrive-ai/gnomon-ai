@@ -60,6 +60,22 @@ impl Transaction {
         self.write_borrowing(edge, patch, borrow).await
     }
 
+    /// As [`create_edge`](Self::create_edge), taking the bounds `borrow`
+    /// names from the current Versions it names, as
+    /// [`write_edge_borrowing`](Self::write_edge_borrowing) does. A Version may
+    /// belong to another Edge or Node of the new Edge's Scope: an Edge that is
+    /// older than another ends where the other's Version starts. A Version of
+    /// another Scope fails with [`Error::InvalidWrite`], and the Edge is not
+    /// created.
+    pub async fn create_edge_borrowing(
+        &mut self,
+        edge: &NewEdge,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<(EdgeId, WriteOutcome), Error> {
+        self.create_borrowing(edge, patch, borrow).await
+    }
+
     /// As [`Caller::write_edges`](crate::Caller::write_edges), in this
     /// transaction.
     pub async fn write_edges(

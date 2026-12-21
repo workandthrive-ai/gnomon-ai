@@ -19,6 +19,11 @@
 //! - `contradicts_and_ended` is an End of validity of the candidate at `T`.
 //!   When `T` is before `F`, the new Edge is the older Edge. The candidate
 //!   keeps its Version, and the new Edge ends at `F` unless it ends sooner.
+//!   The end at `F` is borrowed from that Version's start (ADR-0058): the
+//!   Episode did not state it, so an Erasure or a Retract Episode of every
+//!   Episode that did leaves the new Edge without an end. An end the Episode
+//!   stated itself is its own. An Episode that later states `F` for the
+//!   candidate does not become a supplier of the new Edge's end.
 //!   When `T` is `F` or `E` or after `E`, nothing is written.
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
 //!   share, which is from the later start to the earlier end. It writes
@@ -343,6 +348,18 @@ pub(super) async fn plan(
     Ok(plans)
 }
 
+/// The Valid time of one extracted Edge, with where it takes its end from.
+pub(super) struct Ended {
+    /// The Valid time, which ends sooner when the Edge is the older of two
+    /// Edges that cannot both be true.
+    pub valid_time: ValidTime,
+    /// The start of the other Edge's Version, when `valid_time` ends there
+    /// and the Episode did not state that end itself. The Edge borrows its
+    /// end from that Version: the instant is another Episode's statement, so
+    /// it holds only while an Episode that stated it remains (ADR-0058).
+    pub borrowed_end: Option<BorrowedBound>,
+}
+
 /// The Valid time of one extracted Edge, which ends sooner when it is the
 /// older of two Edges that cannot both be true. It writes nothing.
 pub(super) async fn sooner_end(
@@ -350,9 +367,13 @@ pub(super) async fn sooner_end(
     plan: &EdgePlan,
     mut valid_time: ValidTime,
     episode: &Episode,
-) -> Result<ValidTime, Error> {
+) -> Result<Ended, Error> {
+    let mut borrowed_end = None;
     let Some(t) = start(valid_time.from) else {
-        return Ok(valid_time);
+        return Ok(Ended {
+            valid_time,
+            borrowed_end,
+        });
     };
     for (edge, label) in &plan.labelled {
         if *label != Label::ContradictsAndEnded {
@@ -367,9 +388,18 @@ pub(super) async fn sooner_end(
         let from = start(v.valid_time.from);
         if from.is_some_and(|f| t < f && start(valid_time.to).is_none_or(|to| f < to)) {
             valid_time.to = v.valid_time.from;
+            // The latest candidate to move the end is the one it is taken
+            // from, and a stated end it replaced is no longer the Episode's.
+            borrowed_end = Some(BorrowedBound {
+                version: v.id,
+                side: BoundSide::Start,
+            });
         }
     }
-    Ok(valid_time)
+    Ok(Ended {
+        valid_time,
+        borrowed_end,
+    })
 }
 
 /// Applies the labelled candidates of one extracted Edge in the write's

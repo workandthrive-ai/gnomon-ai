@@ -54,25 +54,44 @@ impl Transaction {
                         .await?;
                     Versioned::Node(NodeId(scalar(&rows, "gnomon.create_node")?))
                 }
-                Target::NewEdge(new) => {
-                    let rows = self
-                        .query(
-                            "select gnomon.create_edge($1, $2, $3, $4, $5)",
-                            &[
-                                (&tenant.0, Type::UUID),
-                                (&new.scope.as_str(), Type::TEXT),
-                                (&new.kind, Type::TEXT),
-                                (&new.source.0, Type::UUID),
-                                (&new.target.0, Type::UUID),
-                            ],
-                        )
-                        .await?;
-                    Versioned::Edge(EdgeId(scalar(&rows, "gnomon.create_edge")?))
-                }
+                Target::NewEdge(new) => Versioned::Edge(self.new_edge(new).await?),
             };
             done.push((of, write_patch(self, of, patch, correct, None).await?));
         }
         self.done(call, done)
+    }
+
+    /// Creates the Edge row of `new`, in this transaction's Tenant, with no
+    /// Version.
+    async fn new_edge(&mut self, new: &NewEdge) -> Result<EdgeId, Error> {
+        let rows = self
+            .query(
+                "select gnomon.create_edge($1, $2, $3, $4, $5)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&new.scope.as_str(), Type::TEXT),
+                    (&new.kind, Type::TEXT),
+                    (&new.source.0, Type::UUID),
+                    (&new.target.0, Type::UUID),
+                ],
+            )
+            .await?;
+        Ok(EdgeId(scalar(&rows, "gnomon.create_edge")?))
+    }
+
+    /// A new Edge whose first write takes the bounds `borrow` names from
+    /// current Versions, in this transaction's Tenant.
+    pub(super) async fn create_borrowing(
+        &mut self,
+        new: &NewEdge,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<(EdgeId, WriteOutcome), Error> {
+        let call = self.call();
+        self.in_tenant(new.tenant)?;
+        let edge = self.new_edge(new).await?;
+        let outcome = write_patch(self, Versioned::Edge(edge), patch, false, Some(borrow)).await?;
+        self.done(call, (edge, outcome))
     }
 
     /// An Edge write that takes the bounds `borrow` names from current

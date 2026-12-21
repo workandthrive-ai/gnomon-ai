@@ -1043,3 +1043,95 @@ async fn a_start_the_repeat_states_over_the_borrowed_one_outlasts_the_episode_it
         assert_eq!(held.from, year(2018), "erase: {erase}");
     }
 }
+
+/// Sam's Edge to Acme, which the model labels `contradicts_and_ended` against
+/// Jo's, and the Edge Jo's Episode stated from 2024. Sam's Edge starts first,
+/// so it is the older Edge and ends where Jo's Version starts (#625).
+async fn an_older_edge(
+    w: &World,
+    from: Stated,
+    to: Stated,
+) -> (Before, gnomon::pipeline::AddEpisodeResult) {
+    let b = owned_since(w, ValidTime::since_bound(year(2024))).await;
+    let mut script = Script::new("contradicts_and_ended");
+    script.valid_from = from;
+    script.valid_to = to;
+    let result = run(
+        w,
+        &script.arc(),
+        &defaults(),
+        "Sam owned Acme from June 2023.",
+    )
+    .await;
+    (b, result)
+}
+
+#[tokio::test]
+async fn an_older_edge_borrows_its_end_from_the_episode_that_stated_the_start_of_the_other_edge() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (b, result) = an_older_edge(&w, ("2023-06", "month"), UNSTATED).await;
+        let older = written(&result).edges[0].0;
+        assert_ne!(older, b.owns);
+
+        // While every Episode stands, the Edge ends where the other starts.
+        let held = valid_time_at(&w, older, at(2023, 7, 1)).await;
+        assert_eq!(held.to, year(2024), "erase: {erase}");
+        assert!(!holds(&w, older, at(2024, 2, 1)).await, "erase: {erase}");
+
+        undo(&w, b.old, erase).await;
+
+        // The Episode that stated 2024 is gone, and no other Episode says it.
+        let held = valid_time_at(&w, older, at(2023, 7, 1)).await;
+        assert_eq!(held.from, month(2023, 6), "erase: {erase}");
+        assert_eq!(held.to, Bound::Unknown, "erase: {erase}");
+        assert!(holds(&w, older, at(2024, 2, 1)).await, "erase: {erase}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_edge_keeps_an_end_it_stated_before_the_other_edge_starts() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (b, result) = an_older_edge(&w, ("2023-06", "month"), ("2023-09", "month")).await;
+        let older = written(&result).edges[0].0;
+
+        undo(&w, b.old, erase).await;
+
+        let held = valid_time_at(&w, older, at(2023, 7, 1)).await;
+        assert_eq!(held.to, month(2023, 9), "erase: {erase}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_edge_stays_ended_while_another_episode_states_the_start_it_borrowed() {
+    let w = World::new().await;
+    let b = owned_since(&w, ValidTime::since_bound(year(2024))).await;
+    // A second Episode states the same start of Jo's Edge.
+    let second = run(
+        &w,
+        &restating(("2024", "year"), UNSTATED),
+        &defaults(),
+        "Jo owns Acme since 2024.",
+    )
+    .await
+    .episode;
+    let mut script = Script::new("contradicts_and_ended");
+    script.valid_from = ("2023-06", "month");
+    let result = run(
+        &w,
+        &script.arc(),
+        &defaults(),
+        "Sam owned Acme from June 2023.",
+    )
+    .await;
+    let older = written(&result).edges[0].0;
+
+    w.erase(b.old).await;
+    let held = valid_time_at(&w, older, at(2023, 7, 1)).await;
+    assert_eq!(held.to, year(2024), "the second Episode states it too");
+
+    w.erase(second).await;
+    let held = valid_time_at(&w, older, at(2023, 7, 1)).await;
+    assert_eq!(held.to, Bound::Unknown, "no Episode states it now");
+}
