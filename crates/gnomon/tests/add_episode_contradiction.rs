@@ -882,3 +882,164 @@ async fn an_edge_from_a_node_to_itself_is_dropped_before_anything_is_asked_about
     assert!(written(&result).edges.is_empty());
     assert!(model.labelling().is_empty());
 }
+
+/// A year, as the model states it.
+fn year(y: i16) -> Bound {
+    Bound::Period {
+        at: at(y, 1, 1),
+        precision: Precision::Year,
+    }
+}
+
+/// Jo owns Acme, stated by `old` over `owns_from`. Another Episode writes the
+/// two Nodes, so an Erasure of `old` leaves them.
+async fn owned_since(w: &World, owns_from: ValidTime) -> Before {
+    let nodes = w.episode(at(2022, 1, 1), None).await;
+    let jo = w
+        .node(
+            "account",
+            nodes,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Jo" }),
+        )
+        .await;
+    let acme = w
+        .node(
+            "company",
+            nodes,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Acme" }),
+        )
+        .await;
+    let old = w.episode(at(2023, 1, 1), None).await;
+    let owns = w.edge(jo, acme, old, owns_from, json!({})).await;
+    Before { owns, old }
+}
+
+/// A script whose one Edge Jo owns Acme states the given bounds.
+fn restating(from: Stated, to: Stated) -> Arc<Script> {
+    let mut script = Script::new("unrelated");
+    script.mentions = vec![("Jo", "account"), ("Acme", "company")];
+    script.valid_from = from;
+    script.valid_to = to;
+    script.arc()
+}
+
+/// Undoes an Episode: by Erasure, or by Retract Episode.
+async fn undo(w: &World, episode: EpisodeId, erase: bool) {
+    if erase {
+        w.erase(episode).await;
+    } else {
+        w.caller().retract_episode(w.tenant, episode).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_repeat_that_states_no_bound_borrows_the_start_from_the_episode_that_stated_it() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::since_bound(year(2019))).await;
+        let model = restating(UNSTATED, UNSTATED);
+
+        let result = run(&w, &model, &defaults(), "Jo owns Acme.").await;
+
+        assert_eq!(written(&result).edges[0].0, b.owns);
+        let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+        assert_eq!(held.from, year(2019), "erase: {erase}");
+
+        undo(&w, b.old, erase).await;
+
+        let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+        assert_eq!(held, ValidTime::UNKNOWN, "erase: {erase}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeat_borrows_the_end_it_did_not_state_and_keeps_the_start_it_did() {
+    let w = World::new().await;
+    let held = ValidTime {
+        from: year(2019),
+        to: instant(2025, 1, 1),
+    };
+    let b = owned_since(&w, held).await;
+    // The repeat states the end the Edge has, and no start.
+    let model = restating(UNSTATED, ("2025-01-01T00:00:00Z", "instant"));
+    run(&w, &model, &defaults(), "Jo owns Acme until 2025.").await;
+
+    w.erase(b.old).await;
+
+    let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+    assert_eq!(
+        held,
+        ValidTime {
+            from: Bound::Unknown,
+            to: instant(2025, 1, 1),
+        },
+        "its own end stays, and the start only Episode 1 stated does not"
+    );
+}
+
+#[tokio::test]
+async fn a_bound_the_repeat_stated_itself_survives_the_erasure_of_the_episode_it_matches() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::since_bound(year(2019))).await;
+        let model = restating(("2019", "year"), UNSTATED);
+
+        run(&w, &model, &defaults(), "Jo owns Acme since 2019.").await;
+        undo(&w, b.old, erase).await;
+
+        let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+        assert_eq!(held.from, year(2019), "erase: {erase}");
+    }
+}
+
+#[tokio::test]
+async fn a_bound_two_episodes_stated_stays_while_either_remains() {
+    let w = World::new().await;
+    let b = owned_since(&w, ValidTime::since_bound(year(2019))).await;
+    let second = run(
+        &w,
+        &restating(("2019", "year"), UNSTATED),
+        &defaults(),
+        "Jo owns Acme since 2019.",
+    )
+    .await
+    .episode;
+    // A third repeat states no bound, so it borrows the start from both.
+    run(
+        &w,
+        &restating(UNSTATED, UNSTATED),
+        &defaults(),
+        "Jo owns Acme.",
+    )
+    .await;
+
+    w.erase(b.old).await;
+    let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+    assert_eq!(held.from, year(2019), "the second Episode states it too");
+
+    w.erase(second).await;
+    let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+    assert_eq!(held.from, Bound::Unknown, "no Episode states it now");
+}
+
+#[tokio::test]
+async fn a_start_the_repeat_states_over_the_borrowed_one_outlasts_the_episode_it_borrowed_from() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::since_bound(year(2019))).await;
+        let model = restating(("2018", "year"), UNSTATED);
+
+        run(&w, &model, &defaults(), "Jo owns Acme since 2018.").await;
+        assert_eq!(
+            valid_time_at(&w, b.owns, at(2024, 3, 15)).await.from,
+            year(2018),
+            "erase: {erase}"
+        );
+        undo(&w, b.old, erase).await;
+
+        let held = valid_time_at(&w, b.owns, at(2024, 3, 15)).await;
+        assert_eq!(held.from, year(2018), "erase: {erase}");
+    }
+}

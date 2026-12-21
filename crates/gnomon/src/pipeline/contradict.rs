@@ -37,8 +37,9 @@ use super::repeats::{self, Held, Relation, Statement};
 use super::valid_time::start;
 use crate::model::{Call, ChatRequest};
 use crate::{
-    AsOf, BoundChange, BoundSide, BoundStatement, Direction, EdgeId, EdgeVersion, EndOfValidity,
-    Episode, Error, NodeId, Patch, ROOT_EDGE_KIND, Retraction, Traversal, ValidTime, WriteStatus,
+    AsOf, BorrowedBound, BorrowedBounds, Bound, BoundChange, BoundSide, BoundStatement, Direction,
+    EdgeId, EdgeVersion, EndOfValidity, Episode, Error, NodeId, Patch, ROOT_EDGE_KIND, Retraction,
+    Traversal, ValidTime, WriteStatus,
 };
 
 /// What the model says a candidate is to the new Edge.
@@ -456,6 +457,13 @@ pub(super) async fn apply(
 /// its statements of that Edge give, every start before any end. The Edge's
 /// Valid time is not widened: the Citation is written over the Version the
 /// Edge holds at the Reference time.
+///
+/// The Citation is written over the Version's Valid time, but the Episode owns
+/// only the bounds it stated (ADR-0058). A bound it stated that the Version
+/// already has is its own, stored on the Citation's Contribution. Any other
+/// bound the Version has is borrowed from the Episodes that stated it, so an
+/// Erasure or a Retract Episode of every one of them leaves it unstated. A
+/// bound that differs is stated through `state_edge_bound` below, as before.
 pub(super) async fn restate(
     tx: &mut crate::Transaction,
     edge: EdgeId,
@@ -469,10 +477,13 @@ pub(super) async fn restate(
     // A repeat states the verb the Edge holds, whatever words it used, so
     // the verb stays while any Episode that stated the relation does.
     let values = verb_values(verb_of(&v));
-    let mut status = tx
-        .write_edge(edge, &Patch::new(episode.id, v.valid_time, values))
-        .await?
-        .status;
+    let (valid_time, borrow) = own_and_borrowed(&v, stated_times);
+    let patch = Patch::new(episode.id, valid_time, values);
+    let mut status = match borrow {
+        Some(borrow) => tx.write_edge_borrowing(edge, &patch, &borrow).await?,
+        None => tx.write_edge(edge, &patch).await?,
+    }
+    .status;
     let starts = stated_times.iter().map(|t| (BoundSide::Start, t.from));
     let ends = stated_times.iter().map(|t| (BoundSide::End, t.to));
     for (side, bound) in starts.chain(ends) {
@@ -506,4 +517,41 @@ pub(super) async fn restate(
         }
     }
     Ok(status)
+}
+
+/// What a repeat writes over the Version it restates: the bounds it stated
+/// that the Version already has, and the borrow for the rest of the Version's
+/// bounds. A bound the Version leaves unknown is left unknown and borrows
+/// nothing, and a write that borrows nothing has no borrow.
+fn own_and_borrowed(
+    held: &EdgeVersion,
+    stated_times: &[ValidTime],
+) -> (ValidTime, Option<BorrowedBounds>) {
+    // The held bound itself when the repeat stated it, and else what the
+    // repeat borrows of it.
+    let side = |side: BoundSide, held_bound: Bound, stated: Vec<Bound>| {
+        if start(held_bound).is_none() {
+            return (Bound::Unknown, None);
+        }
+        if stated.iter().any(|b| b.parts() == held_bound.parts()) {
+            return (held_bound, None);
+        }
+        let version = held.id;
+        (Bound::Unknown, Some(BorrowedBound { version, side }))
+    };
+    let (from, start_borrow) = side(
+        BoundSide::Start,
+        held.valid_time.from,
+        stated_times.iter().map(|t| t.from).collect(),
+    );
+    let (to, end_borrow) = side(
+        BoundSide::End,
+        held.valid_time.to,
+        stated_times.iter().map(|t| t.to).collect(),
+    );
+    let borrow = (start_borrow.is_some() || end_borrow.is_some()).then_some(BorrowedBounds {
+        start: start_borrow,
+        end: end_borrow,
+    });
+    (ValidTime { from, to }, borrow)
 }

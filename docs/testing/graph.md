@@ -11,6 +11,19 @@
   Kind takes a verb, and `context` returns it. A restatement is kept when the same Episode ends the
   Edge it restates, two statements of one held Edge list it once, and a blank verb keeps the Edge
   without one.
+- `crates/gnomon/tests/add_episode_contradiction.rs` is seam 1 for the Pipeline's handling of an
+  Edge that an Episode states again, and of contradiction between Edges (#33), through `add_episode`
+  with a scripted model. A repeat writes only the bounds its Episode stated and borrows the bounds
+  of the held Version (#629, ADR-0058). A repeat that states no start leaves the Edge with an
+  unknown start after an Erasure or a Retract Episode of the Episode that stated it. A bound the
+  repeat stated and the Version already had is its own and outlasts the Episode it matches. A bound
+  two Episodes stated stays while either remains. A start the repeat states over the borrowed one
+  outlasts the Episode it borrowed from. Each bound the Version can hold is stated and the rest are
+  left.
+- `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
+  borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
+  borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
+  order, and `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

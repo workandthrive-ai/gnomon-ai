@@ -1,18 +1,19 @@
 //! Borrowed bounds (ADR-0058, #598): `gnomon.write_edge_borrowing` takes a
 //! bound of a current Version from the Episodes that stated it, and records
-//! one bound statement for each, owned by that Episode. The Pipeline does not
-//! call it yet, so the tests call it through SQL as a caller does, and read
-//! the Edge through the Store before and after an Erasure or an Episode
-//! Retraction of the supplier.
+//! one bound statement for each, owned by that Episode. Most tests call it
+//! through SQL as a caller does, and read the Edge through the Store before
+//! and after an Erasure or an Episode Retraction of the supplier. The last
+//! two call it through `Transaction::write_edge_borrowing`, as the Pipeline's
+//! repeat does.
 
 #![allow(clippy::unwrap_used)]
 
 mod support;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EdgeVersion, EpisodeId, KindOf, MergeRule,
-    NewEdge, NewEpisode, NewKind, NewNode, NodeId, Patch, Precision, ROOT_EDGE_KIND,
-    ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime, VersionId,
+    AsOf, BorrowedBound, BorrowedBounds, Bound, BoundSide, BoundStatement, EdgeId, EdgeVersion,
+    EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, Patch, Precision,
+    ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -1299,4 +1300,58 @@ async fn a_latest_wins_statement_of_a_lower_authority_supplies_the_instant() {
     assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
     w.repeat(edge, e2, 2020).await;
     assert_eq!(w.borrowed().await, [(e3, "from".to_owned())]);
+}
+
+/// The typed call: `Transaction::write_edge_borrowing` borrows the start and
+/// leaves the end it states, and an Erasure of the supplier leaves the start
+/// unknown.
+#[tokio::test]
+async fn the_transaction_call_borrows_the_side_it_names() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), Some(2025))).await;
+    let version = w.version(edge, 2020).await;
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    tx.write_edge_borrowing(
+        edge,
+        &Patch::new(e2, span(None, Some(2024)), verb("works at")),
+        &BorrowedBounds {
+            start: Some(BorrowedBound {
+                version,
+                side: BoundSide::Start,
+            }),
+            end: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+    assert_eq!(w.valid_time(edge, 2020).await.to, Bound::At(at(2024)));
+}
+
+/// A borrow that names no side is refused by the Store, and the call leaves
+/// no write behind.
+#[tokio::test]
+async fn the_transaction_call_with_no_side_to_borrow_is_refused() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    let err = tx
+        .write_edge_borrowing(
+            edge,
+            &Patch::new(e2, span(Some(2019), None), verb("works at")),
+            &BorrowedBounds {
+                start: None,
+                end: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
 }

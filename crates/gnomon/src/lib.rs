@@ -75,9 +75,10 @@ pub use kind::{
     SAME_AS_KIND,
 };
 pub use node::{
-    AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, Citation, EndOfValidity,
-    EpisodeRetraction, NewNode, NodeEpisode, NodeId, NodeVersion, Patch, Precision, Retraction,
-    Statement, StatementKind, ValidTime, VersionId, WriteOutcome, WriteStatus,
+    AsOf, BorrowedBound, BorrowedBounds, Bound, BoundChange, BoundOutcome, BoundSide,
+    BoundStatement, Citation, EndOfValidity, EpisodeRetraction, NewNode, NodeEpisode, NodeId,
+    NodeVersion, Patch, Precision, Retraction, Statement, StatementKind, ValidTime, VersionId,
+    WriteOutcome, WriteStatus,
 };
 pub use resolution::{FullTextNameMatch, Mention, ResolutionCandidate, VectorNameMatch};
 pub use search::{

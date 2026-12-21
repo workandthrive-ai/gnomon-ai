@@ -328,6 +328,38 @@ pub struct BoundStatement {
     pub bound: Bound,
 }
 
+/// One bound of a write's Valid time that the Store takes from a current
+/// Version instead of the write stating it (ADR-0058).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
+pub struct BorrowedBound {
+    /// The current Version, of the write's Scope, whose bound is taken.
+    pub version: VersionId,
+    /// Which bound of that Version is taken. It may be the other side than the
+    /// one that takes it.
+    pub side: BoundSide,
+}
+
+/// The bounds of a write's Valid time that it borrows (ADR-0058). The Store
+/// works out which Episodes stated each instant, and records one borrowed
+/// bound for each, so erasing or retracting every one of them leaves the
+/// bound unstated. A side the write states itself is its own and is not
+/// borrowed. A bound the Version leaves unknown leaves nothing to borrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
+pub struct BorrowedBounds {
+    /// Where the write's start comes from, if it borrows it.
+    pub start: Option<BorrowedBound>,
+    /// Where the write's end comes from, if it borrows it.
+    pub end: Option<BorrowedBound>,
+}
+
 /// How the Store recorded a [`BoundStatement`] (ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

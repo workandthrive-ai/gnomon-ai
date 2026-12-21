@@ -2,16 +2,17 @@
 //! statements, Ends of validity and Retractions, Erasure of a Node, an Edge
 //! or a Scope, and a Version's statements and Citations.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use tokio_postgres::types::{ToSql, Type};
 
 use super::Transaction;
 use super::columns::{ColumnSource, Columns, only_row, scalar};
 use crate::{
-    BoundChange, BoundOutcome, BoundSide, BoundStatement, Citation, EdgeId, EndOfValidity,
-    EpisodeId, Error, GraphErasure, NewEdge, NewNode, NodeId, Patch, Retraction, Scope,
-    StatementKind, TenantId, ValidTime, VersionId, Versioned, WriteOutcome, WriteStatus,
+    BorrowedBound, BorrowedBounds, BoundChange, BoundOutcome, BoundSide, BoundStatement, Citation,
+    EdgeId, EndOfValidity, EpisodeId, Error, GraphErasure, NewEdge, NewNode, NodeId, Patch,
+    Retraction, Scope, StatementKind, TenantId, ValidTime, VersionId, Versioned, WriteOutcome,
+    WriteStatus,
 };
 
 /// One write of a batch: to a new Node or Edge, or to an existing one. Every
@@ -69,9 +70,23 @@ impl Transaction {
                     Versioned::Edge(EdgeId(scalar(&rows, "gnomon.create_edge")?))
                 }
             };
-            done.push((of, write_patch(self, of, patch, correct).await?));
+            done.push((of, write_patch(self, of, patch, correct, None).await?));
         }
         self.done(call, done)
+    }
+
+    /// An Edge write that takes the bounds `borrow` names from current
+    /// Versions, in this transaction's Tenant.
+    pub(super) async fn write_borrowing(
+        &mut self,
+        edge: EdgeId,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<WriteOutcome, Error> {
+        let call = self.call();
+        self.in_tenant(None)?;
+        let outcome = write_patch(self, Versioned::Edge(edge), patch, false, Some(borrow)).await?;
+        self.done(call, outcome)
     }
 
     pub(super) async fn state_bound_of(
@@ -290,6 +305,7 @@ async fn write_patch(
     of: Versioned,
     patch: &Patch,
     correct: bool,
+    borrow: Option<&BorrowedBounds>,
 ) -> Result<WriteOutcome, Error> {
     let id = of.id();
     let (from, to) = patch.valid_time.bounds();
@@ -304,32 +320,64 @@ async fn write_patch(
                 .collect(),
         )
     });
-    let function = if correct {
-        of.correct_function()
-    } else {
-        of.write_function()
+    let function = match (correct, borrow) {
+        (_, Some(_)) => "gnomon.write_edge_borrowing",
+        (true, None) => of.correct_function(),
+        (false, None) => of.write_function(),
     };
+    let borrow = borrow.map(borrow_argument);
+    let mut arguments: Vec<(&(dyn ToSql + Sync), Type)> = vec![
+        (&tx.tenant.0, Type::UUID),
+        (&id, Type::UUID),
+        (&patch.episode.0, Type::UUID),
+        (&from, Type::TIMESTAMPTZ),
+        (&from_precision, Type::TEXT),
+        (&to, Type::TIMESTAMPTZ),
+        (&to_precision, Type::TEXT),
+        (&values, Type::JSONB),
+        (&places, Type::JSONB),
+    ];
+    if let Some(borrow) = &borrow {
+        arguments.push((borrow, Type::JSONB));
+    }
+    let placeholders = (1..=arguments.len())
+        .map(|n| format!("${n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let rows = tx
         .query(
             &format!(
-                "select {} from {function}($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                "select {} from {function}({placeholders})",
                 WRITE_OUTCOME.join(", ")
             ),
-            &[
-                (&tx.tenant.0, Type::UUID),
-                (&id, Type::UUID),
-                (&patch.episode.0, Type::UUID),
-                (&from, Type::TIMESTAMPTZ),
-                (&from_precision, Type::TEXT),
-                (&to, Type::TIMESTAMPTZ),
-                (&to_precision, Type::TEXT),
-                (&values, Type::JSONB),
-                (&places, Type::JSONB),
-            ],
+            &arguments,
         )
         .await?;
     let row = only_row(&rows, function)?;
     write_outcome(&Columns::new(row, 0, &WRITE_OUTCOME, function))
+}
+
+/// The `borrow` argument of `gnomon.write_edge_borrowing`:
+/// `{"from": {"version": id, "side": "from" | "to"}, "to": {...}}`, with a
+/// key for each bound the write borrows.
+fn borrow_argument(borrow: &BorrowedBounds) -> Value {
+    let one = |bound: &BorrowedBound| {
+        json!({
+            "version": bound.version.0.to_string(),
+            "side": match bound.side {
+                BoundSide::Start => "from",
+                BoundSide::End => "to",
+            },
+        })
+    };
+    let mut argument = serde_json::Map::new();
+    if let Some(bound) = &borrow.start {
+        argument.insert("from".into(), one(bound));
+    }
+    if let Some(bound) = &borrow.end {
+        argument.insert("to".into(), one(bound));
+    }
+    Value::Object(argument)
 }
 
 /// The columns of a write, an End of validity or a Retraction, in the order

@@ -8,9 +8,9 @@ use super::columns::{ColumnSource, Columns};
 use super::graph::{Ending, Target};
 use super::node::{NEIGHBOUR_VERSION, node_version};
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, EdgeId, EdgeVersion, EndOfValidity, Error, GraphErasure,
-    NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime, VersionId,
-    Versioned, WriteOutcome,
+    AsOf, BorrowedBounds, BoundOutcome, BoundStatement, EdgeId, EdgeVersion, EndOfValidity, Error,
+    GraphErasure, NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime,
+    VersionId, Versioned, WriteOutcome,
 };
 
 /// Edge writes and statements.
@@ -40,6 +40,24 @@ impl Transaction {
             .writes(None, &[(Target::Edge(edge), patch)], false)
             .await?;
         Ok(done.remove(0).1)
+    }
+
+    /// As [`write_edge`](Self::write_edge), taking the bounds `borrow` names
+    /// from the current Versions it names instead of the patch stating them
+    /// (ADR-0058). The Store works out which Episodes stated each instant,
+    /// and records one borrowed bound for each. A side the patch states is its
+    /// own and is not borrowed, and a Version side that is unknown leaves
+    /// nothing to borrow. It fails with [`Error::InvalidWrite`] for a borrow
+    /// that names no side, a Version that is not a current Version of the
+    /// Edge's Scope, a bound that no Episode states, and a Valid time that
+    /// is empty.
+    pub async fn write_edge_borrowing(
+        &mut self,
+        edge: EdgeId,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<WriteOutcome, Error> {
+        self.write_borrowing(edge, patch, borrow).await
     }
 
     /// As [`Caller::write_edges`](crate::Caller::write_edges), in this
