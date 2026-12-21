@@ -1317,3 +1317,54 @@ fn an_edge_nothing_else_names_goes_with_its_writer() {
     assert!(!edge_remains(&c, &stored(&c), &gone, 0));
     assert!(edge_remains(&c, &stored(&c), &Erased::default(), 0));
 }
+
+/// The finding of #630 under ranked merge. The Store creates an Edge with a
+/// Contribution of `holds` of the Episode that wrote it, over all time
+/// (ADR-0007). A statement of a bound the Edge leaves unknown names that
+/// Contribution too, so one by an Episode of lower Authority is held whole
+/// (#182), and takes effect once the writer is erased. Episode 0 of Authority
+/// 1 wrote the Edge, and Episode 1 of Authority 0 writes it with no dates and
+/// repeats it stating days 1 to 16.
+#[test]
+fn a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge() {
+    let repeat_edge = |from, to| Tx::Restate {
+        node: 2,
+        episode: 1,
+        day: 0,
+        from,
+        to,
+    };
+    let c = Case {
+        rule: Rule::Ranked,
+        ..with_an_edge(vec![
+            Tx::Writes(vec![write(2, 1, None, None, A)]),
+            repeat_edge(Some(1), Some(16)),
+        ])
+    };
+    let c = Case {
+        episodes: vec![episode(0, 1, 1), episode(0, 3, 0)],
+        ..c
+    };
+    let s = stored(&c);
+    let at = |er: &Erased, d| read_at(&c, &s, er, 2, 2, d);
+    assert_eq!(elaborate(&c).0, [true, true]);
+    assert_eq!(at(&Erased::default(), 0), [(Name, "a")]);
+    assert_eq!(at(&Erased::default(), 20), [(Name, "a")]);
+    let writer_gone = Erased::default().erase_episode(0);
+    assert_eq!(at(&writer_gone, 0), []);
+    assert_eq!(at(&writer_gone, 1), [(Name, "a")]);
+    assert_eq!(at(&writer_gone, 16), []);
+    // With the writer of equal Authority, the statements take effect.
+    let even = Case {
+        episodes: vec![episode(0, 1, 0), episode(0, 3, 0)],
+        ..c.clone()
+    };
+    assert_eq!(
+        read_at(&even, &stored(&even), &Erased::default(), 2, 2, 0),
+        []
+    );
+    assert_eq!(
+        read_at(&even, &stored(&even), &Erased::default(), 2, 2, 1),
+        [(Name, "a")]
+    );
+}

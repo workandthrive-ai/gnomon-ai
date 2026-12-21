@@ -68,9 +68,16 @@ pub enum Side {
 pub enum Property {
     Name,
     Aliases,
+    /// The built-in property that says an Edge holds (ADR-0007). The model
+    /// stores only the Contribution of it that creates an Edge place
+    /// ([`elaborate`]). A write's own Contributions of it share the Episode
+    /// and the Valid time of the values the write states, so they change
+    /// nothing the model reads. No read returns it.
+    Holds,
 }
 
 impl Property {
+    /// The properties a read returns.
     pub const ALL: [Property; 2] = [Property::Name, Property::Aliases];
 }
 
@@ -529,6 +536,14 @@ pub fn runs(
     runs
 }
 
+/// The Episode that wrote the Edges of Scope `scope`: its first.
+fn writer(c: &Case, scope: usize) -> usize {
+    c.episodes
+        .iter()
+        .position(|e| e.scope == scope)
+        .unwrap_or(0)
+}
+
 /// Whether Edge `i` remains: not erased, nor its Scope or an endpoint, and a
 /// row still names it. The Episode that wrote it keeps it, and so does any
 /// Episode with a Contribution to it that remains: the Store deletes an Edge
@@ -537,11 +552,7 @@ pub fn edge_remains(c: &Case, s: &Stored, er: &Erased, i: usize) -> bool {
     let Some(edge) = c.edges.get(i) else {
         return false;
     };
-    let writer = c
-        .episodes
-        .iter()
-        .position(|e| e.scope == edge.scope)
-        .unwrap_or(0);
+    let writer = writer(c, edge.scope);
     let place = c
         .edge_places
         .iter()
@@ -939,12 +950,34 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
 }
 
 /// Whether the Store accepts each transaction, and what the whole sequence
-/// stores.
+/// stores. Each Edge place starts with the Contribution of `holds` that created
+/// it: of the Episode that wrote it, over all time, under the case's first
+/// rule. It states no value a read returns, but a statement of a bound the
+/// Edge leaves unknown names it, so under ranked merge an Episode of lower
+/// Authority than the writer's is held there (#182). It is stored at
+/// transaction 0, which no read of an Edge place before that transaction
+/// needs, since the Edge then holds no value.
 pub fn elaborate(c: &Case) -> (Vec<bool>, Stored) {
     let mut s = Stored {
         rule: c.rule,
         ..Stored::default()
     };
+    for (p, &i) in c.edge_places.iter().enumerate() {
+        let Some(edge) = c.edges.get(i) else { continue };
+        s.contributions.push(Contribution {
+            node: c.node_scopes.len() + p,
+            episode: writer(c, edge.scope),
+            property: Property::Holds,
+            value: Some("true"),
+            valid: ValidTime {
+                start: None,
+                stop: None,
+            },
+            tx: 0,
+            ord: 0,
+            rule: c.rule,
+        });
+    }
     let accepted = c
         .sequence
         .iter()

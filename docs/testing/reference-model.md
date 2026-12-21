@@ -100,7 +100,14 @@ and is never held, and a statement made by the same transaction is its own group
 
 A place of the model is a Node or an Edge, since the merge is the same. The Store borrows only for
 an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the model removes
-an Edge as the Store does, once no Episode with a Contribution to it remains.
+an Edge as the Store does, once no Episode with a Contribution to it remains. Each Edge place starts
+with the Contribution of `holds` that created it, of the first Episode of its Scope over all time,
+as the Store creates an Edge (ADR-0007). No read returns `holds`, but a statement of a bound the Edge
+leaves unknown names that Contribution too. Under ranked merge such a statement by an Episode of
+lower Authority than the writer's is held whole (#182) until the writer is erased or retracted, which
+`a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge` shows in the
+model and against the database. A long run of #630 found this as a disagreement: the model then
+left that Contribution out.
 
 ## How much 5,000 cases find
 
@@ -130,11 +137,7 @@ most cases. A repeat the Store refuses, because no Version holds at its day, rol
 counted as refused. The test stops stating the bounds of a repeat once its
 first statement leaves no value at its day, as the model does. `restate` of the Pipeline states
 the next bound on the stretch that holds no value there, and the Store refuses it; ADR-0058 does
-not decide that case, and #630 reports it. Under ranked merge the cases state no bound
-in a repeat, since a second case the comparison found, a repeat that states a start and an end over an
-Edge written with none, differs between the model and the Store; the ignored test
-`a_repeat_under_ranked_merge_states_a_start_over_an_unknown_one` holds it until a decision says
-which is wrong. The repeats still borrow under ranked merge. Before the first Erasure and after each, the test recomputes
+not decide that case, and #630 reports it. Repeats state bounds under either merge rule. Before the first Erasure and after each, the test recomputes
 the whole timeline of every remaining Node and Edge and fails if that changes a Version (ADR-0055).
 After each Erasure they run the same no-residue checks as the cases of writes alone
 ([Erasure](erasure.md)). They run 32 cases by default, and `GNOMON_ORACLE_CASES` sets that number:
@@ -243,6 +246,7 @@ fails one of its own tests or disagrees with the database, or it is accepted wit
 ([Mutation testing](mutation.md)).
 
 Precision, Correction, Retraction and `holds: null` are not modelled yet, nor is a repeat of a Node,
-which the Store does not borrow for. The
+which the Store does not borrow for. Of `holds`, the model has only the Contribution that creates an
+Edge place. The
 test's precision check, `support/bounds.rs`, stays outside the model and runs on cases of writes
 alone.

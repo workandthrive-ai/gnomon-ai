@@ -610,29 +610,8 @@ fn extended_case() -> impl Strategy<Value = Case> {
                 case.sequence.insert(place, tx);
                 inserted += 1;
             }
-            leave_statements_of_repeats_under_ranked_merge(&mut case);
             case
         })
-}
-
-/// A repeat that states a bound the Version does not have, under ranked merge,
-/// is left out of the cases: the model and the Store disagree on it, which
-/// is a finding of #630 that waits for a decision (see
-/// `a_repeat_under_ranked_merge_states_a_start_over_an_unknown_one`). Such a
-/// repeat borrows its bounds and states none, so the borrowing of ADR-0058
-/// is still compared under ranked merge.
-fn leave_statements_of_repeats_under_ranked_merge(case: &mut Case) {
-    let mut rule = case.rule;
-    for tx in &mut case.sequence {
-        match tx {
-            Tx::SetRule(r) => rule = *r,
-            Tx::Restate { from, to, .. } if rule == Rule::Ranked => {
-                *from = None;
-                *to = None;
-            }
-            _ => {}
-        }
-    }
 }
 
 /// A statement the extended generator puts among the transactions: an End of
@@ -1400,18 +1379,15 @@ async fn a_repeat_stops_when_its_start_leaves_no_version_at_its_day() {
     assert_eq!(ran[0], 1);
 }
 
-/// A finding of #630, shrunk from a long run. Under ranked merge, an Episode
-/// writes an Edge with no dates, then repeats it stating a start of day 1 and an
-/// end of day 16. The model applies both statements, as it does under
-/// latest-wins merge, where the Store agrees, so the Edge holds from day 1 to
-/// day 16. The Store accepts the statements and reads the Edge unchanged, with
-/// no start and no end. All the Contributions and statements are of one
-/// Episode, so none outranks another. A Node with two such Contributions and a
-/// statement in a transaction of its own agrees with the model. Which of the
-/// two is wrong is for the human to decide, so the test is ignored.
+/// A finding of #630, shrunk from a long run. Under ranked merge, Episode 1 of
+/// Authority 0 writes an Edge with no dates, then repeats it stating a start of
+/// day 1 and an end of day 16. Episode 0 of Authority 1 wrote the Edge, so the
+/// Edge has a Contribution of `holds` of Episode 0 over all time (ADR-0007).
+/// Each statement names that Contribution too, since it has the unknown bound,
+/// so it is held whole (#182) and the Edge reads unchanged. Once Episode 0 is
+/// erased the statements take effect.
 #[tokio::test]
-#[ignore = "a finding of #630: the Store leaves a bound unstated under ranked merge"]
-async fn a_repeat_under_ranked_merge_states_a_start_over_an_unknown_one() {
+async fn a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge() {
     let (db, store, tenant) = setup().await;
     let case = Case {
         rule: Rule::Ranked,
@@ -1435,10 +1411,16 @@ async fn a_repeat_under_ranked_merge_states_a_start_over_an_unknown_one() {
                 to: Some(16),
             },
         ],
-        erasures: vec![],
+        erasures: vec![Erasure::Episode(0)],
     };
-    let (wrong, _, _) = check(&db, &store, tenant, &case).await;
+    assert_eq!(edge_read(&case, 0, 2, 0), label("a"));
+    assert_eq!(edge_read(&case, 0, 2, 20), label("a"));
+    assert_eq!(edge_read(&case, 1, 2, 0), None);
+    assert_eq!(edge_read(&case, 1, 2, 1), label("a"));
+    assert_eq!(edge_read(&case, 1, 2, 16), None);
+    let (wrong, _, ran) = check(&db, &store, tenant, &case).await;
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(ran[0], 1);
 }
 
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
@@ -2448,6 +2430,7 @@ mod oracle {
         match p {
             Property::Name => name,
             Property::Aliases => aliases,
+            Property::Holds => "holds",
         }
     }
 
@@ -2562,6 +2545,7 @@ mod oracle {
                     let value = match p {
                         Property::Name => json!(v),
                         Property::Aliases => json!([v]),
+                        Property::Holds => json!(true),
                     };
                     (name(p, edge).to_string(), value)
                 })
