@@ -2216,6 +2216,34 @@ async fn a_borrowed_bound_two_episodes_state_stays_while_either_remains() {
     assert_eq!(w.corrections(edge).await, [(e2, ValidTime::UNKNOWN)]);
 }
 
+/// A Retract Episode of one of two suppliers leaves the bound the other
+/// stated in the listing, and a Retract Episode of the second leaves none:
+/// the listing hides the bounds of a retracted Episode and no other's.
+#[tokio::test]
+async fn a_retract_episode_of_one_of_two_suppliers_leaves_the_bound_the_other_stated() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2019, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    // Episode 3 states the same start.
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e3, span(Some(2018), None), Map::new()),
+        )
+        .await
+        .unwrap();
+    w.correct_both_sides(edge, e2, 2020).await;
+    w.caller().retract_episode(w.tenant, e1).await.unwrap();
+    assert_eq!(w.corrections(edge).await, [(e2, span(Some(2018), None))]);
+    w.caller().retract_episode(w.tenant, e3).await.unwrap();
+    assert_eq!(w.corrections(edge).await, [(e2, ValidTime::UNKNOWN)]);
+}
+
 /// The Edge needs a current Version over the Valid time the Correction
 /// replaces, and the bounds it borrows are that time, not the open bounds it
 /// stores.
@@ -2321,4 +2349,32 @@ async fn the_transaction_call_corrects_over_the_bounds_it_borrows() {
         .await
         .unwrap_err();
     assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
+}
+
+/// `list_statements` says what a Correction states and borrowed, and a real
+/// statement by another Episode that moves the bound where the Correction
+/// begins changes the Versions and not the row. E3 moves the end of the
+/// Version that stops where the Correction starts, and the Correction's
+/// Contributions, which begin there, start with it.
+#[tokio::test]
+async fn a_statement_that_moves_the_start_a_correction_states_does_not_change_the_listing() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    let v = w.version(edge, 2020).await;
+    w.correcting(edge, e2, (Some(2021), None), json!({ "to": side(v, "to") }))
+        .await
+        .unwrap();
+    assert_eq!(w.holds(edge, &[2020, 2022]).await, [2020]);
+    w.state(edge, e3, BoundSide::End, Bound::At(at(2022))).await;
+    assert_eq!(w.holds(edge, &[2020, 2022]).await, [2020]);
+    assert_eq!(w.valid_time(edge, 2020).await.to, Bound::At(at(2022)));
+    assert_eq!(
+        w.corrections(edge).await,
+        [(e2, span(Some(2021), Some(2025)))]
+    );
 }
