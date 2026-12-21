@@ -13,11 +13,11 @@ use std::time::Duration;
 use gnomon::model::{AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, StageReport, Timing};
 use gnomon::{
-    AsOf, Bound, EdgeId, EpisodeId, KindOf, NewKind, NodeId, Precision, Scope, StatementKind,
-    ValidTime, WriteStatus,
+    AsOf, Bound, EdgeId, EpisodeId, KindOf, NewKind, NodeId, Patch, Precision, Scope,
+    StatementKind, ValidTime, WriteStatus,
 };
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use support::erasure::{SCOPE, World, at};
 
 /// A bound as the reply states it: its value and its precision.
@@ -1227,11 +1227,14 @@ async fn a_correction_clipped_to_the_start_of_a_version_borrows_that_start() {
 
         undo(&w, b.old, erase).await;
 
-        // The new Edge's start is not the Correction's: it begins where the
-        // Version did, and no Episode states that now.
+        // No Episode states the Version's start now, and the Correction is
+        // left with the earlier one the new Edge's Episode stated.
         assert_eq!(
             stated_times(&w, b.owns).await,
-            [(StatementKind::Correction, ValidTime::UNKNOWN)],
+            [(
+                StatementKind::Correction,
+                ValidTime::since_bound(month(2023, 6))
+            )],
             "erase: {erase}"
         );
     }
@@ -1252,11 +1255,56 @@ async fn a_correction_clipped_to_both_bounds_of_a_version_borrows_both() {
 
         undo(&w, b.old, erase).await;
 
+        // What the new Edge's Episode stated is left.
+        let own = ValidTime {
+            from: month(2023, 6),
+            to: month(2025, 1),
+        };
         assert_eq!(
             stated_times(&w, b.owns).await,
-            [(StatementKind::Correction, ValidTime::UNKNOWN)],
+            [(StatementKind::Correction, own)],
             "erase: {erase}"
         );
+    }
+}
+
+/// Jo's Edge also held in 2020 and in 2026, as an older Episode stated. Once
+/// the Episode of the corrected Version is gone, the Correction covers what
+/// its own Episode stated and no more: from June 2023 to January 2025, so both
+/// periods stay. Where that Episode states no end, the Correction has none,
+/// and it replaces the later period (ADR-0058).
+#[tokio::test]
+async fn a_correction_left_without_its_suppliers_covers_only_what_its_episode_stated() {
+    for (to, later_stays) in [(("2025-01", "month"), true), (UNSTATED, false)] {
+        for erase in [true, false] {
+            let w = World::new().await;
+            let b = owned_since(&w, ValidTime::between(at(2024, 1, 1), at(2024, 6, 1))).await;
+            let older = w.episode(at(2020, 1, 1), None).await;
+            for y in [2020, 2026] {
+                let year = ValidTime::between(at(y, 1, 1), at(y + 1, 1, 1));
+                w.caller()
+                    .write_edge(w.tenant, b.owns, &Patch::new(older, year, Map::new()))
+                    .await
+                    .unwrap();
+            }
+            corrected(&w, &b, ("2023-06", "month"), to).await;
+            let held = async || {
+                let mut held = vec![];
+                for y in [2020, 2024, 2026] {
+                    held.push(holds(&w, b.owns, at(y, 3, 1)).await);
+                }
+                held
+            };
+            assert_eq!(held().await, [true, false, true], "{to:?}, erase: {erase}");
+
+            undo(&w, b.old, erase).await;
+
+            assert_eq!(
+                held().await,
+                [true, false, later_stays],
+                "{to:?}, erase: {erase}"
+            );
+        }
     }
 }
 
@@ -1368,9 +1416,10 @@ async fn a_correction_clipped_to_a_bound_two_episodes_stated_keeps_it_while_eith
 /// Jo owns Acme from 2024, as Episode `m` stated, and Kim owns Acme from 2022,
 /// as `c` stated. Sam owned Acme from June 2023: older than Jo's Edge, so it
 /// ends where that Version starts, and it contradicts Kim's Edge as wrong,
-/// over the time they share.
+/// over the time they share. `to` is the end Sam's Episode states.
 async fn an_older_edge_that_corrects_another(
     w: &World,
+    to: Stated,
 ) -> (EpisodeId, EdgeId, gnomon::pipeline::AddEpisodeResult) {
     let nodes = w.episode(at(2022, 1, 1), None).await;
     let account = |name| {
@@ -1399,6 +1448,7 @@ async fn an_older_edge_that_corrects_another(
         .await;
     let mut script = Script::new("unrelated");
     script.valid_from = ("2023-06", "month");
+    script.valid_to = to;
     script.labels_for = vec![
         ("Jo", "contradicts_and_ended"),
         ("Kim", "contradicts_and_wrong"),
@@ -1415,12 +1465,18 @@ async fn an_older_edge_that_corrects_another(
 
 /// A Correction reads the end its new Edge was given (#625): where the new
 /// Edge ends at the start of another Edge's Version, the Correction ends
-/// there too, and that end is borrowed from the Episode that stated it.
+/// there too, and that end is borrowed from the Episode that stated it. A
+/// later end the new Edge's Episode stated is the Correction's own under it.
 #[tokio::test]
 async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
-    for erase in [true, false] {
+    for (erase, to, own_end) in [
+        (true, UNSTATED, Bound::Unknown),
+        (false, UNSTATED, Bound::Unknown),
+        (true, ("2025-01", "month"), month(2025, 1)),
+        (false, ("2025-01", "month"), month(2025, 1)),
+    ] {
         let w = World::new().await;
-        let (m, kims, result) = an_older_edge_that_corrects_another(&w).await;
+        let (m, kims, result) = an_older_edge_that_corrects_another(&w, to).await;
         let older = written(&result).edges[0].0;
         assert_eq!(
             stated_times(&w, kims).await,
@@ -1436,8 +1492,8 @@ async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
 
         undo(&w, m, erase).await;
 
-        // Neither Edge's end is stated now, and the Correction states only
-        // the start the new Edge's Episode gave.
+        // No Episode states that end now. The new Edge has none, and the
+        // Correction has what the new Edge's Episode stated.
         assert_eq!(
             valid_time_at(&w, older, at(2023, 7, 1)).await.to,
             Bound::Unknown,
@@ -1449,7 +1505,7 @@ async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
                 StatementKind::Correction,
                 ValidTime {
                     from: month(2023, 6),
-                    to: Bound::Unknown
+                    to: own_end
                 }
             )],
             "erase: {erase}"

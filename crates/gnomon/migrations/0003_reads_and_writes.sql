@@ -2232,7 +2232,9 @@ create function gnomon.write_patch_as(
   -- the write takes from a current Version of the Scope instead of stating
   -- them (ADR-0058). Null for a write that borrows none. Only
   -- `gnomon.write_edge_borrowing` and `gnomon.correct_edge_borrowing` pass
-  -- one. A side the write states is its own and is not borrowed.
+  -- one. A side the write states is its own and is not borrowed, but for a
+  -- Correction, which borrows a narrower bound than the one it states and
+  -- keeps both.
   p_borrow jsonb default null
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -2331,7 +2333,7 @@ create function gnomon.write_patch_as(
 
     -- The bounds to borrow, read before the write changes anything. Each
     -- names a side of a current Version of the Scope, which may be one of
-    -- another Node or Edge. A side the write states itself is not borrowed.
+    -- another Node or Edge.
     if p_borrow is not null then
       if jsonb_typeof(p_borrow) <> 'object' or p_borrow = '{}'
         or exists (select from jsonb_each(p_borrow) b where b.key not in ('from', 'to'))
@@ -2367,10 +2369,23 @@ create function gnomon.write_patch_as(
       -- from an unknown start is unknown. The bound statement insert check
       -- refuses the borrowed bounds, with the bounds the write states, that
       -- leave an empty Valid time.
-      if p_valid_from is not null or v_from_at in ('-infinity', 'infinity') then
+      --
+      -- A side the write states is its own and is not borrowed (#628). A
+      -- Correction is the one exception (#624): it may state a wider bound
+      -- than the Version it was clipped to has. It then stores what it
+      -- states and borrows the narrower bound too, which applies on top while
+      -- a supplier stands, because a bound statement beats the bound its
+      -- Contribution stores. Once every supplier is gone the Correction
+      -- covers what its Episode stated, and not all time. A bound it states
+      -- at or inside the Version's is its own, and it borrows none there.
+      if v_from_at in ('-infinity', 'infinity')
+        or p_valid_from is not null and (p_kind is distinct from 'correction' or v_from_at <= vf)
+      then
         v_from_at := null;
       end if;
-      if p_valid_to is not null or v_to_at in ('-infinity', 'infinity') then
+      if v_to_at in ('-infinity', 'infinity')
+        or p_valid_to is not null and (p_kind is distinct from 'correction' or v_to_at >= vt)
+      then
         v_to_at := null;
       end if;
     end if;
@@ -2379,7 +2394,7 @@ create function gnomon.write_patch_as(
       -- The Correction replaces what the Edge holds over the Valid time the
       -- write ends up with, which includes the instants it borrows. The
       -- statement row below stores only the bounds the Episode stated, so a
-      -- borrowed side is open there.
+      -- borrowed side holds the wider bound it stated there, or is open.
       if not exists (
         select from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
@@ -2424,9 +2439,10 @@ create function gnomon.write_patch_as(
     )
     select array_agg(i.id) into v_new from inserted i;
 
-    -- The Contributions state no bound a side borrows. The bound statements
-    -- of the Episodes that stated the instant give it, and the recompute
-    -- covers the Valid time they leave.
+    -- The Contributions do not hold the instant a side borrows. They are open
+    -- there, or hold the wider bound a Correction states. The bound
+    -- statements of the Episodes that stated the instant give it, and the
+    -- recompute covers the Valid time they leave.
     if v_from_at is not null then
       perform gnomon.borrow_bound(
         p_tenant_id, v_scope, p_id, p_is_edge, v_new, 'from', v_from_at, v_rule, v_from_source);
@@ -2589,10 +2605,14 @@ create function gnomon.correct_edge(
 
 -- Records a Correction of an Edge, as `gnomon.correct_edge` does, and takes
 -- the bounds `p_borrow` names from the Episodes that stated them, as
--- `gnomon.write_edge_borrowing` does (ADR-0058, #624). The Correction's
--- statement row and Contributions store the bounds the call states, which are
--- open where a side is borrowed, and the Edge must have a current Version over
--- the Valid time the borrowed instants give.
+-- `gnomon.write_edge_borrowing` does (ADR-0058, #624), with one difference. A
+-- side the call states wider than the bound it names is stored as stated, and
+-- the named bound is borrowed too and applies on top while an Episode that
+-- stated it remains. So the Correction's statement row and Contributions store
+-- the bounds the call states and no others, and once every supplier is gone
+-- the Correction covers those, and is open on a side the call left unstated.
+-- The Edge must have a current Version over the Valid time the borrowed
+-- instants give.
 create function gnomon.correct_edge_borrowing(
   p_tenant_id uuid,
   p_edge_id uuid,
@@ -2621,7 +2641,8 @@ create function gnomon.correct_edge_borrowing(
 -- names no Version (see 0005). A statement lists the bounds its Episode
 -- stated, and each one it borrowed (ADR-0058) while an Episode that supplied
 -- it remains: an End of validity borrows its end, and a Correction may borrow
--- either bound. A retracted supplier's borrowed bound is left out, and an
+-- either bound. A borrowed bound is shown in place of a wider one the
+-- Correction's Episode stated on that side. A retracted supplier's borrowed bound is left out, and an
 -- Erasure has deleted an erased one's. Where several suppliers state the
 -- instant in different precisions it shows the finest, as the merge reads it.
 create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)

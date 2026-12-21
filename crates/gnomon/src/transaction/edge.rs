@@ -77,12 +77,16 @@ impl Transaction {
     }
 
     /// As [`correct_edge`](Self::correct_edge), taking the bounds `borrow`
-    /// names from the current Versions it names instead of the patch stating
-    /// them, as [`write_edge_borrowing`](Self::write_edge_borrowing) does
-    /// (ADR-0058). The Correction's statement and Contributions keep only the
-    /// bounds the patch states, so a borrowed side is open there and shows
-    /// the borrowed instant while an Episode that stated it remains. The Edge
-    /// needs a current Version over the Valid time the borrowed instants give.
+    /// names from the current Versions it names, as
+    /// [`write_edge_borrowing`](Self::write_edge_borrowing) does
+    /// (ADR-0058). Unlike that call, it also borrows on a side the patch states
+    /// a wider bound for. The Correction's statement and Contributions keep the
+    /// bounds the patch states, and a borrowed instant applies in their place
+    /// while an Episode that stated it remains. After that the Correction
+    /// covers what the patch states, and is open on a side it does not state.
+    /// A bound the patch states at or inside the one `borrow` names is its
+    /// own, and nothing is borrowed there. The Edge needs a current Version
+    /// over the Valid time the borrowed instants give.
     /// It fails with [`Error::InvalidWrite`] for a borrow that names no side,
     /// a Version that is not a current Version of the Edge's Scope, a bound
     /// that no Episode states, a Valid time that is empty, and an Edge with

@@ -23,13 +23,14 @@
   left. A new Edge that is older than the Edge it contradicts ends where that Edge's Version starts,
   and borrows that end: an Erasure or a Retract Episode of the Episode that stated the start leaves
   the older Edge with no end, the end stays while another Episode states the same start, and an end
-  the older Edge stated itself is its own and stays (#625). A Correction clipped to the held
-  Version borrows the start or the end it was clipped to, or both: an Erasure or a Retract Episode
-  of the Episode that stated it leaves the Correction without it and with the bounds its own
-  Episode stated. A bound the new Edge's Episode stated is the Correction's own, also where it
-  equals the Version's. A Version bound that is unknown is not borrowed. A bound that two Episodes
-  stated stays while either remains. A Correction clipped to the end the new Edge borrowed from
-  another Edge's Version borrows that end from that other Version too (#624).
+  the older Edge stated itself is its own and stays (#625). A Correction clipped to the held Version
+  borrows the start or the end it was clipped to, or both: an Erasure or a Retract Episode of the
+  Episode that stated it leaves the Correction with the bounds its own Episode stated, so it does
+  not reach the Edge's other periods outside them, and is open where that Episode stated none. A
+  bound the new Edge's Episode stated is the Correction's own, also where it equals the Version's or
+  is wider. A Version bound that is unknown is not borrowed. A bound that two Episodes stated stays
+  while either remains. A Correction clipped to the end the new Edge borrowed from another Edge's
+  Version borrows that end from that other Version too (#624).
 - `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
   borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
   borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
@@ -49,10 +50,12 @@
   stands, under latest-wins and under ranked merge, whichever Authority is higher. It stores no
   bound its Episode did not state, it needs a current Version over the borrowed instants and not
   over the open bounds it stores, and an Erasure or a Retract Episode of the supplier leaves it with
-  the bounds its Episode stated, whether the supplier or the Correction's own Episode goes first.
-  Its open stored bounds change no read while a supplier stands and no newer statement after, and
-  once every supplier is gone it replaces what an older Episode stated about another period, as an
-  End of validity does.
+  the bounds its Episode stated, whether the supplier or the Correction's own Episode goes first. A
+  wider bound its Episode stated is stored under the borrowed one and is left without the suppliers,
+  each side apart and under ranked merge too, and no other write borrows on a side it states. Its
+  open stored bounds change no read while a supplier stands and no newer statement after, and once
+  every supplier is gone it replaces what an older Episode stated about another period, as an End of
+  validity does.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

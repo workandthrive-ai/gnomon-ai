@@ -27,13 +27,14 @@
 //!   When `T` is `F` or `E` or after `E`, nothing is written.
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
 //!   share, which is from the later start to the earlier end. It writes
-//!   nothing when they share none. A bound the new Edge's Episode stated is
-//!   the Correction's own. A bound taken from the candidate's Version is
-//!   borrowed from it, and an end the new Edge was given where another Edge's
-//!   Version starts is borrowed from that other Version (ADR-0058): an Erasure
-//!   or a Retract Episode of every Episode that stated the bound leaves the
-//!   Correction without it. A bound the Version leaves unknown borrows
-//!   nothing.
+//!   nothing when they share none. The bounds the new Edge's Episode stated
+//!   are the Correction's own, also where they are wider than that. A bound
+//!   taken from the candidate's Version is borrowed from it, and an end the
+//!   new Edge was given where another Edge's Version starts is borrowed from
+//!   that other Version (ADR-0058): an Erasure or a Retract Episode of every
+//!   Episode that stated the bound leaves the Correction with the bound the
+//!   new Edge's Episode stated, or with none. A bound the Version leaves
+//!   unknown borrows nothing.
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
@@ -359,6 +360,9 @@ pub(super) struct Ended {
     /// The Valid time, which ends sooner when the Edge is the older of two
     /// Edges that cannot both be true.
     pub valid_time: ValidTime,
+    /// The end the Episode stated, which `valid_time` does not have when the
+    /// Edge ends sooner.
+    pub stated_end: Bound,
     /// The start of the other Edge's Version, when `valid_time` ends there
     /// and the Episode did not state that end itself. The Edge borrows its
     /// end from that Version: the instant is another Episode's statement, so
@@ -374,10 +378,12 @@ pub(super) async fn sooner_end(
     mut valid_time: ValidTime,
     episode: &Episode,
 ) -> Result<Ended, Error> {
+    let stated_end = valid_time.to;
     let mut borrowed_end = None;
     let Some(t) = start(valid_time.from) else {
         return Ok(Ended {
             valid_time,
+            stated_end,
             borrowed_end,
         });
     };
@@ -404,6 +410,7 @@ pub(super) async fn sooner_end(
     }
     Ok(Ended {
         valid_time,
+        stated_end,
         borrowed_end,
     })
 }
@@ -449,16 +456,17 @@ pub(super) async fn apply(
             }
             Label::ContradictsAndWrong => {
                 // The Correction's Valid time is from the later start to the
-                // earlier end. A bound the new Edge's Episode stated is its
-                // own. The Episode did not state any other, so the Correction
-                // borrows it from the Version it came from, and an Erasure or
-                // a Retract Episode of every Episode that stated it leaves
-                // the Correction without it (ADR-0058). That is the held
-                // Version, or, for an end `sooner_end` gave the new Edge, the
-                // other Edge's Version. Such an end is always before the held
-                // Version's: the other Version has started by the Reference
-                // time, and the held one ends after it. A bound the Version
-                // leaves unknown has nothing to borrow.
+                // earlier end. The bounds the new Edge's Episode stated are its
+                // own, and the write states them. Where the Valid time is
+                // clipped to a narrower bound, the Episode did not state that
+                // one, so the Correction borrows it from the Version it came
+                // from, and it applies while an Episode that stated it remains
+                // (ADR-0058). That is the held Version, or, for an end
+                // `sooner_end` gave the new Edge, the other Edge's Version.
+                // Such an end is always before the held Version's: the other
+                // Version has started by the Reference time, and the held one
+                // ends after it. A bound the Version leaves unknown has nothing
+                // to borrow.
                 let held = |side| BorrowedBound {
                     version: v.id,
                     side,
@@ -482,16 +490,8 @@ pub(super) async fn apply(
                     let mut values = Map::new();
                     values.insert("holds".into(), Value::Null);
                     let own = ValidTime {
-                        from: if start_borrow.is_some() {
-                            Bound::Unknown
-                        } else {
-                            lo
-                        },
-                        to: if end_borrow.is_some() {
-                            Bound::Unknown
-                        } else {
-                            hi
-                        },
+                        from: valid_time.from,
+                        to: ended.stated_end,
                     };
                     let patch = Patch::new(episode.id, own, values);
                     if start_borrow.is_some() || end_borrow.is_some() {

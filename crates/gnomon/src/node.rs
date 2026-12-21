@@ -347,7 +347,9 @@ pub struct BorrowedBound {
 /// works out which Episodes stated each instant, and records one borrowed
 /// bound for each, so erasing or retracting every one of them leaves the
 /// bound unstated. A side the write states itself is its own and is not
-/// borrowed. A bound the Version leaves unknown leaves nothing to borrow.
+/// borrowed, except by a Correction that states a wider bound
+/// ([`Transaction::correct_edge_borrowing`](crate::Transaction::correct_edge_borrowing)).
+/// A bound the Version leaves unknown leaves nothing to borrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
@@ -479,8 +481,9 @@ pub struct Statement {
     /// An End of validity borrows that end from the Episodes that stated it,
     /// and a Correction may borrow either bound
     /// ([`Transaction::correct_edge_borrowing`](crate::Transaction::correct_edge_borrowing),
-    /// ADR-0058). A borrowed bound is unknown once every one of those
-    /// Episodes is erased or retracted.
+    /// ADR-0058). Once every one of those Episodes is erased or retracted, a
+    /// borrowed bound is the wider one a Correction's own Episode stated, if
+    /// it stated one, and unknown otherwise.
     pub valid_time: ValidTime,
     /// When gnomon recorded the statement: when its transaction started.
     pub recorded_at: Timestamp,

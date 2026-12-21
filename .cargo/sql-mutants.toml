@@ -1973,7 +1973,7 @@ function = "gnomon.borrow_bound"
 operator = "drop term"
 original = "c.id <> all (p_contributions)"
 replacement = "true"
-reason = "Equivalent: a Contribution of this write has no bound at the instant it borrows. It states no bound on a side it borrows, and a bound it states on the other side lies beyond that instant, or the Valid time would be empty."
+reason = "Equivalent: a Contribution of this write has no bound at the instant it borrows. On a side it borrows it states no bound, or a Correction's wider one, and a bound it states on the other side lies beyond that instant, or the Valid time would be empty."
 
 [[accepted]]
 function = "gnomon.borrow_bound"

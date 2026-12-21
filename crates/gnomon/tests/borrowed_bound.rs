@@ -1972,10 +1972,22 @@ async fn an_ending_whose_end_another_episode_moved_keeps_the_move_without_its_su
 
 // A Correction that borrows (#624): `gnomon.correct_edge_borrowing` records
 // the Correction's statement over the bounds its Episode stated, which are open
-// where a side is borrowed, and checks the Version it replaces against the
-// borrowed instants.
+// where it stated none, and checks the Version it replaces against the borrowed
+// instants. A wider bound the Episode stated is kept under the borrowed one.
 
 impl World {
+    /// Undoes an Episode: by Erasure, or by Retract Episode.
+    async fn undo(&self, episode: EpisodeId, erase: bool) {
+        if erase {
+            self.erase(episode).await;
+        } else {
+            self.caller()
+                .retract_episode(self.tenant, episode)
+                .await
+                .unwrap();
+        }
+    }
+
     /// Calls `gnomon.correct_edge_borrowing` with a `holds: null` patch, the
     /// bounds the call states itself, as years, and the borrow argument.
     async fn correcting(
@@ -2271,6 +2283,197 @@ async fn a_bound_the_correcting_episode_states_is_its_own() {
 
     w.erase(e1).await;
     assert_eq!(w.corrections(edge).await, [(e2, span(Some(2021), None))]);
+}
+
+/// A wider bound the call states is the Correction's own too, stored on its
+/// statement and its Contributions, and the narrower bound it borrows applies
+/// on top while a supplier stands. Each side is judged apart: here one Episode
+/// supplies the start and another the end.
+#[tokio::test]
+async fn a_wider_bound_the_correcting_episode_states_is_left_once_the_suppliers_are_gone() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (older, e1, e2, e3) = (
+            w.episode(2015, 0).await,
+            w.episode(2019, 0).await,
+            w.episode(2020, 0).await,
+            w.episode(2019, 0).await,
+        );
+        let edge = w.edge(e1, span(Some(2018), None)).await;
+        w.state(edge, e3, BoundSide::End, Bound::At(at(2025))).await;
+        // Two periods an older Episode stated, one inside the wider bounds and
+        // one outside them.
+        for (from, to) in [(2026, 2027), (2032, 2033)] {
+            w.caller()
+                .write_edge(
+                    w.tenant,
+                    edge,
+                    &Patch::new(older, span(Some(from), Some(to)), verb("works at")),
+                )
+                .await
+                .unwrap();
+        }
+        let v = w.version(edge, 2020).await;
+        w.correcting(
+            edge,
+            e2,
+            (Some(2016), Some(2030)),
+            json!({ "from": side(v, "from"), "to": side(v, "to") }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            w.corrections(edge).await,
+            [(e2, span(Some(2018), Some(2025)))]
+        );
+        assert_eq!(
+            w.borrowed().await,
+            [(e1, "from".to_owned()), (e3, "to".to_owned())]
+        );
+        let years = [2017, 2020, 2026, 2032];
+        assert_eq!(w.holds(edge, &years).await, [2026, 2032]);
+
+        // The start goes with the Episode that stated it, and the end stays.
+        w.undo(e1, erase).await;
+        assert_eq!(
+            w.corrections(edge).await,
+            [(e2, span(Some(2016), Some(2025)))],
+            "erase: {erase}"
+        );
+        assert_eq!(w.holds(edge, &years).await, [2026, 2032]);
+
+        // Without the end's Episode too, the Correction covers what its own
+        // Episode stated, and the period outside that stays.
+        w.undo(e3, erase).await;
+        assert_eq!(
+            w.corrections(edge).await,
+            [(e2, span(Some(2016), Some(2030)))],
+            "erase: {erase}"
+        );
+        assert_eq!(w.holds(edge, &years).await, [2032], "erase: {erase}");
+    }
+}
+
+/// A side the correcting Episode states no bound for is open once its
+/// suppliers are gone, though it stated the other. A bound it states at the
+/// instant of the Version's is its own, and nothing is borrowed for it.
+#[tokio::test]
+async fn a_side_the_correcting_episode_leaves_unstated_is_open_without_its_suppliers() {
+    let w = World::new().await;
+    let (older, e1, e2) = (
+        w.episode(2017, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    w.another_stint(edge, older, 2030).await;
+    let v = w.version(edge, 2020).await;
+    w.correcting(
+        edge,
+        e2,
+        (Some(2018), None),
+        json!({ "from": side(v, "from"), "to": side(v, "to") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+    assert_eq!(w.holds(edge, &YEARS).await, [2030]);
+
+    w.erase(e1).await;
+    assert_eq!(w.corrections(edge).await, [(e2, span(Some(2018), None))]);
+    assert!(w.holds(edge, &YEARS).await.is_empty());
+}
+
+/// Both bounds the call states equal the Version's, so both are its own.
+#[tokio::test]
+async fn a_correction_that_states_the_bounds_it_names_borrows_neither() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    let v = w.version(edge, 2020).await;
+    let own = span(Some(2018), Some(2025));
+    w.correcting(
+        edge,
+        e2,
+        (Some(2018), Some(2025)),
+        json!({ "from": side(v, "from"), "to": side(v, "to") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.borrowed().await, []);
+    w.erase(e1).await;
+    assert_eq!(w.corrections(edge).await, [(e2, own)]);
+}
+
+/// Only a Correction borrows on a side it states. A repeat that states a wider
+/// bound and names the Version's keeps its own, as #628 has it.
+#[tokio::test]
+async fn a_write_that_is_no_correction_borrows_nothing_on_a_side_it_states() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    let v = w.version(edge, 2020).await;
+    w.borrowing(
+        edge,
+        e2,
+        (Some(2016), Some(2030)),
+        json!({ "from": side(v, "from"), "to": side(v, "to") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.borrowed().await, []);
+    assert_eq!(w.valid_time(edge, 2020).await, span(Some(2016), Some(2030)));
+}
+
+/// Under ranked merge the borrowed bound applies over the wider one the
+/// Correction states, whichever Authority is higher, and what the Correction
+/// states is left without the supplier: a period outside it stays.
+#[tokio::test]
+async fn under_ranked_merge_a_correction_keeps_its_wider_bounds_under_the_borrowed_ones() {
+    for (stated, correcting) in [(0, 5), (3, 3), (5, 0)] {
+        for erase in [true, false] {
+            let case = format!("{stated} against {correcting}, erase: {erase}");
+            let w = World::new().await;
+            w.ranked_kind().await;
+            let (older, e1, e2) = (
+                w.episode(2017, 0).await,
+                w.episode(2019, stated).await,
+                w.episode(2020, correcting).await,
+            );
+            let edge = w.edge_of("employs", e1, span(Some(2018), Some(2025))).await;
+            w.another_stint(edge, older, 2026).await;
+            let v = w.version(edge, 2020).await;
+            w.correcting(
+                edge,
+                e2,
+                (Some(2016), Some(2030)),
+                json!({ "from": side(v, "from"), "to": side(v, "to") }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                w.corrections(edge).await,
+                [(e2, span(Some(2018), Some(2025)))],
+                "{case}"
+            );
+            // A Correction of a lower Authority is held, and the Version stays.
+            let years = [2017, 2020, 2026, 2031];
+            let standing: &[i16] = if correcting < stated {
+                &[2020, 2026, 2031]
+            } else {
+                &[2026, 2031]
+            };
+            assert_eq!(w.holds(edge, &years).await, standing, "{case}");
+
+            w.undo(e1, erase).await;
+            assert_eq!(
+                w.corrections(edge).await,
+                [(e2, span(Some(2016), Some(2030)))],
+                "{case}"
+            );
+            assert_eq!(w.holds(edge, &years).await, [2031], "{case}");
+        }
+    }
 }
 
 /// A bound that stands while either of two Episodes states it: both are
