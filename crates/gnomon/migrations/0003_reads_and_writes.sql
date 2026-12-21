@@ -2352,18 +2352,14 @@ create function gnomon.write_patch_as(
           message = 'a borrowed bound names a side of a current Version of the Scope';
       end if;
       -- The instant a side takes, if it takes one: a Version's unknown bound
-      -- leaves nothing to borrow.
+      -- leaves nothing to borrow. The bound statement insert check refuses
+      -- the borrowed bounds, with the bounds the write states, that leave an
+      -- empty Valid time.
       if p_valid_from is not null or v_from_at = '-infinity' then
         v_from_at := null;
       end if;
       if p_valid_to is not null or v_to_at = 'infinity' then
         v_to_at := null;
-      end if;
-      -- The bounds taken with the bounds stated leave a Valid time.
-      if coalesce(v_from_at, vf) >= coalesce(v_to_at, vt) then
-        raise exception using errcode = '9GW01',
-          message = format('the Valid time [%s, %s) is empty',
-                           coalesce(v_from_at, vf), coalesce(v_to_at, vt));
       end if;
     end if;
 

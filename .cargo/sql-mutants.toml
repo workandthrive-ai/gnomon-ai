@@ -1985,6 +1985,13 @@ reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon
 [[accepted]]
 function = "gnomon.borrow_bound"
 operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
 original = "b.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key."
