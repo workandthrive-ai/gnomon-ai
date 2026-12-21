@@ -1309,7 +1309,10 @@ create function gnomon.admit_write(
 -- `gnomon.state_bound_of` apply it to the statements recorded under ranked
 -- merge, so they read a bound the same way. One recorded under recency merge
 -- ignores Authority and is never held, and the statements of one group all
--- record the same rule.
+-- record the same rule. It also lists the group of a borrowed bound whose
+-- supplier ranks below the Contribution's Episode. Each borrowed bound is a
+-- group of its own, and the three never hold one (ADR-0058), so that entry
+-- changes nothing.
 --
 -- It reads the Node's or Edge's bound statements by `versioned_id`, and
 -- each one's Contribution and the two Episodes by a keyed lookup, so its
@@ -2226,9 +2229,9 @@ create function gnomon.write_patch_as(
   p_kind text,
   -- {"from": {"version": id, "side": "from"|"to"}, "to": {...}}: the bounds
   -- the write takes from a current Version of the Scope instead of stating
-  -- them (ADR-0058). Null for a write that borrows none. Only a write that
-  -- is no Correction borrows. A side the write states is its own and is not
-  -- borrowed.
+  -- them (ADR-0058). Null for a write that borrows none. Only
+  -- `gnomon.write_edge_borrowing` passes one. A side the write states is its
+  -- own and is not borrowed.
   p_borrow jsonb default null
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -2359,13 +2362,14 @@ create function gnomon.write_patch_as(
           message = 'a borrowed bound names a side of a current Version of the Scope';
       end if;
       -- The instant a side takes, if it takes one: a Version's unknown bound
-      -- leaves nothing to borrow. The bound statement insert check refuses
-      -- the borrowed bounds, with the bounds the write states, that leave an
-      -- empty Valid time.
-      if p_valid_from is not null or v_from_at = '-infinity' then
+      -- leaves nothing to borrow, whichever side takes it, so an end taken
+      -- from an unknown start is unknown. The bound statement insert check
+      -- refuses the borrowed bounds, with the bounds the write states, that
+      -- leave an empty Valid time.
+      if p_valid_from is not null or v_from_at in ('-infinity', 'infinity') then
         v_from_at := null;
       end if;
-      if p_valid_to is not null or v_to_at = 'infinity' then
+      if p_valid_to is not null or v_to_at in ('-infinity', 'infinity') then
         v_to_at := null;
       end if;
     end if;
@@ -2487,7 +2491,7 @@ create function gnomon.write_edge(
 -- borrowed bound for each, so erasing or retracting every one of them leaves
 -- the bound unstated. A side the patch states itself is its own, stored on
 -- the write's Contributions, and is not borrowed. A Version side that is
--- unknown leaves nothing to borrow. It refuses a side that is neither "from"
+-- unknown leaves nothing to borrow, whichever side takes it. It refuses a side that is neither "from"
 -- nor "to", a Version that is not a current Version of the Scope, a bound
 -- that no Episode states and a Valid time that is empty.
 create function gnomon.write_edge_borrowing(

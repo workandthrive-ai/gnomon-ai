@@ -364,6 +364,10 @@ async fn a_retract_episode_of_the_supplier_does_the_same() {
     w.caller().retract_episode(w.tenant, e1).await.unwrap();
     assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
     assert_eq!(w.holds(edge, &YEARS).await, YEARS);
+    // An Erasure of the repeating Episode then takes the retracted
+    // supplier's borrowed bound with it.
+    w.erase(e2).await;
+    assert!(w.borrowed().await.is_empty());
 }
 
 #[tokio::test]
@@ -596,6 +600,43 @@ async fn an_unknown_bound_leaves_nothing_to_borrow() {
     w.repeat(edge, e2, 2020).await;
     assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
     assert_eq!(w.valid_time(edge, 2020).await, span(None, Some(2025)));
+}
+
+/// An unknown bound leaves nothing to borrow on the other side too: an end
+/// taken from an unknown start, and a start taken from an unknown end.
+#[tokio::test]
+async fn an_unknown_bound_leaves_nothing_to_borrow_on_the_other_side() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let no_start = w.edge(e1, span(None, Some(2025))).await;
+    let no_end = w.edge(e1, span(Some(2027), None)).await;
+    let (s, e) = (
+        w.version(no_start, 2020).await,
+        w.version(no_end, 2030).await,
+    );
+
+    let older = w.edge(e2, span(Some(2016), Some(2017))).await;
+    w.borrowing(
+        older,
+        e2,
+        (Some(2016), None),
+        json!({ "to": side(s, "from") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.valid_time(older, 2020).await, span(Some(2016), None));
+
+    let newer = w.edge(e2, span(Some(2026), Some(2030))).await;
+    w.borrowing(
+        newer,
+        e2,
+        (None, Some(2030)),
+        json!({ "from": side(e, "to") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.valid_time(newer, 2020).await, span(None, Some(2030)));
+    assert!(w.borrowed().await.is_empty());
 }
 
 /// A bound a Version holds can be an older Edge's end, taken from where
