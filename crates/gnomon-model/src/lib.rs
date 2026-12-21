@@ -930,11 +930,10 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             }
             // The ending states only its own instant. The end of the Version
             // is borrowed from the Episodes that stated it, which the Store
-            // works out before it stores the ending (ADR-0058).
+            // works out before it stores the ending (ADR-0058). Some Episode
+            // always did: a Version ends where a Contribution that counts has
+            // a bound, and that bound is its own or a statement's.
             let end = version_end(c, s, t, node, at).map(|e| (e, suppliers(c, s, t, node, e)));
-            if end.as_ref().is_some_and(|(_, from)| from.is_empty()) {
-                return false;
-            }
             let first = s.contributions.len();
             let valid = ValidTime {
                 start: Some(at),
