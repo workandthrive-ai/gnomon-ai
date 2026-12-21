@@ -810,3 +810,112 @@ async fn list_statements_reads_borrowed_bounds_by_keyed_probes() {
         assert_eq!(seen, expected, "with {settings:?}: {plans:#?}");
     }
 }
+
+/// Every merge looks for the Node's or Edge's Retractions with nothing left to
+/// retract (`gnomon.retractions_with_nothing_left`, #623). It reads that Node's
+/// statements, the Episodes behind each Retraction and their Episode
+/// Retractions by index probes of a few blocks, with and without nested loops,
+/// on analyzed tables that hold 10,000 Retractions of other Nodes and Edges,
+/// each with an Episode behind it that is retracted.
+#[tokio::test]
+async fn the_merge_finds_idle_retractions_by_keyed_probes() {
+    let w = World::new().await;
+    load_other_rows(&w, 5_000).await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         insert into gnomon.retracted_version_episode (
+           tenant_id, scope, statement_id, episode_id, episode_reference_time,
+           episode_recorded_at)
+         select tenant_id, scope, id, episode_id, now(), now() from gnomon.statement;
+         insert into gnomon.episode_retraction (tenant_id, scope, episode_id)
+         select tenant_id, scope, episode_id from gnomon.retracted_version_episode;",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let writer = w.episode(support::utc(2024, 1, 1), None).await;
+    let retracting = w.episode(support::utc(2024, 6, 1), None).await;
+    let account = w
+        .node(
+            "account",
+            writer,
+            ValidTime::UNKNOWN,
+            json!({ "plan": "basic" }),
+        )
+        .await;
+    let version = w
+        .caller()
+        .read_node(w.tenant, account, AsOf::current(support::utc(2024, 3, 1)))
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    w.caller()
+        .retract_node_version(
+            w.tenant,
+            account,
+            &Retraction {
+                episode: retracting,
+                version,
+            },
+        )
+        .await
+        .unwrap();
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+
+    for settings in ["", "set local enable_nestloop = off"] {
+        let plans = plans::of_rolled_back_write_under(
+            &w.db.name,
+            &w.claims(),
+            settings,
+            "select count(*) from gnomon.write_node(
+               $1, $2, $3, null, null, null, null, '{\"plan\": \"pro\"}', null)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&account.0, Type::UUID),
+                (&writer.0, Type::UUID),
+            ],
+        )
+        .await;
+        let mut seen = BTreeSet::new();
+        for plan in &plans {
+            let text = plan["explain"]["Query Text"].as_str().unwrap();
+            if !text.contains("s.kind = 'retraction'") {
+                continue;
+            }
+            let mut reads = vec![];
+            table_reads(
+                &plan["explain"]["Plan"],
+                &[
+                    "statement",
+                    "retracted_version_episode",
+                    "episode_retraction",
+                ],
+                &mut reads,
+            );
+            for read in reads {
+                assert!(
+                    read.blocks <= PROBE_BLOCKS,
+                    "with {settings:?}, a read of {} through {} touched {} blocks: {plan:#}",
+                    read.table,
+                    read.through,
+                    read.blocks,
+                );
+                seen.insert((read.table, read.through));
+            }
+        }
+        let expected: BTreeSet<_> = [
+            ("statement", "statement_versioned"),
+            (
+                "retracted_version_episode",
+                "retracted_version_episode_pkey",
+            ),
+            ("episode_retraction", "episode_retraction_pkey"),
+        ]
+        .map(|(table, index)| (table.to_owned(), index.to_owned()))
+        .into();
+        assert_eq!(seen, expected, "with {settings:?}: {plans:#?}");
+    }
+}

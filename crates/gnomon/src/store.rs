@@ -770,7 +770,10 @@ impl Caller<'_> {
 
     /// Records a Retraction of a current Version of a Node: what it stated
     /// was never true. The Version stops being current, and a read at an
-    /// earlier known-at instant still returns it.
+    /// earlier known-at instant still returns it. The Retraction states no
+    /// bound of its own: it borrows both bounds of the Version from the
+    /// Episodes that stated them, and once every Episode that cited the
+    /// Version is erased or retracted it counts for nothing (ADR-0058).
     pub async fn retract_node_version(
         &self,
         tenant: impl Into<Option<TenantId>>,

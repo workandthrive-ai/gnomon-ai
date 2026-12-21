@@ -460,7 +460,9 @@ pub enum StatementKind {
 }
 
 /// One Correction, End of validity or Retraction, with the Episode that made
-/// it. A statement that lost on Authority is held and listed all the same.
+/// it. A statement that lost on Authority is held and listed all the same, and
+/// so is a Retraction that counts for nothing because every Episode that cited
+/// its Version is retracted, until an Erasure deletes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Statement {
@@ -478,8 +480,9 @@ pub struct Statement {
     /// validity runs from the stated instant to the end of the Version it
     /// ended, and its end is unknown when the Version had none.
     ///
-    /// An End of validity borrows that end from the Episodes that stated it,
-    /// and a Correction may borrow either bound
+    /// An End of validity borrows that end from the Episodes that stated it, a
+    /// Retraction borrows both bounds of its Version, and a Correction may
+    /// borrow either bound
     /// ([`Transaction::correct_edge_borrowing`](crate::Transaction::correct_edge_borrowing),
     /// ADR-0058). Once every one of those Episodes is erased or retracted, a
     /// borrowed bound is the wider one a Correction's own Episode stated, if

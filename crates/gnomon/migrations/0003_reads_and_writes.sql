@@ -162,7 +162,10 @@
 --                     a current Version, for each property of that Version
 --                     and, for an Edge, `holds`. The Version is closed in
 --                     Recorded time and stays readable As-of before the
---                     Retraction.
+--                     Retraction. They state no bound: both are borrowed
+--                     from the Episodes that stated them. Once every Episode
+--                     that cited the Version is erased or retracted, they
+--                     count for nothing (ADR-0058).
 --
 -- Because a statement is a set of Contributions, ranked merge applies to it
 -- as it does to values: a statement from a lower-Authority Episode loses to
@@ -1287,6 +1290,41 @@ create function gnomon.admit_write(
   end
   $$;
 
+-- The Retractions of a Node or an Edge that have nothing left to retract by
+-- `p_at`: every Episode that cited the Version each one names, as
+-- `gnomon.retracted_version_episode` records them, is retracted by then. Such
+-- a Retraction counts for nothing (ADR-0058): its Contributions count in no
+-- merge, hold no group of bound statements, take no new one and supply no
+-- borrowed bound. That is how the Node or Edge reads once an Erasure of those
+-- Episodes has deleted it (see 0005).
+create function gnomon.retractions_with_nothing_left(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_at timestamptz
+) returns bigint[]
+  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select coalesce(array_agg(s.id), '{}')
+    from gnomon.statement s
+    -- An Episode behind the Version it retracts that still stands. Keyed
+    -- lateral lookups, which the planner does not turn into a join over the
+    -- whole of either table.
+    left join lateral (
+      select v.episode_id from gnomon.retracted_version_episode v
+      left join lateral (
+        select true as retracted from gnomon.episode_retraction r
+        where r.tenant_id = v.tenant_id and r.episode_id = v.episode_id
+          and r.recorded_at <= p_at
+        offset 0
+      ) r on true
+      where v.tenant_id = s.tenant_id and v.statement_id = s.id and r.retracted is null
+      limit 1
+    ) standing on true
+    where s.tenant_id = p_tenant_id and s.scope = p_scope and s.versioned_id = p_id
+      and s.kind = 'retraction' and standing.episode_id is null
+  $$;
+
 -- The groups of bound statements about a Node's or an Edge's Contributions
 -- that ranked merge holds at `p_at` (ADR-0007, #182). The statements one
 -- statement of a bound writes, one for each Contribution that gives the
@@ -1301,7 +1339,8 @@ create function gnomon.admit_write(
 --
 -- A Contribution of an Episode retracted by `p_at` holds no group: the
 -- merge no longer counts it (#258), so a group that names one is judged as
--- after an Erasure of the Episode (#256).
+-- after an Erasure of the Episode (#256). Nor does one of a Retraction with
+-- nothing left to retract (ADR-0058).
 -- Erasure deletes the bound statements about an erased Episode's
 -- Contributions, so the group loses that row and is judged again at the
 -- replay. Like the merge, this reads only the rows recorded by `p_at`.
@@ -1334,7 +1373,7 @@ create function gnomon.held_bound_groups(
       offset 0
     ) sa
     cross join lateral (
-      select c.tenant_id, c.episode_id from gnomon.contribution c
+      select c.tenant_id, c.episode_id, c.statement_id from gnomon.contribution c
       where c.tenant_id = b.tenant_id and c.id = b.contribution_id
       offset 0
     ) c
@@ -1349,6 +1388,8 @@ create function gnomon.held_bound_groups(
       and not exists (select from gnomon.episode_retraction r
                       where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
                         and r.recorded_at <= p_at)
+      and (c.statement_id is null or c.statement_id <> all (
+        (select gnomon.retractions_with_nothing_left(p_tenant_id, p_scope, p_id, p_at))::bigint[]))
   $$;
 
 -- The bound a Contribution has now, for the Contribution of a Node or of
@@ -1574,6 +1615,9 @@ create function gnomon.state_bound_of(
     -- group this call's statements form.
     v_held uuid[];
     v_group constant uuid := gnomon.uuid_v7();
+    -- The Retractions with nothing left to retract, whose Contributions the
+    -- merge leaves out.
+    v_idle bigint[];
     step record;
   begin
     if p_episode_id is null then
@@ -1603,6 +1647,7 @@ create function gnomon.state_bound_of(
         message = format('Version %s is not a current Version of %s %s', p_version_id, v_of, p_id);
     end if;
     v_held := gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t);
+    v_idle := gnomon.retractions_with_nothing_left(p_tenant_id, v_scope, p_id, t);
 
     v_earlier_at := case p_side when 'from' then v.valid_from else v.valid_to end;
     v_earlier_precision := case p_side
@@ -1637,7 +1682,8 @@ create function gnomon.state_bound_of(
     -- the bound statements of an Episode retracted by then, so a bound a
     -- retracted Episode stated does not hide the bound the Version has. It
     -- also leaves out every Contribution of that Episode, which the merge no
-    -- longer counts (#258), so none of them is stated again. It leaves out
+    -- longer counts (#258), so none of them is stated again, nor any of a
+    -- Retraction with nothing left to retract (ADR-0058). It leaves out
     -- the groups `gnomon.held_bound_groups` holds, as the merge does (#182),
     -- and judges each statement under the rule it recorded (ADR-0055). The
     -- order of the bound statements is the merge's: keep it in step with
@@ -1687,6 +1733,7 @@ create function gnomon.state_bound_of(
         and not exists (select from gnomon.episode_retraction r
                         where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
                           and r.recorded_at <= t)
+        and (c.statement_id is null or c.statement_id <> all (v_idle))
     ), stated as (
       select b.id, b.side from bounds b
       where b.bound_at = v_earlier_at
@@ -2129,9 +2176,11 @@ create trigger statement_check_insert before insert on gnomon.statement
 -- source counts as stating the instant when its own bound, or the bound
 -- statement the merge takes for it, is the instant, on either side, because
 -- a Version begins where a Contribution ends as well as where one begins
--- (see `gnomon.state_bound_of`). An Episode that supplied it on two
--- Contributions, or in two precisions, supplies one bound with the finest
--- precision. It refuses a bound that no Episode states.
+-- (see `gnomon.state_bound_of`). One of a retracted Episode, or of a
+-- Retraction with nothing left to retract, states nothing. An Episode that
+-- supplied the instant on two Contributions, or in two precisions, supplies
+-- one bound with the finest precision. It refuses a bound that no Episode
+-- states.
 create function gnomon.borrow_bound(
   p_tenant_id uuid,
   p_scope text,
@@ -2149,6 +2198,10 @@ create function gnomon.borrow_bound(
     t constant timestamptz := transaction_timestamp();
     -- The groups of the source's bound statements that a ranked merge holds.
     v_held constant uuid[] := gnomon.held_bound_groups(p_tenant_id, p_scope, p_source_id, t);
+    -- The source's Retractions with nothing left to retract, which supply
+    -- nothing.
+    v_idle constant bigint[] :=
+      gnomon.retractions_with_nothing_left(p_tenant_id, p_scope, p_source_id, t);
     n bigint;
   begin
     with counting as (
@@ -2158,6 +2211,7 @@ create function gnomon.borrow_bound(
         and not exists (select from gnomon.episode_retraction r
                         where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
                           and r.recorded_at <= t)
+        and (c.statement_id is null or c.statement_id <> all (v_idle))
     ), there as (
       select c.id, s.side, c.episode_id, c.episode_reference_time, c.episode_recorded_at,
              case s.side when 'from' then c.valid_from else c.valid_to end as own_at,
@@ -2637,12 +2691,14 @@ create function gnomon.correct_edge_borrowing(
 
 -- Lists the statements about a Node or an Edge, in the order they were
 -- recorded, with the Episode that made each. A statement that lost on
--- Authority is listed too: it is held. One whose Version an Erasure deleted
--- names no Version (see 0005). A statement lists the bounds its Episode
--- stated, and each one it borrowed (ADR-0058) while an Episode that supplied
--- it remains: an End of validity borrows its end, and a Correction may borrow
--- either bound. A borrowed bound is shown in place of a wider one the
--- Correction's Episode stated on that side. A retracted supplier's borrowed bound is left out, and an
+-- Authority is listed too: it is held. So is a Retraction with nothing left
+-- to retract after Retract Episode, until an Erasure deletes it. One whose
+-- Version an Erasure deleted names no Version (see 0005). A statement lists
+-- the bounds its Episode stated, and each one it borrowed (ADR-0058) while an
+-- Episode that supplied it remains: an End of validity borrows its end, a
+-- Retraction both its bounds, and a Correction may borrow either. A borrowed
+-- bound is shown in place of a wider one the Correction's Episode stated on
+-- that side. A retracted supplier's borrowed bound is left out, and an
 -- Erasure has deleted an erased one's. Where several suppliers state the
 -- instant in different precisions it shows the finest, as the merge reads it.
 create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
@@ -2784,13 +2840,14 @@ create constraint trigger community_citation_of_retracted_episode
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
 
--- An End of validity or a Retraction. An End of validity stores only its own
--- instant: it ends the Version that holds across it from that instant, and
--- borrows the end of that Version from the Episodes that stated it, one
--- borrowed bound for each, owned by that Episode (ADR-0058). Erasing or
--- retracting every one of them leaves the ending with no end, where it
--- covers all later time. A Retraction stores both bounds of the Version it
--- retracts, as it did.
+-- An End of validity or a Retraction. Each stores only what its own Episode
+-- stated, and borrows the rest from the Episodes that stated it, one borrowed
+-- bound for each, owned by that Episode (ADR-0058). An End of validity states
+-- its instant: it ends the Version that holds across it from then, and
+-- borrows the end of that Version. A Retraction states no bound: it borrows
+-- both bounds of the Version it names. Erasing or retracting every supplier
+-- of a bound leaves the statement unbounded on that side, where it covers all
+-- earlier or later time.
 create function gnomon.write_ending(
   p_tenant_id uuid,
   p_id uuid,
@@ -2814,12 +2871,10 @@ create function gnomon.write_ending(
     -- Contribution this call stores (ADR-0055).
     v_rule gnomon.merge_rule;
     v gnomon.version;
+    -- The start the statement states: an End of validity's instant, and none
+    -- for a Retraction. Neither states an end.
     sf timestamptz;
     sfp gnomon.time_precision;
-    -- The end the ending states itself, which is the end of the Version it
-    -- retracts for a Retraction, and none for an End of validity.
-    st timestamptz;
-    stp gnomon.time_precision;
     v_statement bigint;
     v_new bigint[];
     step record;
@@ -2854,10 +2909,8 @@ create function gnomon.write_ending(
         raise exception using errcode = '9GW01',
           message = format('Version %s is not a current Version of %s %s', p_version_id, v_of, p_id);
       end if;
-      sf := v.valid_from;
-      sfp := v.valid_from_precision;
-      st := v.valid_to;
-      stp := v.valid_to_precision;
+      sf := '-infinity';
+      sfp := 'unknown';
     else
       select * into v from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
@@ -2869,8 +2922,6 @@ create function gnomon.write_ending(
       end if;
       sf := v_at;
       sfp := v_precision;
-      st := 'infinity';
-      stp := 'unknown';
     end if;
 
     insert into gnomon.statement (
@@ -2880,7 +2931,7 @@ create function gnomon.write_ending(
     ) values (
       p_tenant_id, v_scope, case when not p_is_edge then p_id end,
       case when p_is_edge then p_id end, p_episode_id, p_kind, v.id,
-      sf, sfp, st, stp, v_reference_time, v_recorded_at
+      sf, sfp, 'infinity', 'unknown', v_reference_time, v_recorded_at
     ) returning id into v_statement;
 
     -- A Retraction records every Episode that cites the Version it retracts,
@@ -2907,7 +2958,7 @@ create function gnomon.write_ending(
       select p_tenant_id, v_scope,
              case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
              p_episode_id, x.property, 'null'::jsonb,
-             sf, sfp, st, stp, v_reference_time, v_recorded_at, v_statement,
+             sf, sfp, 'infinity', 'unknown', v_reference_time, v_recorded_at, v_statement,
              v_rule
       from (
         select k as property from jsonb_object_keys(v.props) k
@@ -2920,18 +2971,23 @@ create function gnomon.write_ending(
     )
     select array_agg(i.id) into v_new from inserted i;
 
-    -- The end of the Version an End of validity ends is not the ending's own:
-    -- it is borrowed from the Episodes that stated it, from the Node or Edge
-    -- itself. A Version with no end leaves nothing to borrow. The recompute
-    -- below covers to the end of the Version, as it did when the end was
-    -- copied.
-    if p_kind = 'end_of_validity' and v.valid_to <> 'infinity' then
+    -- The bounds the statement takes from its Version are not its own: they
+    -- are borrowed from the Episodes that stated them, from the Node or Edge
+    -- itself. An unknown start or an open end leaves nothing to borrow.
+    if p_kind = 'retraction' and v.valid_from <> '-infinity' then
+      perform gnomon.borrow_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, v_new, 'from', v.valid_from, v_rule, p_id);
+    end if;
+    if v.valid_to <> 'infinity' then
       perform gnomon.borrow_bound(
         p_tenant_id, v_scope, p_id, p_is_edge, v_new, 'to', v.valid_to, v_rule, p_id);
     end if;
 
+    -- The recompute covers what the statement does with the bounds it
+    -- borrowed: the whole of the Version a Retraction names.
     select * into step from gnomon.recompute_versions(
-      p_tenant_id, p_id, p_is_edge, sf, v.valid_to);
+      p_tenant_id, p_id, p_is_edge,
+      case when p_kind = 'retraction' then v.valid_from else v_at end, v.valid_to);
     status := case when step.changed then 'written' else 'unchanged' end;
     recorded_at := transaction_timestamp();
     versions := step.opened;
@@ -3172,6 +3228,9 @@ create function gnomon.merge_candidates(
     -- The groups of bound statements recorded under ranked merge that it
     -- holds whole (`gnomon.held_bound_groups`, #182).
     held_groups uuid[];
+    -- The Retractions with nothing left to retract by `p_at`, which the
+    -- merge leaves out (`gnomon.retractions_with_nothing_left`).
+    idle_retractions bigint[];
     candidates gnomon.merge_candidate[];
   begin
     select coalesce(array_agg(b.id), '{}') into ignored_bounds
@@ -3182,6 +3241,7 @@ create function gnomon.merge_candidates(
                     where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
                       and r.recorded_at <= t);
     held_groups := gnomon.held_bound_groups(p_tenant_id, v_scope, p_id, t);
+    idle_retractions := gnomon.retractions_with_nothing_left(p_tenant_id, v_scope, p_id, t);
 
     -- The Versions over the window, each with its Citations.
     --
@@ -3291,6 +3351,9 @@ create function gnomon.merge_candidates(
         and not exists (select from gnomon.episode_retraction r
                         where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
                           and r.recorded_at <= t)
+        -- Nor does one of a Retraction with nothing left to retract
+        -- (ADR-0058).
+        and (c.statement_id is null or c.statement_id <> all (idle_retractions))
     ), instants as materialized (
       -- The bounds of the Contributions and of the window, sorted, each with
       -- the precision a Version takes that starts or ends there (ADR-0008,

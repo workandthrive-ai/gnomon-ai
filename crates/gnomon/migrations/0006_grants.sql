@@ -475,6 +475,8 @@ grant execute on function gnomon.refuse_overtaken_write(uuid, text, uuid, boolea
   to gnomon_writer;
 grant execute on function gnomon.admit_write(uuid, uuid, boolean, uuid)
   to gnomon_writer;
+grant execute on function gnomon.retractions_with_nothing_left(uuid, text, uuid, timestamptz)
+  to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.held_bound_groups(uuid, text, uuid, timestamptz)
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.contribution_bound(uuid, bigint, text)
