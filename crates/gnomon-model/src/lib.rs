@@ -168,18 +168,6 @@ impl Case {
         self.node_scopes.len() + self.edge_places.len()
     }
 
-    /// The Scope of place `n`, or Scope 0 where there is none.
-    pub fn place_scope(&self, n: usize) -> usize {
-        match n.checked_sub(self.node_scopes.len()) {
-            None => self.node_scopes[n],
-            Some(i) => self
-                .edge_places
-                .get(i)
-                .and_then(|&k| self.edges.get(k))
-                .map_or(0, |e| e.scope),
-        }
-    }
-
     /// Episode `e`, or one of Scope 0 at time 0 where there is none.
     pub fn ep(&self, e: usize) -> Episode {
         self.episodes.get(e).copied().unwrap_or_default()
