@@ -102,11 +102,11 @@ A place of the model is a Node or an Edge, since the merge is the same. The Stor
 an Edge, so `Case::edge_places` names the Edges whose Versions a case writes, and the model removes
 an Edge as the Store does, once no Episode with a Contribution to it remains. Each Edge place starts
 with the Contribution of `holds` that created it, of the first Episode of its Scope over all time,
-as the Store creates an Edge (ADR-0007). No read returns `holds`, but a statement of a bound the Edge
-leaves unknown names that Contribution too. Under ranked merge such a statement by an Episode of
-lower Authority than the writer's is held whole (#182) until the writer is erased or retracted, which
-`a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge` shows in the
-model and against the database. A long run of #630 found this as a disagreement: the model then
+as the Store creates an Edge (ADR-0007). No read returns `holds`, but a statement of a bound the
+Edge leaves unknown names that Contribution too. Under ranked merge such a statement by an Episode
+of lower Authority than the writer's is held whole (#182) until the writer is erased or retracted,
+which `a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_the_edge` shows in
+the model and against the database. A long run of #630 found this as a disagreement: the model then
 left that Contribution out.
 
 ## How much 5,000 cases find
@@ -131,16 +131,17 @@ bound statements, writes to the Edges and repeats of an Edge's Version to the se
 have a Kind of their own that states a `label` and `tags`, the model's name and Aliases, since the
 Store reserves `name` and `aliases` for Nodes, and its merge rule follows the Nodes' Kind. A repeat
 is made through `Transaction::write_edge_borrowing` and `state_edge_bound`, in one transaction, as
-`restate` of the Pipeline does. The test reads each Edge as it reads each Node and compares it
-with the model's place for it. A write of an Edge before a repeat gives it a Version to repeat in
-most cases. A repeat the Store refuses, because no Version holds at its day, rolls back whole and is
-counted as refused. A repeat stops stating its bounds once its first statement leaves no value
-at its day, and keeps what it wrote so far: the model, the test and `restate` of the Pipeline all
-do this (#630). Stating the end on the stretch that holds no value there would be refused, and the
-whole repeat with it. Repeats state bounds under either merge rule. Before the first Erasure and after each, the test recomputes
-the whole timeline of every remaining Node and Edge and fails if that changes a Version (ADR-0055).
-After each Erasure they run the same no-residue checks as the cases of writes alone
-([Erasure](erasure.md)). They run 32 cases by default, and `GNOMON_ORACLE_CASES` sets that number:
+`restate` of the Pipeline does. The test reads each Edge as it reads each Node and compares it with
+the model's place for it. A write of an Edge before a repeat gives it a Version to repeat in most
+cases. A repeat the Store refuses, because no Version holds at its day, rolls back whole and is
+counted as refused. A repeat stops stating its bounds once its first statement leaves no value at
+its day, and keeps what it wrote so far: the model, the test and `restate` of the Pipeline all do
+this (#630). Stating the end on the stretch that holds no value there would be refused, and the
+whole repeat with it. Repeats state bounds under either merge rule. Before the first Erasure and
+after each, the test recomputes the whole timeline of every remaining Node and Edge and fails if
+that changes a Version (ADR-0055). After each Erasure they run the same no-residue checks as the
+cases of writes alone ([Erasure](erasure.md)). They run 32 cases by default, and
+`GNOMON_ORACLE_CASES` sets that number:
 
 ```sh
 GNOMON_ORACLE_CASES=300 cargo test -p gnomon --test erase_oracle \
@@ -162,8 +163,9 @@ An aimed statement cites an Episode not yet retracted, where its Node's Scope ha
 validity never comes first in the sequence, so there is always a read to aim at. The generator's
 runs are left out of the time in the model that the test prints. A run with `GNOMON_ORACLE_CASES`
 set to 32 or more fails unless at least half of the Ends of validity were accepted and some were
-refused, at least half of the repeats were accepted, and one case in ten stores a borrowed bound. A default run, as in CI, only prints the tally, since at 32 cases the share would
-fall short by chance in about one run in ten thousand.
+refused, at least half of the repeats were accepted, and one case in ten stores a borrowed bound. A
+default run, as in CI, only prints the tally, since at 32 cases the share would fall short by chance
+in about one run in ten thousand.
 
 ## The compute step against the model
 

@@ -495,11 +495,13 @@ pub(super) async fn restate(
         // A start stated first can move the Version past the Episode's
         // Reference time. The Edge may then hold no value there, as where
         // another Episode wrote it with none: a stretch the repeat did not
-        // repeat, whose bound would be refused as empty or move another
-        // Episode's Version. The repeat stops there (#630). Its write and the
-        // statements before stay, and the rest are not applied. A repeat of
-        // an Edge with no value, which every Edge of a registered Kind is,
-        // has no value to lose, so only a Version that does not hold stops it.
+        // repeat, where the Store can refuse the next bound as empty and the
+        // whole write with it. The repeat stops there (#630). Its write and
+        // the statements before stay, and the rest are not applied. A
+        // Version that holds another verb does not stop it. A repeat of an
+        // Edge with no value, which every Edge of a registered Kind is, has
+        // no value to lose: its stretches hold equal values and merge, so
+        // only a Version that does not hold stops it.
         let v = match tx.read_edge(edge, as_of).await? {
             Some(v) if !states_a_value || !v.values.is_empty() => v,
             _ => break,

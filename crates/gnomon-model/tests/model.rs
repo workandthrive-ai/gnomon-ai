@@ -1368,3 +1368,28 @@ fn a_ranked_statement_over_an_unknown_bound_is_held_by_the_episode_that_wrote_th
         [(Name, "a")]
     );
 }
+
+/// A repeat stops once the start it states leaves no value at its day (#630),
+/// as `restate` of the Pipeline does. Episode 0 states `[1, 7)`, and Episode 1
+/// repeats it at day 1 stating days 6 to 8. The start moves the Version to day
+/// 6, so nothing holds at day 1, and the end of day 8 is not stated: stating it
+/// there would refuse the whole repeat. The repeat and its start stay.
+#[test]
+fn a_repeat_stops_when_its_start_leaves_no_value_at_its_day() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(7), A)]),
+            repeat(1, 1, Some(6), Some(8)),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true]);
+    assert_eq!(read(&c, 2, 5), []);
+    assert_eq!(read(&c, 2, 6), [(Name, "a")]);
+    assert_eq!(read(&c, 2, 7), []);
+    // The start is Episode 1's own statement, and the end it borrowed goes
+    // with Episode 0.
+    assert_eq!(read_erased(&c, 2, 6, 0), [(Name, "a")]);
+    assert_eq!(read_erased(&c, 2, 5, 0), []);
+    assert_eq!(read_erased(&c, 2, 20, 0), [(Name, "a")]);
+}
