@@ -258,13 +258,16 @@ impl World {
     }
 
     /// The Episodes that own a borrowed bound statement of the side, with the
-    /// precision of each, sorted by Episode.
+    /// precision of each, in the order they were recorded. Their IDs do not
+    /// give that order: two made in one millisecond differ in random bits.
     async fn borrowed_precisions(&self, side: &str) -> Vec<(EpisodeId, String)> {
         let admin = self.db.admin().await;
         admin
             .query_typed(
-                "select distinct episode_id, bound_precision::text from gnomon.bound_statement
-                 where borrowed and side = $1 order by episode_id",
+                "select episode_id, bound_precision::text from gnomon.bound_statement
+                 where borrowed and side = $1
+                 group by episode_recorded_at, episode_id, bound_precision
+                 order by episode_recorded_at, bound_precision",
                 &[(&side, Type::TEXT)],
             )
             .await
@@ -315,14 +318,18 @@ impl World {
             .unwrap();
     }
 
-    /// The Episodes that own a borrowed bound statement, and its side. Each
-    /// Contribution of the write that borrowed has a row for each of them.
+    /// The Episodes that own a borrowed bound statement, and its side, in the
+    /// order the Episodes were recorded, as in
+    /// [`World::borrowed_precisions`]. Each Contribution of the write that
+    /// borrowed has a row for each of them.
     async fn borrowed(&self) -> Vec<(EpisodeId, String)> {
         let admin = self.db.admin().await;
         admin
             .query_typed(
-                "select distinct episode_id, side from gnomon.bound_statement
-                 where borrowed order by episode_id, side",
+                "select episode_id, side from gnomon.bound_statement
+                 where borrowed
+                 group by episode_recorded_at, episode_id, side
+                 order by episode_recorded_at, side",
                 &[],
             )
             .await
