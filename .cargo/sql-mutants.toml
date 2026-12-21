@@ -1980,14 +1980,14 @@ function = "gnomon.borrow_bound"
 operator = "drop term"
 original = "r.tenant_id = c.tenant_id"
 replacement = "true"
-reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+reason = "Equivalent: the join also matches the Episode's ID, and the policy of gnomon_writer, the role the write runs as, repeats the Tenant term on episode_retraction. An Episode ID is unique only within a Tenant, because record_episode_with_id takes one from the caller."
 
 [[accepted]]
 function = "gnomon.borrow_bound"
 operator = "drop term"
 original = "r.tenant_id = b.tenant_id"
 replacement = "true"
-reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon.uuid_v7(), and an Episode Retraction's foreign key carries its Episode's Tenant."
+reason = "Equivalent: the join also matches the Episode's ID, and the policy of gnomon_writer, the role the write runs as, repeats the Tenant term on episode_retraction. An Episode ID is unique only within a Tenant, because record_episode_with_id takes one from the caller."
 
 [[accepted]]
 function = "gnomon.borrow_bound"
