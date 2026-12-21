@@ -1270,15 +1270,12 @@ async fn a_ranked_repeat_of_a_repeat_finds_the_supplier_through_the_borrowed_bou
     assert_eq!(w.rows_holding(2019).await, 0);
 }
 
-/// A Version of another Scope is no Version to borrow from, even for a
-/// caller that can read both Scopes.
-#[tokio::test]
-async fn a_version_of_another_scope_is_refused() {
-    const OTHER: &str = "billing";
-    let w = World::new().await;
-    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
-    let edge = w.edge(e1, span(Some(2019), Some(2025))).await;
+/// The other Scope the tests below write a Version in.
+const OTHER: &str = "billing";
 
+/// A current Version of an Edge in another Scope, which the Tenant's worker
+/// of that Scope wrote.
+async fn a_version_of_another_scope(w: &World) -> VersionId {
     let elsewhere = w.store.as_worker(w.tenant, Scope::new(OTHER), None);
     let e3 = elsewhere
         .record_episode(&NewEpisode {
@@ -1320,12 +1317,22 @@ async fn a_version_of_another_scope_is_refused() {
         )
         .await
         .unwrap();
-    let v = elsewhere
+    elsewhere
         .read_edge(w.tenant, there, AsOf::current(at(2020)))
         .await
         .unwrap()
         .unwrap()
-        .id;
+        .id
+}
+
+/// A Version of another Scope is no Version to borrow from, even for a
+/// caller that can read both Scopes.
+#[tokio::test]
+async fn a_version_of_another_scope_is_refused() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2019), Some(2025))).await;
+    let v = a_version_of_another_scope(&w).await;
 
     let claims = json!({
         "role": "authenticated",
@@ -1467,6 +1474,82 @@ async fn the_transaction_call_with_no_side_to_borrow_is_refused() {
         .await
         .unwrap_err();
     assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
+}
+
+/// A new Edge that borrows its end from a Version of another Edge, as the
+/// Pipeline's older Edge does (#625): the Store call takes a Version of
+/// another Edge of the Scope, and an Erasure of the Episode that stated the
+/// instant leaves the new Edge with no end.
+#[tokio::test]
+async fn a_new_edge_borrows_its_end_from_the_start_of_another_edge() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let newer = w.edge(e1, span(Some(2019), None)).await;
+    let version = w.version(newer, 2020).await;
+    let ends = w.episode(2000, 0).await;
+    let (source, target) = (w.node(ends).await, w.node(ends).await);
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    let (older, _) = tx
+        .create_edge_borrowing(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: ROOT_EDGE_KIND.into(),
+                source,
+                target,
+            },
+            &Patch::new(e2, span(Some(2016), None), verb("works at")),
+            &BorrowedBounds {
+                start: None,
+                end: Some(BorrowedBound {
+                    version,
+                    side: BoundSide::Start,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(w.holds(older, &YEARS).await, [2016, 2018]);
+    assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+
+    w.erase(e1).await;
+    assert_eq!(w.holds(older, &YEARS).await, YEARS);
+    assert_eq!(w.rows_holding(2019).await, 0);
+}
+
+/// A Version of another Scope is refused for a new Edge as for an existing
+/// one, and the Edge is not created.
+#[tokio::test]
+async fn a_new_edge_cannot_borrow_from_a_version_of_another_scope() {
+    let w = World::new().await;
+    let e2 = w.episode(2020, 0).await;
+    let version = a_version_of_another_scope(&w).await;
+    let ends = w.episode(2000, 0).await;
+    let (source, target) = (w.node(ends).await, w.node(ends).await);
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    let err = tx
+        .create_edge_borrowing(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: ROOT_EDGE_KIND.into(),
+                source,
+                target,
+            },
+            &Patch::new(e2, span(Some(2016), None), verb("works at")),
+            &BorrowedBounds {
+                start: None,
+                end: Some(BorrowedBound {
+                    version,
+                    side: BoundSide::Start,
+                }),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
+    assert!(w.borrowed().await.is_empty());
 }
 
 // ---------------------------------------------------------------------------

@@ -20,16 +20,21 @@
   repeat stated and the Version already had is its own and outlasts the Episode it matches. A bound
   two Episodes stated stays while either remains. A start the repeat states over the borrowed one
   outlasts the Episode it borrowed from. Each bound the Version can hold is stated and the rest are
-  left.
+  left. A new Edge that is older than the Edge it contradicts ends where that Edge's Version starts,
+  and borrows that end: an Erasure or a Retract Episode of the Episode that stated the start leaves
+  the older Edge with no end, the end stays while another Episode states the same start, and an end
+  the older Edge stated itself is its own and stays (#625).
 - `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
   borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
   borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
-  order, and `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes. Its
-  last tests are for the End of validity (#622), which borrows the end of the Version it ends from
-  the Episodes that stated it: erasing or retracting the Episode that stated the end, or the one
-  that wrote the Version, leaves the ending open-ended and no row keeps the instant, a ranked merge
-  never holds the borrowed end, a Node's ending borrows the same way, and `list_statements` shows
-  the borrowed end only while a supplier remains.
+  order, `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes, and
+  `Transaction::create_edge_borrowing`, the call that creates the older Edge with an end borrowed from
+  a Version of another Edge (#625). A Version of another Scope is refused for a new Edge as for an
+  existing one. Its last tests are for the End of validity (#622), which borrows the end of the
+  Version it ends from the Episodes that stated it: erasing or retracting the Episode that stated
+  the end, or the one that wrote the Version, leaves the ending open-ended and no row keeps the
+  instant, a ranked merge never holds the borrowed end, a Node's ending borrows the same way, and
+  `list_statements` shows the borrowed end only while a supplier remains.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an
