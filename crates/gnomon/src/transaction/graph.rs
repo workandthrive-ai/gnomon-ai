@@ -108,6 +108,20 @@ impl Transaction {
         self.done(call, outcome)
     }
 
+    /// An Edge Correction that takes the bounds `borrow` names from current
+    /// Versions, in this transaction's Tenant.
+    pub(super) async fn correct_borrowing(
+        &mut self,
+        edge: EdgeId,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<WriteOutcome, Error> {
+        let call = self.call();
+        self.in_tenant(None)?;
+        let outcome = write_patch(self, Versioned::Edge(edge), patch, true, Some(borrow)).await?;
+        self.done(call, outcome)
+    }
+
     pub(super) async fn state_bound_of(
         &mut self,
         of: Versioned,
@@ -340,7 +354,8 @@ async fn write_patch(
         )
     });
     let function = match (correct, borrow) {
-        (_, Some(_)) => "gnomon.write_edge_borrowing",
+        (true, Some(_)) => "gnomon.correct_edge_borrowing",
+        (false, Some(_)) => "gnomon.write_edge_borrowing",
         (true, None) => of.correct_function(),
         (false, None) => of.write_function(),
     };
@@ -376,7 +391,8 @@ async fn write_patch(
     write_outcome(&Columns::new(row, 0, &WRITE_OUTCOME, function))
 }
 
-/// The `borrow` argument of `gnomon.write_edge_borrowing`:
+/// The `borrow` argument of `gnomon.write_edge_borrowing` and
+/// `gnomon.correct_edge_borrowing`:
 /// `{"from": {"version": id, "side": "from" | "to"}, "to": {...}}`, with a
 /// key for each bound the write borrows.
 fn borrow_argument(borrow: &BorrowedBounds) -> Value {

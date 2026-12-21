@@ -1961,3 +1961,364 @@ async fn an_ending_whose_end_another_episode_moved_keeps_the_move_without_its_su
         assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
     }
 }
+
+// A Correction that borrows (#624): `gnomon.correct_edge_borrowing` records
+// the Correction's statement over the bounds its Episode stated, which are open
+// where a side is borrowed, and checks the Version it replaces against the
+// borrowed instants.
+
+impl World {
+    /// Calls `gnomon.correct_edge_borrowing` with a `holds: null` patch, the
+    /// bounds the call states itself, as years, and the borrow argument.
+    async fn correcting(
+        &self,
+        edge: EdgeId,
+        episode: EpisodeId,
+        stated: (Option<i16>, Option<i16>),
+        borrow: Value,
+    ) -> Result<(), tokio_postgres::Error> {
+        let from = stated.0.map(|y| at(y).to_string());
+        let to = stated.1.map(|y| at(y).to_string());
+        self.raw
+            .query_typed(
+                "select status from gnomon.correct_edge_borrowing($1, $2, $3, $4::timestamptz, null,
+                     $5::timestamptz, null, $6::jsonb, null, $7::jsonb)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&edge.0, Type::UUID),
+                    (&episode.0, Type::UUID),
+                    (&from, Type::TEXT),
+                    (&to, Type::TEXT),
+                    (&json!({ "holds": null }).to_string(), Type::TEXT),
+                    (&borrow.to_string(), Type::TEXT),
+                ],
+            )
+            .await
+            .map(|_| ())
+    }
+
+    /// A Correction that borrows both sides of the Version held at `year`.
+    async fn correct_both_sides(&self, edge: EdgeId, episode: EpisodeId, year: i16) {
+        let v = self.version(edge, year).await;
+        self.correcting(
+            edge,
+            episode,
+            (None, None),
+            json!({ "from": side(v, "from"), "to": side(v, "to") }),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The Corrections of an Edge, in order, as the Episode that made each and
+    /// the Valid time it lists.
+    async fn corrections(&self, edge: EdgeId) -> Vec<(EpisodeId, ValidTime)> {
+        self.caller()
+            .list_edge_statements(self.tenant, edge)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == StatementKind::Correction)
+            .map(|s| (s.episode, s.valid_time))
+            .collect()
+    }
+
+    /// Writes "works at" over `from` to `to` as another period of the Edge.
+    async fn another_stint(&self, edge: EdgeId, episode: EpisodeId, from: i16) {
+        self.caller()
+            .write_edge(
+                self.tenant,
+                edge,
+                &Patch::new(episode, span(Some(from), None), verb("works at")),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// While every Episode stands, a Correction that borrows reads and lists as one
+/// that states the Version's Valid time itself, and it leaves another period of
+/// the Edge as it was.
+#[tokio::test]
+async fn while_every_episode_stands_a_borrowing_correction_reads_as_a_copy() {
+    let w = World::new().await;
+    let (e1, e2, e3, e4) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+        w.episode(2022, 0).await,
+    );
+    let (copied, borrowed) = (
+        w.edge(e1, span(Some(2018), Some(2025))).await,
+        w.edge(e1, span(Some(2018), Some(2025))).await,
+    );
+    for edge in [copied, borrowed] {
+        w.another_stint(edge, e4, 2030).await;
+    }
+    let held = w.read(copied, 2020).await.unwrap();
+    let mut nothing = Map::new();
+    nothing.insert("holds".into(), Value::Null);
+    w.caller()
+        .correct_edge(w.tenant, copied, &Patch::new(e2, held.valid_time, nothing))
+        .await
+        .unwrap();
+    w.correct_both_sides(borrowed, e3, 2020).await;
+
+    for y in YEARS {
+        let (a, b) = (w.read(copied, y).await, w.read(borrowed, y).await);
+        assert_eq!(
+            a.map(|v| (v.valid_time, v.values, v.uncertain)),
+            b.map(|v| (v.valid_time, v.values, v.uncertain)),
+            "{y}"
+        );
+    }
+    // The Correction ends where the Version did, so the later stint holds.
+    assert_eq!(w.holds(borrowed, &YEARS).await, [2030]);
+    assert_eq!(
+        w.corrections(copied).await,
+        [(e2, span(Some(2018), Some(2025)))]
+    );
+    assert_eq!(
+        w.corrections(borrowed).await,
+        [(e3, span(Some(2018), Some(2025)))]
+    );
+    assert_eq!(
+        w.borrowed().await,
+        [(e1, "from".to_owned()), (e1, "to".to_owned())]
+    );
+}
+
+/// The Correction's open stored bounds widen nothing while its suppliers stand,
+/// and nothing a newer Episode wrote after. Once every supplier is gone the
+/// Correction covers the time its own Episode stated, which is all of it, and
+/// replaces what an older Episode wrote about another period: the Erasure
+/// consequence of ADR-0058, which the End of validity and the Retraction share.
+#[tokio::test]
+async fn the_stored_open_bounds_widen_no_read_until_the_suppliers_are_gone() {
+    let w = World::new().await;
+    let (older, e1, e2, newer) = (
+        w.episode(2017, 0).await,
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2022, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    // Two stints of the Edge, one stated before the Correction and one after.
+    w.another_stint(edge, older, 2030).await;
+    w.correct_both_sides(edge, e2, 2020).await;
+    assert_eq!(w.holds(edge, &YEARS).await, [2030]);
+    w.another_stint(edge, newer, 2040).await;
+    assert_eq!(w.holds(edge, &[2030, 2040]).await, [2030, 2040]);
+
+    w.erase(e1).await;
+    // The older stint is replaced by the Correction, which now covers all
+    // time. The newer one is not.
+    assert_eq!(w.holds(edge, &[2020, 2030, 2040]).await, [2040]);
+}
+
+/// An Erasure of the Episode that stated both bounds leaves the Correction
+/// with the bounds its own Episode stated, which are none, and no row keeps an
+/// instant the erased Episode stated.
+#[tokio::test]
+async fn erasing_the_supplier_leaves_a_borrowing_correction_without_its_bounds() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    w.correct_both_sides(edge, e2, 2020).await;
+    assert_eq!(
+        w.corrections(edge).await,
+        [(e2, span(Some(2018), Some(2025)))]
+    );
+
+    w.erase(e1).await;
+    assert_eq!(w.corrections(edge).await, [(e2, ValidTime::UNKNOWN)]);
+    assert_eq!(w.rows_holding(2018).await, 0);
+    assert_eq!(w.rows_holding(2025).await, 0);
+    assert!(w.borrowed().await.is_empty());
+    // An Erasure of the Correction's Episode leaves nothing of it.
+    w.erase(e2).await;
+    assert!(w.corrections(edge).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_retract_episode_of_the_supplier_does_the_same_to_a_borrowing_correction() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    w.correct_both_sides(edge, e2, 2020).await;
+    w.caller().retract_episode(w.tenant, e1).await.unwrap();
+    assert_eq!(w.corrections(edge).await, [(e2, ValidTime::UNKNOWN)]);
+    // An Erasure of the Correction's Episode then takes the retracted
+    // supplier's borrowed bounds with it.
+    w.erase(e2).await;
+    assert!(w.borrowed().await.is_empty());
+}
+
+/// A side the call states is the Correction's own, and stays when the Episode
+/// that stated the Version's side is erased.
+#[tokio::test]
+async fn a_bound_the_correcting_episode_states_is_its_own() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    let v = w.version(edge, 2020).await;
+    // The call states a start of its own and names the Version's.
+    w.correcting(
+        edge,
+        e2,
+        (Some(2021), None),
+        json!({ "from": side(v, "from"), "to": side(v, "to") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+    assert_eq!(
+        w.corrections(edge).await,
+        [(e2, span(Some(2021), Some(2025)))]
+    );
+
+    w.erase(e1).await;
+    assert_eq!(w.corrections(edge).await, [(e2, span(Some(2021), None))]);
+}
+
+/// A bound that stands while either of two Episodes states it: both are
+/// suppliers, and the Store finds them.
+#[tokio::test]
+async fn a_borrowed_bound_two_episodes_state_stays_while_either_remains() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2019, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    // Episode 3 states the same start.
+    w.caller()
+        .write_edge(
+            w.tenant,
+            edge,
+            &Patch::new(e3, span(Some(2018), None), Map::new()),
+        )
+        .await
+        .unwrap();
+    w.correct_both_sides(edge, e2, 2020).await;
+    assert_eq!(
+        w.borrowed().await,
+        [
+            (e1, "from".to_owned()),
+            (e1, "to".to_owned()),
+            (e3, "from".to_owned())
+        ]
+    );
+    w.erase(e1).await;
+    assert_eq!(w.corrections(edge).await, [(e2, span(Some(2018), None))]);
+    w.erase(e3).await;
+    assert_eq!(w.corrections(edge).await, [(e2, ValidTime::UNKNOWN)]);
+}
+
+/// The Edge needs a current Version over the Valid time the Correction
+/// replaces, and the bounds it borrows are that time, not the open bounds it
+/// stores.
+#[tokio::test]
+async fn a_correction_that_borrows_needs_a_version_over_the_instants_it_borrows() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2018), Some(2020))).await;
+    let other = w.edge(e3, span(Some(2030), Some(2035))).await;
+    let v = w.version(other, 2030).await;
+    let message = refusal(
+        w.correcting(
+            edge,
+            e2,
+            (None, None),
+            json!({ "from": side(v, "from"), "to": side(v, "to") }),
+        )
+        .await,
+    );
+    assert!(message.contains("no current Version over"), "{message}");
+    assert!(w.corrections(edge).await.is_empty());
+    assert!(w.borrowed().await.is_empty());
+    assert_eq!(w.holds(edge, &YEARS).await, [2018]);
+
+    // A Version that overlaps what the borrowed instants name is corrected.
+    let v = w.version(edge, 2018).await;
+    w.correcting(
+        edge,
+        e2,
+        (None, Some(2021)),
+        json!({ "from": side(v, "from") }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        w.corrections(edge).await,
+        [(e2, span(Some(2018), Some(2021)))]
+    );
+}
+
+/// A Version side that is unknown leaves nothing to borrow, so the Correction
+/// is open there and no bound is recorded.
+#[tokio::test]
+async fn a_correction_borrows_nothing_from_an_unknown_side() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), None)).await;
+    w.correct_both_sides(edge, e2, 2020).await;
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+    assert_eq!(w.corrections(edge).await, [(e2, span(Some(2018), None))]);
+    assert!(w.holds(edge, &YEARS).await.is_empty());
+}
+
+/// The typed call: `Transaction::correct_edge_borrowing` borrows the end it
+/// names and leaves the start it states.
+#[tokio::test]
+async fn the_transaction_call_corrects_over_the_bounds_it_borrows() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let edge = w.edge(e1, span(Some(2018), Some(2025))).await;
+    let version = w.version(edge, 2020).await;
+    let mut nothing = Map::new();
+    nothing.insert("holds".into(), Value::Null);
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    tx.correct_edge_borrowing(
+        edge,
+        &Patch::new(e2, span(Some(2021), None), nothing.clone()),
+        &BorrowedBounds {
+            start: None,
+            end: Some(BorrowedBound {
+                version,
+                side: BoundSide::End,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        w.corrections(edge).await,
+        [(e2, span(Some(2021), Some(2025)))]
+    );
+    assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+
+    w.erase(e1).await;
+    assert_eq!(w.corrections(edge).await, [(e2, span(Some(2021), None))]);
+
+    // A borrow that names no side is refused.
+    let mut tx = w.caller().transaction(w.tenant).await.unwrap();
+    let err = tx
+        .correct_edge_borrowing(
+            edge,
+            &Patch::new(e2, span(Some(2021), None), nothing),
+            &BorrowedBounds {
+                start: None,
+                end: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
+}

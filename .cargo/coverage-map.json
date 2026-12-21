@@ -3675,9 +3675,15 @@
     "gnomon.correct_edge": [
       "crates/gnomon/tests/add_episode_contradiction.rs",
       "crates/gnomon/tests/add_episode_verb.rs",
+      "crates/gnomon/tests/borrowed_bound.rs",
       "crates/gnomon/tests/retract_episode.rs",
       "crates/gnomon/tests/untrusted_episode.rs",
       "crates/gnomon/tests/writable_scopes.rs"
+    ],
+    "gnomon.correct_edge_borrowing": [
+      "crates/gnomon/tests/add_episode_contradiction.rs",
+      "crates/gnomon/tests/borrowed_bound.rs",
+      "crates/gnomon/tests/scope_locks.rs"
     ],
     "gnomon.correct_node": [
       "crates/gnomon/tests/erase_episode.rs",
@@ -4621,6 +4627,7 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
+      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs"
@@ -4638,6 +4645,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/erase_oracle.rs",
       "crates/gnomon/tests/precision.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/ranked_merge.rs",
       "crates/gnomon/tests/recorded_merge_rule.rs",
       "crates/gnomon/tests/retract_episode.rs",
@@ -4845,6 +4853,7 @@
     "gnomon.erase_node": [
       "crates/gnomon-server/tests/http.rs",
       "crates/gnomon-server/tests/mcp.rs",
+      "crates/gnomon/tests/borrowed_bound.rs",
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/embedding_stage.rs",
       "crates/gnomon/tests/erase_graph.rs",
@@ -6041,6 +6050,7 @@
       "crates/gnomon/tests/concurrent_writers.rs",
       "crates/gnomon/tests/erase_episode.rs",
       "crates/gnomon/tests/erase_graph.rs",
+      "crates/gnomon/tests/query_plans.rs",
       "crates/gnomon/tests/retract_episode.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/statements.rs",

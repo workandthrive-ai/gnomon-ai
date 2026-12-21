@@ -714,8 +714,9 @@ async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
     assert_eq!(deletes, expected);
 }
 
-/// What `gnomon.list_statements` reads to find the end an End of validity
-/// borrowed (#622): the statement's Contributions by `contribution_statement`
+/// What `gnomon.list_statements` reads to find the bounds a statement
+/// borrowed, the end of an End of validity (#622) and either bound of a
+/// Correction (#624): the statement's Contributions by `contribution_statement`
 /// and their bound statements by `bound_statement_contribution`, each a probe
 /// of a few blocks, with and without nested loops, on analyzed tables that
 /// hold 10,000 rows of each kind of other Nodes and Edges. Under row-level

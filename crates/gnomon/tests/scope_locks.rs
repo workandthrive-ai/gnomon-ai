@@ -210,6 +210,15 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             patch("correct_edge", edge, r#"{"share": 3}"#),
         ),
         (
+            "correct_edge_borrowing",
+            None,
+            format!(
+                "select gnomon.correct_edge_borrowing('{t}', '{edge}', '{e}', null, null, null, \
+                 null, '{{\"share\": 4}}', '{{}}', \
+                 '{{\"from\": {{\"version\": \"{edge_version}\", \"side\": \"from\"}}}}')"
+            ),
+        ),
+        (
             "retract_version",
             None,
             format!("select gnomon.retract_version('{t}', '{a}', false, '{f}', '{version}')"),

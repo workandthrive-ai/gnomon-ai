@@ -950,14 +950,7 @@ async fn write(
         }
         let ended = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row).await?;
         let valid_time = ended.valid_time;
-        contradict::apply(
-            &mut tx,
-            plan,
-            valid_time,
-            episode_row,
-            allow_source_retractions,
-        )
-        .await?;
+        contradict::apply(&mut tx, plan, &ended, episode_row, allow_source_retractions).await?;
         if plan.same.is_some() {
             continue;
         }

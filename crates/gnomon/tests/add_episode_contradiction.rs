@@ -37,6 +37,9 @@ struct Script {
     edge: (usize, usize, &'static str),
     /// The label for every pair the model is asked about.
     label: &'static str,
+    /// A label for the pairs whose existing statement contains the text, in
+    /// place of `label`.
+    labels_for: Vec<(&'static str, &'static str)>,
 }
 
 impl Script {
@@ -48,6 +51,7 @@ impl Script {
             valid_to: ("", "unknown"),
             edge: (0, 1, "owns"),
             label,
+            labels_for: Vec::new(),
         }
     }
 
@@ -98,9 +102,22 @@ impl ModelClient for Script {
         } else if request.schema["properties"].get("labels").is_some() {
             // The pairs are numbered from 0 in the input.
             let input = &request.messages[0].text;
-            let pairs = input.matches("\"pair\":").count();
-            let labels: Vec<Value> = (0..pairs)
-                .map(|pair| json!({ "pair": pair, "label": self.label }))
+            let listed: Vec<Value> = input
+                .split_once("The pairs:\n")
+                .and_then(|(_, pairs)| serde_json::from_str(pairs).ok())
+                .unwrap_or_default();
+            let labels: Vec<Value> = listed
+                .iter()
+                .enumerate()
+                .map(|(pair, listed)| {
+                    let existing = listed["existing"].as_str().unwrap_or_default();
+                    let label = self
+                        .labels_for
+                        .iter()
+                        .find(|(text, _)| existing.contains(text))
+                        .map_or(self.label, |(_, label)| label);
+                    json!({ "pair": pair, "label": label })
+                })
                 .collect();
             json!({ "labels": labels })
         } else {
@@ -1134,4 +1151,308 @@ async fn an_older_edge_stays_ended_while_another_episode_states_the_start_it_bor
     w.erase(second).await;
     let held = valid_time_at(&w, older, at(2023, 7, 1)).await;
     assert_eq!(held.to, Bound::Unknown, "no Episode states it now");
+}
+
+/// The Correction a `contradicts_and_wrong` Episode writes to Jo's Edge: the
+/// Valid time it lists, by what the Episode `old` stated and what the new Edge
+/// states (`from` and `to`).
+async fn corrected(
+    w: &World,
+    b: &Before,
+    from: Stated,
+    to: Stated,
+) -> (gnomon::pipeline::AddEpisodeResult, Vec<ValidTime>) {
+    let mut script = Script::new("contradicts_and_wrong");
+    script.valid_from = from;
+    script.valid_to = to;
+    let result = run(w, &script.arc(), &defaults(), "Sam owns Acme.").await;
+    let listed = stated_times(w, b.owns)
+        .await
+        .into_iter()
+        .map(|(kind, vt)| {
+            assert_eq!(kind, StatementKind::Correction);
+            vt
+        })
+        .collect();
+    (result, listed)
+}
+
+#[tokio::test]
+async fn a_correction_clipped_to_the_end_of_a_version_borrows_that_end() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::between(at(2023, 1, 1), at(2024, 6, 1))).await;
+        let (result, listed) = corrected(&w, &b, ("2024-03", "month"), UNSTATED).await;
+
+        // While every Episode stands, the Correction ends where the Version did.
+        let both = ValidTime {
+            from: month(2024, 3),
+            to: instant(2024, 6, 1),
+        };
+        assert_eq!(listed, [both], "erase: {erase}");
+
+        undo(&w, b.old, erase).await;
+
+        // The Episode that stated the end is gone, and the new Edge's Episode
+        // stated only the start.
+        let alone = ValidTime {
+            from: month(2024, 3),
+            to: Bound::Unknown,
+        };
+        assert_eq!(
+            stated_times(&w, b.owns).await,
+            [(StatementKind::Correction, alone)],
+            "erase: {erase}"
+        );
+        assert_eq!(
+            statements(&w, b.owns).await,
+            [(StatementKind::Correction, result.episode)],
+            "erase: {erase}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_correction_clipped_to_the_start_of_a_version_borrows_that_start() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::since(at(2024, 1, 1))).await;
+        let (_, listed) = corrected(&w, &b, ("2023-06", "month"), UNSTATED).await;
+
+        assert_eq!(
+            listed,
+            [ValidTime::since_bound(instant(2024, 1, 1))],
+            "erase: {erase}"
+        );
+
+        undo(&w, b.old, erase).await;
+
+        // The new Edge's start is not the Correction's: it begins where the
+        // Version did, and no Episode states that now.
+        assert_eq!(
+            stated_times(&w, b.owns).await,
+            [(StatementKind::Correction, ValidTime::UNKNOWN)],
+            "erase: {erase}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_correction_clipped_to_both_bounds_of_a_version_borrows_both() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::between(at(2024, 1, 1), at(2024, 6, 1))).await;
+        let (_, listed) = corrected(&w, &b, ("2023-06", "month"), ("2025-01", "month")).await;
+
+        let clipped = ValidTime {
+            from: instant(2024, 1, 1),
+            to: instant(2024, 6, 1),
+        };
+        assert_eq!(listed, [clipped], "erase: {erase}");
+
+        undo(&w, b.old, erase).await;
+
+        assert_eq!(
+            stated_times(&w, b.owns).await,
+            [(StatementKind::Correction, ValidTime::UNKNOWN)],
+            "erase: {erase}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_correction_keeps_the_bounds_the_new_edges_episode_stated() {
+    // Each case: the Version the Edge holds, what the new Edge states, and
+    // the Correction, which the Erasure of the Version's Episode leaves as it
+    // is.
+    let cases: [(&str, ValidTime, Stated, Stated, ValidTime); 3] = [
+        (
+            "the new Edge states both bounds inside the Version",
+            ValidTime::since(at(2023, 1, 1)),
+            ("2024-03", "month"),
+            ("2024-04", "month"),
+            ValidTime {
+                from: month(2024, 3),
+                to: month(2024, 4),
+            },
+        ),
+        (
+            "both start together, so the start is the new Edge's",
+            ValidTime::since(at(2024, 3, 1)),
+            ("2024-03", "month"),
+            UNSTATED,
+            ValidTime::since_bound(month(2024, 3)),
+        ),
+        (
+            "both end together, so the end is the new Edge's",
+            ValidTime::between(at(2023, 1, 1), at(2024, 6, 1)),
+            ("2024-03", "month"),
+            ("2024-06", "month"),
+            ValidTime {
+                from: month(2024, 3),
+                to: month(2024, 6),
+            },
+        ),
+    ];
+    for (case, candidate, from, to, expected) in cases {
+        for erase in [true, false] {
+            let w = World::new().await;
+            let b = owned_since(&w, candidate).await;
+            let (_, listed) = corrected(&w, &b, from, to).await;
+            assert_eq!(listed, [expected], "{case}, erase: {erase}");
+
+            undo(&w, b.old, erase).await;
+
+            assert_eq!(
+                stated_times(&w, b.owns).await,
+                [(StatementKind::Correction, expected)],
+                "{case}, erase: {erase}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_correction_clipped_to_a_version_with_no_end_borrows_no_end() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::since(at(2023, 1, 1))).await;
+        let (_, listed) = corrected(&w, &b, ("2024-03", "month"), UNSTATED).await;
+        let expected = ValidTime::since_bound(month(2024, 3));
+        assert_eq!(listed, [expected], "erase: {erase}");
+
+        undo(&w, b.old, erase).await;
+
+        assert_eq!(
+            stated_times(&w, b.owns).await,
+            [(StatementKind::Correction, expected)],
+            "erase: {erase}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_correction_clipped_to_a_bound_two_episodes_stated_keeps_it_while_either_remains() {
+    let w = World::new().await;
+    let b = owned_since(&w, ValidTime::between(at(2023, 1, 1), at(2024, 6, 1))).await;
+    // A second Episode states the same end of Jo's Edge: it repeats the Edge.
+    let second = run(
+        &w,
+        &restating(("2023", "year"), ("2024-06", "month")),
+        &defaults(),
+        "Jo owns Acme until June 2024.",
+    )
+    .await
+    .episode;
+    let mut script = Script::new("contradicts_and_wrong");
+    script.valid_from = ("2024-03", "month");
+    run(&w, &script.arc(), &defaults(), "Sam owns Acme.").await;
+    // The instant the Correction ends at, in whatever precision it lists.
+    let ends = async |w: &World| match stated_times(w, b.owns).await.last().unwrap().1.to {
+        Bound::At(at) | Bound::Period { at, .. } => Some(at),
+        _ => None,
+    };
+    assert_eq!(ends(&w).await, Some(at(2024, 6, 1)));
+
+    w.erase(b.old).await;
+    assert_eq!(
+        ends(&w).await,
+        Some(at(2024, 6, 1)),
+        "the second Episode states it too"
+    );
+
+    w.erase(second).await;
+    assert_eq!(ends(&w).await, None, "no Episode states it now");
+}
+
+/// Jo owns Acme from 2024, as Episode `m` stated, and Kim owns Acme from 2022,
+/// as `c` stated. Sam owned Acme from June 2023: older than Jo's Edge, so it
+/// ends where that Version starts, and it contradicts Kim's Edge as wrong,
+/// over the time they share.
+async fn an_older_edge_that_corrects_another(
+    w: &World,
+) -> (EpisodeId, EdgeId, gnomon::pipeline::AddEpisodeResult) {
+    let nodes = w.episode(at(2022, 1, 1), None).await;
+    let account = |name| {
+        w.node(
+            "account",
+            nodes,
+            ValidTime::UNKNOWN,
+            json!({ "name": name }),
+        )
+    };
+    let (jo, kim) = (account("Jo").await, account("Kim").await);
+    let acme = w
+        .node(
+            "company",
+            nodes,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Acme" }),
+        )
+        .await;
+    let m = w.episode(at(2023, 1, 1), None).await;
+    let c = w.episode(at(2023, 1, 1), None).await;
+    w.edge(jo, acme, m, ValidTime::since_bound(year(2024)), json!({}))
+        .await;
+    let kims = w
+        .edge(kim, acme, c, ValidTime::since(at(2022, 1, 1)), json!({}))
+        .await;
+    let mut script = Script::new("unrelated");
+    script.valid_from = ("2023-06", "month");
+    script.labels_for = vec![
+        ("Jo", "contradicts_and_ended"),
+        ("Kim", "contradicts_and_wrong"),
+    ];
+    let result = run(
+        w,
+        &script.arc(),
+        &defaults(),
+        "Sam owned Acme from June 2023.",
+    )
+    .await;
+    (m, kims, result)
+}
+
+/// A Correction reads the end its new Edge was given (#625): where the new
+/// Edge ends at the start of another Edge's Version, the Correction ends
+/// there too, and that end is borrowed from the Episode that stated it.
+#[tokio::test]
+async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (m, kims, result) = an_older_edge_that_corrects_another(&w).await;
+        let older = written(&result).edges[0].0;
+        assert_eq!(
+            stated_times(&w, kims).await,
+            [(
+                StatementKind::Correction,
+                ValidTime {
+                    from: month(2023, 6),
+                    to: year(2024)
+                }
+            )],
+            "erase: {erase}"
+        );
+
+        undo(&w, m, erase).await;
+
+        // Neither Edge's end is stated now, and the Correction states only
+        // the start the new Edge's Episode gave.
+        assert_eq!(
+            valid_time_at(&w, older, at(2023, 7, 1)).await.to,
+            Bound::Unknown,
+            "erase: {erase}"
+        );
+        assert_eq!(
+            stated_times(&w, kims).await,
+            [(
+                StatementKind::Correction,
+                ValidTime {
+                    from: month(2023, 6),
+                    to: Bound::Unknown
+                }
+            )],
+            "erase: {erase}"
+        );
+    }
 }

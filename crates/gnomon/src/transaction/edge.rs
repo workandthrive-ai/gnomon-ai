@@ -76,6 +76,26 @@ impl Transaction {
         self.create_borrowing(edge, patch, borrow).await
     }
 
+    /// As [`correct_edge`](Self::correct_edge), taking the bounds `borrow`
+    /// names from the current Versions it names instead of the patch stating
+    /// them, as [`write_edge_borrowing`](Self::write_edge_borrowing) does
+    /// (ADR-0058). The Correction's statement and Contributions keep only the
+    /// bounds the patch states, so a borrowed side is open there and shows
+    /// the borrowed instant while an Episode that stated it remains. The Edge
+    /// needs a current Version over the Valid time the borrowed instants give.
+    /// It fails with [`Error::InvalidWrite`] for a borrow that names no side,
+    /// a Version that is not a current Version of the Edge's Scope, a bound
+    /// that no Episode states, a Valid time that is empty, and an Edge with
+    /// no current Version over that Valid time.
+    pub async fn correct_edge_borrowing(
+        &mut self,
+        edge: EdgeId,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<WriteOutcome, Error> {
+        self.correct_borrowing(edge, patch, borrow).await
+    }
+
     /// As [`Caller::write_edges`](crate::Caller::write_edges), in this
     /// transaction.
     pub async fn write_edges(

@@ -2231,8 +2231,8 @@ create function gnomon.write_patch_as(
   -- {"from": {"version": id, "side": "from"|"to"}, "to": {...}}: the bounds
   -- the write takes from a current Version of the Scope instead of stating
   -- them (ADR-0058). Null for a write that borrows none. Only
-  -- `gnomon.write_edge_borrowing` passes one. A side the write states is its
-  -- own and is not borrowed.
+  -- `gnomon.write_edge_borrowing` and `gnomon.correct_edge_borrowing` pass
+  -- one. A side the write states is its own and is not borrowed.
   p_borrow jsonb default null
 ) returns table (status text, recorded_at timestamptz, versions uuid[])
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -2376,13 +2376,19 @@ create function gnomon.write_patch_as(
     end if;
 
     if p_kind = 'correction' then
+      -- The Correction replaces what the Edge holds over the Valid time the
+      -- write ends up with, which includes the instants it borrows. The
+      -- statement row below stores only the bounds the Episode stated, so a
+      -- borrowed side is open there.
       if not exists (
         select from gnomon.version x
         where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id = p_id
-          and x.recorded_to = 'infinity' and x.valid_from < vt and x.valid_to > vf
+          and x.recorded_to = 'infinity'
+          and x.valid_from < coalesce(v_to_at, vt) and x.valid_to > coalesce(v_from_at, vf)
       ) then
         raise exception using errcode = '9GW01',
-          message = format('%s %s has no current Version over [%s, %s) to correct', v_of, p_id, vf, vt);
+          message = format('%s %s has no current Version over [%s, %s) to correct', v_of, p_id,
+            coalesce(v_from_at, vf), coalesce(v_to_at, vt));
       end if;
       insert into gnomon.statement (
         tenant_id, scope, node_id, edge_id, episode_id, kind,
@@ -2581,14 +2587,44 @@ create function gnomon.correct_edge(
       p_valid_to, p_valid_to_precision, p_values, p_places, 'correction') w
   $$;
 
+-- Records a Correction of an Edge, as `gnomon.correct_edge` does, and takes
+-- the bounds `p_borrow` names from the Episodes that stated them, as
+-- `gnomon.write_edge_borrowing` does (ADR-0058, #624). The Correction's
+-- statement row and Contributions store the bounds the call states, which are
+-- open where a side is borrowed, and the Edge must have a current Version over
+-- the Valid time the borrowed instants give.
+create function gnomon.correct_edge_borrowing(
+  p_tenant_id uuid,
+  p_edge_id uuid,
+  p_episode_id uuid,
+  p_valid_from timestamptz,
+  p_valid_from_precision text,
+  p_valid_to timestamptz,
+  p_valid_to_precision text,
+  p_values jsonb,
+  p_places jsonb,
+  p_borrow jsonb
+) returns table (status text, recorded_at timestamptz, versions uuid[])
+  language sql volatile security definer set search_path = pg_catalog, pg_temp
+  as $$
+    select gnomon.require_read_committed();
+    select w.status, w.recorded_at, w.versions
+    from gnomon.write_patch_as(
+      p_tenant_id, p_edge_id, true, p_episode_id, p_valid_from, p_valid_from_precision,
+      p_valid_to, p_valid_to_precision, p_values, p_places, 'correction',
+      coalesce(p_borrow, 'null'::jsonb)) w
+  $$;
+
 -- Lists the statements about a Node or an Edge, in the order they were
 -- recorded, with the Episode that made each. A statement that lost on
 -- Authority is listed too: it is held. One whose Version an Erasure deleted
--- names no Version (see 0005). An End of validity states no end of its own
--- and shows the end it borrowed (ADR-0058) while an Episode that supplied it
--- remains: none of its suppliers is retracted, and an Erasure deletes the
--- bounds of the Episodes it erases. Where several suppliers state the instant
--- in different precisions it shows the finest, as the merge reads it.
+-- names no Version (see 0005). A statement lists the bounds its Episode
+-- stated, and shows each one it borrowed (ADR-0058) while an Episode that
+-- supplied it remains: an End of validity borrows its end, and a Correction
+-- may borrow either bound. None of the suppliers is retracted, and an Erasure
+-- deletes the bounds of the Episodes it erases. Where several suppliers state
+-- the instant in different precisions it shows the finest, as the merge reads
+-- it.
 create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
   returns table (
     kind text,
@@ -2602,17 +2638,31 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select s.kind, s.episode_id, s.version_id, s.valid_from, s.valid_from_precision,
+    select s.kind, s.episode_id, s.version_id,
+           coalesce(f.bound_at, s.valid_from), coalesce(f.bound_precision, s.valid_from_precision),
            coalesce(u.bound_at, s.valid_to), coalesce(u.bound_precision, s.valid_to_precision),
            s.recorded_at
     from gnomon.statement s
     left join lateral (
       -- A keyed lookup of the statement's Contributions and their bound
-      -- statements, as the merge's. `query_plans.rs` covers it. Only an End
-      -- of validity borrows on a statement's Contribution, and only its end,
-      -- so no test yet tells `b.side = 'to'` from true (.cargo/sql-mutants.toml
-      -- accepts it). A Retraction that borrows its start (#623) shows it here
-      -- too, and its tests must tell the sides apart.
+      -- statements, as the merge's, for each side. `query_plans.rs` covers it.
+      select b.bound_at, b.bound_precision
+      from gnomon.contribution c
+      cross join lateral (
+        select b.bound_at, b.bound_precision
+        from gnomon.bound_statement b
+        where b.tenant_id = c.tenant_id and b.contribution_id = c.id
+          and b.side = 'from' and b.borrowed
+          and not exists (select from gnomon.episode_retraction r
+                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id)
+        offset 0
+      ) b
+      where c.tenant_id = s.tenant_id and c.statement_id = s.id
+      -- `time_precision` is declared from coarsest to finest.
+      order by b.bound_precision desc
+      limit 1
+    ) f on true
+    left join lateral (
       select b.bound_at, b.bound_precision
       from gnomon.contribution c
       cross join lateral (
@@ -2625,7 +2675,6 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
         offset 0
       ) b
       where c.tenant_id = s.tenant_id and c.statement_id = s.id
-      -- `time_precision` is declared from coarsest to finest.
       order by b.bound_precision desc
       limit 1
     ) u on true

@@ -732,6 +732,7 @@ const WRITERS: &[&str] = &[
     "gnomon.write_edge_borrowing(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb,jsonb)",
     "gnomon.correct_node(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb)",
     "gnomon.correct_edge(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb)",
+    "gnomon.correct_edge_borrowing(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb,jsonb)",
     "gnomon.state_bound(uuid,uuid,uuid,uuid,text,timestamp with time zone,text)",
     "gnomon.state_edge_bound(uuid,uuid,uuid,uuid,text,timestamp with time zone,text)",
     "gnomon.end_validity(uuid,uuid,boolean,uuid,timestamp with time zone,text)",

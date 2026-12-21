@@ -27,7 +27,12 @@
 //!   When `T` is `F` or `E` or after `E`, nothing is written.
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
 //!   share, which is from the later start to the earlier end. It writes
-//!   nothing when they share none.
+//!   nothing when they share none. A bound the new Edge's Episode stated is
+//!   the Correction's own. A bound taken from the candidate's Version, or the
+//!   end the new Edge was given at another Edge's Version, is borrowed from
+//!   that Version (ADR-0058): an Erasure or a Retract Episode of every
+//!   Episode that stated it leaves the Correction without it. A bound the
+//!   Version leaves unknown borrows nothing.
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
@@ -403,14 +408,15 @@ pub(super) async fn sooner_end(
 }
 
 /// Applies the labelled candidates of one extracted Edge in the write's
-/// transaction. `valid_time` is the one [`sooner_end`] gave.
+/// transaction. `ended` is what [`sooner_end`] gave.
 pub(super) async fn apply(
     tx: &mut crate::Transaction,
     plan: &EdgePlan,
-    valid_time: ValidTime,
+    ended: &Ended,
     episode: &Episode,
     allow_source_retractions: bool,
 ) -> Result<(), Error> {
+    let valid_time = ended.valid_time;
     // A new Edge with an unknown start closes nothing.
     let Some(t) = start(valid_time.from) else {
         return Ok(());
@@ -441,15 +447,29 @@ pub(super) async fn apply(
                 }
             }
             Label::ContradictsAndWrong => {
-                let lo = if from.is_some_and(|f| f > t) {
-                    v.valid_time.from
-                } else {
-                    valid_time.from
+                // The Correction's Valid time is from the later start to the
+                // earlier end. A bound the new Edge's Episode stated is its
+                // own. Any other is the held Version's, or the other Edge's
+                // start the new Edge was given as its end, and the Episode
+                // did not state it: the Correction borrows it from the
+                // Version, so an Erasure or a Retract Episode of every
+                // Episode that stated it leaves the Correction without it
+                // (ADR-0058). A bound the Version leaves unknown has nothing
+                // to borrow.
+                let held = |side| BorrowedBound {
+                    version: v.id,
+                    side,
                 };
-                let hi = match (start(valid_time.to), end) {
-                    (Some(a), Some(b)) if b < a => v.valid_time.to,
-                    (Some(_), _) => valid_time.to,
-                    (None, _) => v.valid_time.to,
+                let (lo, start_borrow) = if from.is_some_and(|f| f > t) {
+                    (v.valid_time.from, Some(held(BoundSide::Start)))
+                } else {
+                    (valid_time.from, None)
+                };
+                let (hi, end_borrow) = match (start(valid_time.to), end) {
+                    (Some(a), Some(b)) if b < a => (v.valid_time.to, Some(held(BoundSide::End))),
+                    (Some(_), _) => (valid_time.to, ended.borrowed_end),
+                    (None, Some(_)) => (v.valid_time.to, Some(held(BoundSide::End))),
+                    (None, None) => (Bound::Unknown, None),
                 };
                 let shared = match (start(lo), start(hi)) {
                     (Some(a), Some(b)) => a < b,
@@ -458,11 +478,28 @@ pub(super) async fn apply(
                 if shared {
                     let mut values = Map::new();
                     values.insert("holds".into(), Value::Null);
-                    tx.correct_edge(
-                        *edge,
-                        &Patch::new(episode.id, ValidTime { from: lo, to: hi }, values),
-                    )
-                    .await?;
+                    let own = ValidTime {
+                        from: if start_borrow.is_some() {
+                            Bound::Unknown
+                        } else {
+                            lo
+                        },
+                        to: if end_borrow.is_some() {
+                            Bound::Unknown
+                        } else {
+                            hi
+                        },
+                    };
+                    let patch = Patch::new(episode.id, own, values);
+                    if start_borrow.is_some() || end_borrow.is_some() {
+                        let borrow = BorrowedBounds {
+                            start: start_borrow,
+                            end: end_borrow,
+                        };
+                        tx.correct_edge_borrowing(*edge, &patch, &borrow).await?;
+                    } else {
+                        tx.correct_edge(*edge, &patch).await?;
+                    }
                 }
             }
             Label::RetractedBySource => {

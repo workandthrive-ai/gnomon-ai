@@ -515,6 +515,8 @@ grant execute on function gnomon.correct_node(uuid, uuid, uuid, timestamptz, tex
   to authenticated, gnomon_worker;
 grant execute on function gnomon.correct_edge(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.correct_edge_borrowing(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb, jsonb)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.list_statements(uuid, uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.write_ending(uuid, uuid, boolean, uuid, text, uuid, timestamptz, text)
@@ -701,7 +703,8 @@ begin
     where p.pronamespace = 'gnomon'::regnamespace
       and p.proname = any(array[
         'record_episode', 'record_episode_with_id', 'create_node', 'create_edge', 'write_node', 'write_edge',
-        'write_edge_borrowing', 'correct_node', 'correct_edge', 'state_bound', 'state_edge_bound', 'end_validity',
+        'write_edge_borrowing', 'correct_node', 'correct_edge', 'correct_edge_borrowing', 'state_bound',
+        'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'end_community',
         'store_embedding',
