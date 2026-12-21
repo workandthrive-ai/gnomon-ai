@@ -17,8 +17,10 @@
 //!
 //! A repeat of a Version borrows the bounds it needs from the Episodes that
 //! stated them (ADR-0058). It stores only the bounds its own Episode stated.
-//! An End of validity does the same for the end of the Version it ends. A
-//! borrowed bound is a bound statement owned by each Episode that supplied
+//! An End of validity does the same for the end of the Version it ends, and a
+//! Retraction for both bounds of the Version it retracts. A Retraction counts
+//! for nothing once every Episode that cited that Version is erased or
+//! retracted. A borrowed bound is a bound statement owned by each Episode that supplied
 //! the instant, so it goes when every one of them does.
 //!
 //! The model's places are Nodes and, where a case asks for them, Edges: a
@@ -69,11 +71,11 @@ pub enum Side {
 pub enum Property {
     Name,
     Aliases,
-    /// The built-in property that says an Edge holds (ADR-0007). The model
-    /// stores only the Contribution of it that creates an Edge place
-    /// ([`elaborate`]). A write's own Contributions of it share the Episode
-    /// and the Valid time of the values the write states, so they change
-    /// nothing the model reads. No read returns it.
+    /// The built-in property that says an Edge holds (ADR-0007): an Edge has
+    /// no Version on a day where no Contribution of it wins with a value. An
+    /// Edge place starts with the one that creates it ([`elaborate`]), each
+    /// write and repeat of it states another, and an End of validity or a
+    /// Retraction of it states a null. A Node has none. No read returns it.
     Holds,
 }
 
@@ -81,6 +83,9 @@ impl Property {
     /// The properties a read returns.
     pub const ALL: [Property; 2] = [Property::Name, Property::Aliases];
 }
+
+/// What a statement that an Edge holds states.
+const HOLDS: (Property, Value) = (Property::Holds, Some("true"));
 
 /// A stated value, or `None` for a JSON null, which ends the property over its
 /// Valid time. Values are opaque tokens.
@@ -108,6 +113,13 @@ pub struct Write {
 pub enum Tx {
     /// A batch of writes to Nodes, in one transaction.
     Writes(Vec<Write>),
+    /// A Retraction of the Version of a place that holds at `day`, citing an
+    /// Episode (ADR-0007).
+    Retract {
+        node: usize,
+        episode: usize,
+        day: Day,
+    },
     /// An End of validity of a Node at a day, citing an Episode.
     EndValidity {
         node: usize,
@@ -235,6 +247,10 @@ pub struct Stored {
     pub bounds: Vec<BoundStatement>,
     /// Each Episode Retraction, as (Episode, Recorded time).
     pub retractions: Vec<(usize, usize)>,
+    /// Each Retraction of a Version, as the transaction that stored it and the
+    /// Episodes that cited the Version then. Every Contribution of that
+    /// transaction is the Retraction's.
+    pub retracted_versions: Vec<(usize, BTreeSet<usize>)>,
     /// The Kind's rule after the transactions stored so far.
     pub rule: Rule,
 }
@@ -244,6 +260,19 @@ impl Stored {
     pub fn retracted_by(&self, e: usize, k: usize) -> bool {
         self.retractions.iter().any(|&(x, t)| x == e && t < k)
     }
+}
+
+/// Whether the Retraction that transaction `tx` stored has nothing left to
+/// retract in a read after `k` transactions: every Episode that cited the
+/// Version it retracts is erased, or retracted by then. It then counts for
+/// nothing (ADR-0058). False for a transaction that stored no Retraction.
+pub fn nothing_left(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
+    s.retracted_versions.iter().any(|(t, cited)| {
+        *t == tx
+            && cited
+                .iter()
+                .all(|&e| er.episode_gone(c, e) || s.retracted_by(e, k))
+    })
 }
 
 /// One Erasure, of the Episode, Node, Edge or Scope of that index.
@@ -294,25 +323,32 @@ impl Erased {
 }
 
 /// Whether a Contribution counts in a read after `k` transactions: it was
-/// recorded by then, and its Episode remains and is not retracted by then.
-/// Where it counts is its Valid time as its bound statements leave it
-/// ([`valid`]).
+/// recorded by then, and it stands ([`stands`]). Where it counts is its Valid
+/// time as its bound statements leave it ([`valid`]).
 pub fn counts(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> bool {
-    x.tx < k && !er.episode_gone(c, x.episode) && !s.retracted_by(x.episode, k)
+    x.tx < k && stands(c, s, er, k, x)
+}
+
+/// Whether a Contribution's Episode remains and is not retracted after `k`
+/// transactions, and it is no Contribution of a Retraction with nothing left
+/// to retract ([`nothing_left`]).
+pub fn stands(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> bool {
+    !er.episode_gone(c, x.episode)
+        && !s.retracted_by(x.episode, k)
+        && !nothing_left(c, s, er, k, x.tx)
 }
 
 /// Whether the group of bound statements that call `call` of transaction `tx`
 /// stored is held whole in a read after `k` transactions (ADR-0008, #182): it
-/// records ranked merge, and a Contribution it names whose Episode remains and
-/// is not retracted outranks the group's Episode. A borrowed bound is never in
+/// records ranked merge, and a Contribution it names that stands ([`stands`])
+/// outranks the group's Episode. A borrowed bound is never in
 /// a group that is held (ADR-0058).
 pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: usize) -> bool {
     let of_group = |b: &&BoundStatement| b.tx == tx && b.call == call && !b.borrowed;
     s.bounds.iter().filter(of_group).any(|b| {
         let x = &s.contributions[b.contribution];
         b.rule == Rule::Ranked
-            && !er.episode_gone(c, x.episode)
-            && !s.retracted_by(x.episode, k)
+            && stands(c, s, er, k, x)
             && c.ep(x.episode).authority > c.ep(b.episode).authority
     })
 }
@@ -470,12 +506,18 @@ pub fn value_at(
     winner(c, s, er, k, node, p, d).and_then(|w| w.value)
 }
 
+/// Whether a place can hold values at a day: a Node always can, and an Edge
+/// where it holds.
+fn holds(c: &Case, s: &Stored, er: &Erased, k: usize, node: usize, d: Day) -> bool {
+    node < c.node_scopes.len() || value_at(c, s, er, k, node, Property::Holds, d).is_some()
+}
+
 /// An As-of read of a Node: the values of the Version at the day, empty where
 /// there is none.
 pub type Read = Vec<(Property, &'static str)>;
 
 pub fn read_at(c: &Case, s: &Stored, er: &Erased, k: usize, node: usize, d: Day) -> Read {
-    if place_gone(c, s, er, node) {
+    if place_gone(c, s, er, node) || !holds(c, s, er, k, node, d) {
         return vec![];
     }
     Property::ALL
@@ -548,7 +590,8 @@ fn writer(c: &Case, scope: usize) -> usize {
 /// Whether Edge `i` remains: not erased, nor its Scope or an endpoint, and a
 /// row still names it. The Episode that wrote it keeps it, and so does any
 /// Episode with a Contribution to it that remains: the Store deletes an Edge
-/// only once nothing names it.
+/// only once nothing names it. An Erasure deletes a Retraction once every
+/// Episode that cited its Version is erased, so it names nothing then.
 pub fn edge_remains(c: &Case, s: &Stored, er: &Erased, i: usize) -> bool {
     let Some(edge) = c.edges.get(i) else {
         return false;
@@ -560,9 +603,11 @@ pub fn edge_remains(c: &Case, s: &Stored, er: &Erased, i: usize) -> bool {
         .position(|&k| k == i)
         .map(|p| c.node_scopes.len() + p);
     let named = !er.episode_gone(c, writer)
-        || s.contributions
-            .iter()
-            .any(|x| Some(x.node) == place && !er.episode_gone(c, x.episode));
+        || s.contributions.iter().any(|x| {
+            Some(x.node) == place
+                && !er.episode_gone(c, x.episode)
+                && !nothing_left(c, s, er, 0, x.tx)
+        });
     !(er.edges.contains(&i)
         || er.scopes.contains(&edge.scope)
         || er.node_gone(c, edge.source)
@@ -583,9 +628,14 @@ pub fn place_gone(c: &Case, s: &Stored, er: &Erased, n: usize) -> bool {
 }
 
 /// The values of a Node at a day after the first `t` transactions, nothing
-/// erased, in the order of [`Property::ALL`].
+/// erased, in the order of [`Property::ALL`]. An Edge that does not hold there
+/// has none.
 fn values_at(c: &Case, s: &Stored, t: usize, node: usize, d: Day) -> [Value; 2] {
-    Property::ALL.map(|p| value_at(c, s, &Erased::default(), t, node, p, d))
+    let none = Erased::default();
+    if !holds(c, s, &none, t, node, d) {
+        return [None; 2];
+    }
+    Property::ALL.map(|p| value_at(c, s, &none, t, node, p, d))
 }
 
 /// The bounds of the Contributions of Node `node` that count after `t`
@@ -637,24 +687,74 @@ fn instant(side: Side, bound: Option<Day>) -> (i8, Day) {
     }
 }
 
-/// The Contributions of a batch of writes recorded at `t` under `rule`.
+/// The Contributions of a batch of writes recorded at `t` under `rule`. A
+/// write of values to a place of `edges_from` on, an Edge, states `holds` too.
 fn write_contributions(
     t: usize,
     rule: Rule,
+    edges_from: usize,
     ws: &[Write],
 ) -> impl Iterator<Item = Contribution> + '_ {
     ws.iter().enumerate().flat_map(move |(ord, w)| {
-        w.values.iter().map(move |&(property, value)| Contribution {
-            node: w.node,
-            episode: w.episode,
-            property,
-            value,
-            valid: w.valid,
-            tx: t,
-            ord,
-            rule,
-        })
+        let holds = (w.node >= edges_from && !w.values.is_empty()).then_some(HOLDS);
+        w.values
+            .iter()
+            .copied()
+            .chain(holds)
+            .map(move |(property, value)| Contribution {
+                node: w.node,
+                episode: w.episode,
+                property,
+                value,
+                valid: w.valid,
+                tx: t,
+                ord,
+                rule,
+            })
     })
+}
+
+/// The Episodes that cite the Version of a place that holds at `day` after
+/// `t` transactions, whose days are `start` to `end`: each with a Contribution
+/// in effect on one of those days that states the value the place holds there,
+/// `holds` among them ([`runs`]).
+fn citing(
+    c: &Case,
+    s: &Stored,
+    t: usize,
+    node: usize,
+    day: Day,
+    (start, end): (Option<Day>, Option<Day>),
+) -> BTreeSet<usize> {
+    let none = Erased::default();
+    // The values change only at a bound, so one day of each segment will do.
+    let bounds = bounds_of(c, s, t, node);
+    let before = bounds
+        .iter()
+        .min()
+        .filter(|_| start.is_none())
+        .map(|&b| b - 1);
+    let days = bounds
+        .iter()
+        .copied()
+        .filter(|&b| start.is_none_or(|x| x <= b) && end.is_none_or(|x| b < x))
+        .chain(before)
+        .chain([day]);
+    let mut out = BTreeSet::new();
+    for d in days {
+        for p in [Property::Name, Property::Aliases, Property::Holds] {
+            let Some(v) = value_at(c, s, &none, t, node, p, d) else {
+                continue;
+            };
+            out.extend(
+                candidates(c, s, &none, t, node, p, d)
+                    .into_iter()
+                    .filter(|x| x.value == Some(v))
+                    .map(|x| x.episode),
+            );
+        }
+    }
+    out
 }
 
 /// Stores a statement of a bound of the Version of Node `node` that holds at
@@ -861,7 +961,8 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     });
     let first = s.contributions.len();
     let rule = s.rule;
-    for (property, value) in Property::ALL.into_iter().zip(here) {
+    let holds = (node >= c.node_scopes.len()).then_some(HOLDS);
+    for (property, value) in Property::ALL.into_iter().zip(here).chain(holds) {
         if value.is_some() {
             s.contributions.push(Contribution {
                 node,
@@ -904,12 +1005,60 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     true
 }
 
+/// Stores a Retraction of the Version of a place that holds at `day` at
+/// transaction `t`, and returns whether the Store accepts it
+/// (`gnomon.write_ending`). It is refused where the Episode is retracted
+/// (ADR-0028) or no Version with values holds at `day`. It is held as nulls of
+/// each property of that Version, and of `holds` for an Edge, at its Episode's
+/// rank. Neither bound of the Version is its own: each is borrowed from the
+/// Episodes that stated it (ADR-0058).
+fn retract(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
+    let Tx::Retract { node, episode, day } = *tx else {
+        return false;
+    };
+    let here = values_at(c, s, t, node, day);
+    if s.retracted_by(episode, t) || !here.iter().any(Option::is_some) {
+        return false;
+    }
+    let start = version_start(c, s, t, node, day);
+    let end = version_end(c, s, t, node, day);
+    let cited = citing(c, s, t, node, day, (start, end));
+    let held = [(Side::From, start), (Side::To, end)]
+        .map(|(side, bound)| bound.map(|at| (side, at, suppliers(c, s, t, node, at))));
+    let first = s.contributions.len();
+    let holds = (node >= c.node_scopes.len()).then_some(HOLDS);
+    let nulls = Property::ALL
+        .into_iter()
+        .zip(here)
+        .chain(holds)
+        .filter(|(_, v)| v.is_some())
+        .map(|(property, _)| Contribution {
+            node,
+            episode,
+            property,
+            value: None,
+            valid: ValidTime {
+                start: None,
+                stop: None,
+            },
+            tx: t,
+            ord: 0,
+            rule: s.rule,
+        });
+    s.contributions.extend(nulls);
+    s.retracted_versions.push((t, cited));
+    for (side, at, from) in held.into_iter().flatten() {
+        borrow(s, t, first, side, at, &from);
+    }
+    true
+}
+
 /// Stores transaction `t`, and returns whether the Store accepts it. A
 /// retracted Episode takes no new Contribution (ADR-0028), so the Store
 /// refuses a whole batch that cites one. An End of validity needs a current
 /// Version that holds across its day, not one that starts there. It is held as
-/// nulls, from its day, of each property of that Version, at its Episode's
-/// rank. The end of that Version is not the ending's own: it is borrowed from
+/// nulls, from its day, of each property of a Node's Version, or of `holds`
+/// alone for an Edge (ADR-0007), at its Episode's rank. The end of that Version is not the ending's own: it is borrowed from
 /// the Episodes that stated it (ADR-0058). Every row records the rule in force.
 fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     match *tx {
@@ -917,7 +1066,9 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             if ws.iter().any(|w| s.retracted_by(w.episode, t)) {
                 return false;
             }
-            s.contributions.extend(write_contributions(t, s.rule, ws));
+            let edges_from = c.node_scopes.len();
+            s.contributions
+                .extend(write_contributions(t, s.rule, edges_from, ws));
             true
         }
         Tx::EndValidity { node, episode, at } => {
@@ -939,20 +1090,22 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
                 start: Some(at),
                 stop: None,
             };
-            let nulls = Property::ALL
-                .into_iter()
-                .zip(here)
-                .filter(|(_, v)| v.is_some())
-                .map(|(property, _)| Contribution {
-                    node,
-                    episode,
-                    property,
-                    value: None,
-                    valid,
-                    tx: t,
-                    ord: 0,
-                    rule: s.rule,
-                });
+            let properties: Vec<Property> = if node < c.node_scopes.len() {
+                let held = Property::ALL.into_iter().zip(here);
+                held.filter(|(_, v)| v.is_some()).map(|(p, _)| p).collect()
+            } else {
+                vec![Property::Holds]
+            };
+            let nulls = properties.into_iter().map(|property| Contribution {
+                node,
+                episode,
+                property,
+                value: None,
+                valid,
+                tx: t,
+                ord: 0,
+                rule: s.rule,
+            });
             s.contributions.extend(nulls);
             if let Some((end, from)) = end {
                 borrow(s, t, first, Side::To, end, &from);
@@ -969,6 +1122,7 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             s.rule = rule;
             true
         }
+        Tx::Retract { .. } => retract(c, s, t, tx),
         Tx::StateBound { .. } => state_bound(c, s, t, tx),
         Tx::Restate { .. } => restate(c, s, t, tx),
     }
@@ -993,7 +1147,7 @@ pub fn elaborate(c: &Case) -> (Vec<bool>, Stored) {
             node: c.node_scopes.len() + p,
             episode: writer(c, edge.scope),
             property: Property::Holds,
-            value: Some("true"),
+            value: HOLDS.1,
             valid: ValidTime {
                 start: None,
                 stop: None,
@@ -1037,6 +1191,7 @@ impl Tx {
                     .collect(),
             ),
             Tx::EndValidity { episode, .. }
+            | Tx::Retract { episode, .. }
             | Tx::StateBound { episode, .. }
             | Tx::Restate { episode, .. }
                 if episode == e =>
@@ -1045,6 +1200,7 @@ impl Tx {
             }
             Tx::RetractEpisode(x) if x == e => Tx::Writes(vec![]),
             Tx::EndValidity { .. }
+            | Tx::Retract { .. }
             | Tx::StateBound { .. }
             | Tx::Restate { .. }
             | Tx::RetractEpisode(_)

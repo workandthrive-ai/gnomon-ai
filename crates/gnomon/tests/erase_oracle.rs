@@ -42,10 +42,12 @@
 
 mod support;
 
+use std::ops::Range;
+
 use gnomon::{
     AsOf, BorrowedBound, BorrowedBounds, Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity,
-    EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NodeId, Patch, Scope, Store,
-    TenantId, ValidTime,
+    EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NodeId, Patch, Retraction, Scope,
+    Store, TenantId, ValidTime,
 };
 use gnomon_model::{Rule, Side};
 use proptest::prelude::*;
@@ -189,7 +191,8 @@ impl Write {
 /// Edges, and the Edges' from the extended generator alone, or, from it alone,
 /// an End of validity of a Node at a whole day, an Episode Retraction, a change
 /// of the merge rule, a statement that the start or end of the Version of a
-/// Node that holds at `day` is `at`, or a repeat of the Version of an Edge.
+/// Node that holds at `day` is `at`, a repeat of the Version of an Edge, or a
+/// Retraction of the Version of a Node or an Edge.
 #[derive(Debug, Clone)]
 enum Tx {
     Writes(Vec<Write>),
@@ -216,6 +219,13 @@ enum Tx {
         from: Option<u32>,
         to: Option<u32>,
     },
+    /// A Retraction of the Version of a place that holds at `day`, citing an
+    /// Episode.
+    Retract {
+        node: usize,
+        episode: usize,
+        day: u32,
+    },
 }
 
 impl Tx {
@@ -226,7 +236,8 @@ impl Tx {
             | Tx::EpisodeRetraction(_)
             | Tx::SetRule(_)
             | Tx::StateBound { .. }
-            | Tx::Restate { .. } => &[],
+            | Tx::Restate { .. }
+            | Tx::Retract { .. } => &[],
         }
     }
 }
@@ -511,6 +522,8 @@ fn extended_case() -> impl Strategy<Value = Case> {
                     }),
                 EDGE_WRITE_WEIGHT => (1..=len, write_to(case.episodes.clone(), NODES..PLACES))
                     .prop_map(|(i, w)| (i, Statement::EdgeWrite(w))),
+                RETRACTION_WEIGHT => (1..=len, any::<(usize, usize)>())
+                    .prop_map(|(i, (pick, episode))| (i, Statement::Retract { pick, episode })),
             ];
             (
                 Just(case),
@@ -579,6 +592,14 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         }
                     }
                     Statement::EdgeWrite(w) => Tx::Writes(vec![w]),
+                    Statement::Retract { pick, episode } => {
+                        let (node, day) = aim_held(&case, place, pick, 0..PLACES);
+                        Tx::Retract {
+                            node,
+                            episode: cite(&case, place, node, true, episode),
+                            day,
+                        }
+                    }
                     Statement::Restate {
                         write,
                         pick,
@@ -591,7 +612,7 @@ fn extended_case() -> impl Strategy<Value = Case> {
                             place += 1;
                             inserted += 1;
                         }
-                        let (node, day) = aim_repeat(&case, place, pick);
+                        let (node, day) = aim_held(&case, place, pick, NODES..PLACES);
                         let (start, end) = held_bounds(&case, place, node, day);
                         let day_of = |s: Stated, held: Option<u32>| match s {
                             Stated::Nothing => None,
@@ -646,6 +667,11 @@ enum Statement {
         from: Stated,
         to: Stated,
     },
+    /// A Retraction of the Version of a place that holds, aimed by `pick`.
+    Retract {
+        pick: usize,
+        episode: usize,
+    },
 }
 
 /// What a repeat states of one bound of its Valid time.
@@ -670,10 +696,11 @@ fn stated() -> impl Strategy<Value = Stated> {
 }
 
 /// The weights of the statements of the extended generator that give the
-/// Edges Versions and repeat them, among the others' 3, 1, 2 and 3, and the
-/// number of statements a case gets, from one to one fewer.
+/// Edges Versions, repeat them and retract a Version, among the others' 3, 1,
+/// 2 and 3, and the number of statements a case gets, from one to one fewer.
 const REPEAT_WEIGHT: u32 = 6;
 const EDGE_WRITE_WEIGHT: u32 = 3;
+const RETRACTION_WEIGHT: u32 = 4;
 const STATEMENTS: usize = 6;
 
 /// The share of generated Ends of validity aimed at a Version. The other
@@ -716,18 +743,19 @@ fn reads_after(case: &Case, place: usize) -> Vec<Vec<oracle::Read>> {
     oracle::reads(&so_far).swap_remove(place - 1)
 }
 
-/// An Edge and a day where a Version of it holds values, by `pick`, among the
-/// model's reads after the first `place` transactions, or day 1 of the first
-/// Edge where none does, which the Store refuses.
-fn aim_repeat(case: &Case, place: usize, pick: usize) -> NodeDay {
+/// A place of `places` and a day where a Version of it holds values, by
+/// `pick`, among the model's reads after the first `place` transactions, or
+/// day 1 of the first of `places` where none does, which the Store refuses.
+fn aim_held(case: &Case, place: usize, pick: usize, places: Range<usize>) -> NodeDay {
     let reads = reads_after(case, place);
-    let held: Vec<NodeDay> = (NODES..PLACES)
+    let first = places.start;
+    let held: Vec<NodeDay> = places
         .flat_map(|n| (0..=LAST_DAY).map(move |d| (n, d)))
         .filter(|&(n, d)| reads[n][d as usize].is_some())
         .collect();
     held.get(pick % held.len().max(1))
         .copied()
-        .unwrap_or((NODES, 1))
+        .unwrap_or((first, 1))
 }
 
 /// The start and the end, in whole days, of the Version of place `node` that
@@ -806,6 +834,7 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
     // so the run asserts that more are accepted than refused, and that one case
     // in ten borrows.
     let (repeated, unrepeated) = oracle::repeats();
+    let (retracted, unretracted) = oracle::retractions();
     if long.is_some_and(|n| n >= CASES) {
         assert!(
             accepted >= refused && refused > 0,
@@ -814,6 +843,10 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
         assert!(
             repeated >= unrepeated,
             "repeats accepted/refused: {repeated}/{unrepeated}"
+        );
+        assert!(
+            retracted >= unretracted,
+            "Retractions accepted/refused: {retracted}/{unretracted}"
         );
         assert!(
             oracle::borrowing_cases() * 10 >= u64::from(cases),
@@ -1993,6 +2026,49 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                 .retract_episode(tenant, episodes[*e])
                 .await
                 .map(|r| r.recorded_at),
+            &Tx::Retract { node, episode, day } => {
+                let as_of = AsOf::current(at(f64::from(day)));
+                let episode = episodes[episode];
+                // The Version that holds values at the day, as `restate`
+                // takes it.
+                let outcome = if node < NODES {
+                    let held = writer
+                        .read_node(tenant, nodes[node], as_of)
+                        .await
+                        .unwrap()
+                        .filter(|v| !v.values.is_empty());
+                    match held {
+                        Some(v) => {
+                            let retraction = Retraction {
+                                episode,
+                                version: v.id,
+                            };
+                            writer
+                                .retract_node_version(tenant, nodes[node], &retraction)
+                                .await
+                        }
+                        None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
+                    }
+                } else {
+                    let edge = edges[node - NODES];
+                    let held = writer
+                        .read_edge(tenant, edge, as_of)
+                        .await
+                        .unwrap()
+                        .filter(|v| !v.values.is_empty());
+                    match held {
+                        Some(v) => {
+                            let retraction = Retraction {
+                                episode,
+                                version: v.id,
+                            };
+                            writer.retract_edge_version(tenant, edge, &retraction).await
+                        }
+                        None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
+                    }
+                };
+                outcome.map(|o| o.recorded_at)
+            }
         };
         oracle::tally(tx, outcome.is_ok());
         match outcome {
@@ -2484,6 +2560,11 @@ mod oracle {
                         at: Day::from(at),
                     },
                     &Tx::EpisodeRetraction(e) => model::Tx::RetractEpisode(e),
+                    &Tx::Retract { node, episode, day } => model::Tx::Retract {
+                        node,
+                        episode,
+                        day: Day::from(day),
+                    },
                     &Tx::SetRule(rule) => model::Tx::SetRule(rule),
                     &Tx::Restate {
                         node,
@@ -2598,8 +2679,8 @@ mod oracle {
 
     /// Counts of transactions by kind and outcome: accepted and refused
     /// batches of writes, Ends of validity, Episode Retractions, rule changes,
-    /// statements of a bound and repeats.
-    pub static TALLY: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    /// statements of a bound, repeats and Retractions of a Version.
+    pub static TALLY: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 
     /// The places in [`TALLY`] of the accepted batches of writes, Ends of
     /// validity, Episode Retractions, rule changes and statements of a bound.
@@ -2610,6 +2691,7 @@ mod oracle {
     const RULE_CHANGE: usize = 6;
     const BOUND: usize = 8;
     const REPEAT: usize = 10;
+    const RETRACTION: usize = 12;
 
     pub fn tally(tx: &Tx, ok: bool) {
         let kind = match tx {
@@ -2619,6 +2701,7 @@ mod oracle {
             Tx::SetRule(_) => RULE_CHANGE,
             Tx::StateBound { .. } => BOUND,
             Tx::Restate { .. } => REPEAT,
+            Tx::Retract { .. } => RETRACTION,
         };
         TALLY[kind + usize::from(!ok)].fetch_add(1, Ordering::Relaxed);
     }
@@ -2640,6 +2723,11 @@ mod oracle {
         counted(REPEAT)
     }
 
+    /// The Retractions of a Version the Store accepted and refused so far.
+    pub fn retractions() -> (u64, u64) {
+        counted(RETRACTION)
+    }
+
     /// The cases run so far whose model stores a borrowed bound.
     pub static BORROWING_CASES: AtomicU64 = AtomicU64::new(0);
 
@@ -2656,13 +2744,15 @@ mod oracle {
         println!("Cases whose repeats borrow a bound: {}", borrowing_cases());
         println!(
             "Transactions accepted/refused: writes {}, Ends of validity {}, Episode Retractions \
-             {}, rule changes {}, statements of a bound {}, repeats {}",
+             {}, rule changes {}, statements of a bound {}, repeats {}, Retractions of a Version \
+             {}",
             t(WRITES),
             t(END_OF_VALIDITY),
             t(EPISODE_RETRACTION),
             t(RULE_CHANGE),
             t(BOUND),
-            t(REPEAT)
+            t(REPEAT),
+            t(RETRACTION)
         );
         let runs = RUNS.load(Ordering::Relaxed).max(1);
         let model = NANOS.load(Ordering::Relaxed);

@@ -1132,6 +1132,7 @@ fn read_erased(c: &Case, k: usize, d: Day, e: usize) -> Read {
 }
 
 const A: Values = &[(Name, Some("a"))];
+const B: Values = &[(Name, Some("b"))];
 
 /// The example of #621, in days: Episode 0 states a Version from day 5, and
 /// Episode 1 repeats it without a date. The repeat takes the start from
@@ -1688,4 +1689,159 @@ fn a_moved_statement_on_another_contribution_supplies_nothing() {
     assert_eq!(read(&c, 5, 0), []);
     assert_eq!(read(&c, 5, 1), [(Name, "a")]);
     assert_eq!(read_erased(&c, 5, 0, 3), [(Name, "a")]);
+}
+
+fn retract(node: usize, episode: usize, day: Day) -> Tx {
+    Tx::Retract { node, episode, day }
+}
+
+/// Episode 0 states a name over days 2 to 5, Episode 1 another from day 8,
+/// and Episode 2 retracts the first.
+fn retracted() -> Case {
+    case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), Some(5), A)]),
+            Tx::Writes(vec![write(0, 1, Some(8), None, B)]),
+            retract(0, 2, 3),
+        ],
+    )
+}
+
+/// A Retraction nulls its Version's values over the Version's Valid time,
+/// which it borrows. With the only Episode that cited the Version erased or
+/// retracted, it counts for nothing, so it does not spread over the other
+/// name (ADR-0058).
+#[test]
+fn a_retraction_with_nothing_left_to_retract_counts_for_nothing() {
+    let c = retracted();
+    assert_eq!(elaborate(&c).0, [true; 3]);
+    assert_eq!(read(&c, 3, 3), []);
+    assert_eq!(read(&c, 3, 9), [(Name, "b")]);
+    assert_eq!(read_erased(&c, 3, 3, 0), []);
+    assert_eq!(read_erased(&c, 3, 9, 0), [(Name, "b")]);
+    let undone = Case {
+        sequence: [c.sequence.clone(), vec![Tx::RetractEpisode(0)]].concat(),
+        ..c
+    };
+    assert_eq!(read(&undone, 4, 3), []);
+    assert_eq!(read(&undone, 4, 9), [(Name, "b")]);
+}
+
+/// Each bound is borrowed from the Episode that stated it. Episode 0 states
+/// the start and Episode 1, whose name starts where the retracted Version
+/// ends, the end. Erasing Episode 1 leaves the Retraction from day 2 on.
+#[test]
+fn a_retraction_borrows_each_bound_from_the_episode_that_stated_it() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), None, A)]),
+            Tx::Writes(vec![write(0, 1, Some(8), None, B)]),
+            retract(0, 2, 3),
+        ],
+    );
+    let borrowed: Vec<(usize, Side, Day)> = stored(&c)
+        .bounds
+        .iter()
+        .filter(|b| b.borrowed)
+        .map(|b| (b.episode, b.side, b.at))
+        .collect();
+    assert_eq!(borrowed, [(0, Side::From, 2), (1, Side::To, 8)]);
+    // While every Episode stands, it ends where the other name starts.
+    assert_eq!(read(&c, 3, 7), []);
+    assert_eq!(read(&c, 3, 8), [(Name, "b")]);
+    assert_eq!(read_erased(&c, 3, 9, 1), []);
+}
+
+/// Two Episodes cite the retracted Version. The Retraction stands while either
+/// remains, which a third name written over its days shows.
+#[test]
+fn a_retraction_stands_while_either_episode_that_cited_the_version_remains() {
+    let c = case(
+        (1..=4).map(|r| episode(0, r, 0)).collect(),
+        vec![
+            Tx::Writes(vec![write(0, 1, Some(2), Some(5), A)]),
+            Tx::Writes(vec![write(0, 2, Some(2), Some(5), A)]),
+            retract(0, 3, 3),
+            Tx::Writes(vec![write(0, 0, Some(2), Some(5), B)]),
+        ],
+    );
+    assert_eq!(read(&c, 4, 3), []);
+    assert_eq!(read_erased(&c, 4, 3, 1), []);
+    assert_eq!(read_erased(&c, 4, 3, 2), []);
+    let both = Erased::default().erase_episode(1).erase_episode(2);
+    assert_eq!(read_at(&c, &stored(&c), &both, 4, 0, 3), [(Name, "b")]);
+}
+
+/// The Store refuses a Retraction where no Version holds, and one that cites a
+/// retracted Episode (ADR-0028).
+#[test]
+fn a_retraction_needs_a_version_and_an_episode_that_is_not_retracted() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), Some(5), A)]),
+            retract(0, 1, 5),
+            Tx::RetractEpisode(1),
+            retract(0, 1, 3),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, false, true, false]);
+}
+
+/// A Retraction of an Edge's Version nulls `holds` too. The Episode that
+/// wrote the Edge stated `holds` over all time, so it cites every Version of
+/// the Edge. With Episode 1, which stated the retracted Version, erased, the
+/// Retraction's borrowed bounds go and it still stands, for the writer: it
+/// covers all time, and the Edge no longer holds where Episode 0 stated a
+/// name from day 8.
+#[test]
+fn a_retraction_of_an_edge_version_stands_while_the_writer_cites_it() {
+    let c = Case {
+        episodes: vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        ..with_an_edge(vec![
+            Tx::Writes(vec![write(2, 1, Some(2), Some(5), A)]),
+            Tx::Writes(vec![write(2, 0, Some(8), None, B)]),
+            retract(2, 2, 3),
+        ])
+    };
+    assert_eq!(elaborate(&c).0, [true; 3]);
+    let s = stored(&c);
+    let holds_nulls = s
+        .contributions
+        .iter()
+        .filter(|x| x.property == Property::Holds && x.value.is_none())
+        .count();
+    assert_eq!(holds_nulls, 1);
+    let none = Erased::default();
+    assert_eq!(read_at(&c, &s, &none, 3, 2, 3), []);
+    assert_eq!(read_at(&c, &s, &none, 3, 2, 9), [(Name, "b")]);
+    let gone = none.erase_episode(1);
+    assert_eq!(read_at(&c, &s, &gone, 3, 2, 9), []);
+}
+
+/// An End of validity of an Edge states a null of `holds` alone (ADR-0007),
+/// and the Edge's values go with it.
+#[test]
+fn an_end_of_validity_of_an_edge_nulls_holds_alone() {
+    let c = with_an_edge(vec![
+        Tx::Writes(vec![write(2, 1, Some(2), None, A)]),
+        Tx::EndValidity {
+            node: 2,
+            episode: 1,
+            at: 5,
+        },
+    ]);
+    assert_eq!(elaborate(&c).0, [true, true]);
+    let s = stored(&c);
+    let nulls: Vec<Property> = s
+        .contributions
+        .iter()
+        .filter(|x| x.value.is_none())
+        .map(|x| x.property)
+        .collect();
+    assert_eq!(nulls, [Property::Holds]);
+    assert_eq!(read_at(&c, &s, &Erased::default(), 2, 2, 4), [(Name, "a")]);
+    assert_eq!(read_at(&c, &s, &Erased::default(), 2, 2, 5), []);
 }
