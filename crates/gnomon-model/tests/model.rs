@@ -1845,3 +1845,44 @@ fn an_end_of_validity_of_an_edge_nulls_holds_alone() {
     assert_eq!(read_at(&c, &s, &Erased::default(), 2, 2, 4), [(Name, "a")]);
     assert_eq!(read_at(&c, &s, &Erased::default(), 2, 2, 5), []);
 }
+
+/// A Retraction records the Episodes that cite its Version on any of its days,
+/// not only on the day it names. Episodes 0 and 1 state one name over periods
+/// that meet, so one Version holds it and cites both, with a start and without.
+#[test]
+fn a_retraction_records_the_episodes_on_every_day_of_its_version() {
+    for (from, day) in [(Some(2), 3), (None, 7)] {
+        let c = case(
+            vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+            vec![
+                Tx::Writes(vec![write(0, 0, from, Some(5), A)]),
+                Tx::Writes(vec![write(0, 1, Some(5), Some(10), A)]),
+                retract(0, 2, day),
+            ],
+        );
+        let cited: Vec<usize> = stored(&c).retracted_versions[0].1.iter().copied().collect();
+        assert_eq!(cited, [0, 1], "from {from:?}");
+    }
+}
+
+/// The Version that starts where the retracted one ends is not part of it,
+/// though it states the same name.
+#[test]
+fn a_retraction_records_nothing_of_the_version_that_follows() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 2, 0), episode(0, 3, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), Some(5), A)]),
+            Tx::Writes(vec![write(
+                0,
+                1,
+                Some(5),
+                Some(10),
+                &[(Name, Some("a")), (Aliases, Some("x"))],
+            )]),
+            retract(0, 2, 3),
+        ],
+    );
+    let cited: Vec<usize> = stored(&c).retracted_versions[0].1.iter().copied().collect();
+    assert_eq!(cited, [0]);
+}
