@@ -1996,6 +1996,38 @@ original = "b.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key."
 
+# gnomon.list_statements (0003_reads_and_writes.sql, #622) is called with the
+# caller's Tenant, and the caller reads the tables it joins under row-level
+# security. Its lookup of the borrowed end is keyed by a statement and a
+# Contribution, and their IDs are unique.
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "b.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key. Row-level security repeats the predicate."
+
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "c.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the statement's ID, which is unique, and a Contribution names the Tenant of its statement by its foreign key. Row-level security repeats the predicate."
+
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, and the policy of each role that reads episode_retraction repeats the Tenant term. An Episode ID is unique only within a Tenant, because record_episode_with_id takes one from the caller."
+
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "b.side = 'to'"
+replacement = "true"
+reason = "Equivalent today: only an End of validity borrows, and it borrows its end alone, so no borrowed bound of a statement's Contribution is on the start side. A Retraction that borrows its start (#623) makes it reachable, and its tests must then tell the sides apart."
+
 # The Erasure migration (0005_erasure.sql, #219). Its helpers run only as
 # gnomon_eraser, called by Erase Episode, Erase Node, Erase Edge and Erase
 # Scope, which each refuse a Tenant other than the caller's first, and the

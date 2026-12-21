@@ -382,11 +382,20 @@ impl World {
     /// Reference time is before the others, writes "left" over 2022 to 2030:
     /// the Version ends hide it until 2025, and then it holds.
     async fn two_endings(&self) -> (EdgeId, [EpisodeId; 4]) {
+        self.two_endings_to(Bound::At(at(2025))).await
+    }
+
+    /// As [`World::two_endings`], with the end `e0` states for the Edge.
+    async fn two_endings_to(&self, to: Bound) -> (EdgeId, [EpisodeId; 4]) {
         let e0 = self.episode(2016, 0).await;
         let e1 = self.episode(2022, 0).await;
         let e2 = self.episode(2021, 0).await;
         let e3 = self.episode(2018, 0).await;
-        let edge = self.edge(e0, span(Some(2019), Some(2025))).await;
+        let vt = ValidTime {
+            from: Bound::At(at(2019)),
+            to,
+        };
+        let edge = self.edge(e0, vt).await;
         self.end_edge(edge, e1, 2023).await;
         self.end_edge(edge, e2, 2021).await;
         self.caller()
@@ -1493,8 +1502,12 @@ async fn a_retract_episode_of_the_episode_that_stated_the_end_does_the_same() {
     let (edge, [e0, e1, e2, _]) = w.two_endings().await;
     w.caller().retract_episode(w.tenant, e1).await.unwrap();
     assert_eq!(w.holds(edge, &READS).await, [2020]);
-    let endings = w.endings(edge).await;
-    assert_eq!(endings.last(), Some(&(e2, Bound::Unknown)));
+    // E1's own ending still has the end it borrowed from E0, who is not
+    // retracted.
+    assert_eq!(
+        w.endings(edge).await,
+        [(e1, Bound::At(at(2025))), (e2, Bound::Unknown)]
+    );
     // An Erasure of the ending's Episode then takes the retracted supplier's
     // borrowed bound with it.
     w.erase(e2).await;
@@ -1664,4 +1677,34 @@ async fn erase_edge_and_erase_scope_take_the_borrowed_ends_with_them() {
         .unwrap();
     assert!(w.borrowed().await.is_empty());
     assert_eq!(w.rows_holding(2025).await, 0);
+}
+
+/// `list_statements` says what the statement states and borrowed, as it does
+/// for every statement: a statement of a bound by another Episode that moves
+/// the end of the ending changes the Version's Valid time and not the row,
+/// though it states the instant more finely than E0 did.
+#[tokio::test]
+async fn a_statement_that_moves_the_borrowed_end_does_not_change_the_listing() {
+    let w = World::new().await;
+    let (edge, [_, e1, e2, _]) = w.two_endings_to(year(2025)).await;
+    let e4 = w.episode(2023, 0).await;
+    // The Version that holds from 2025 starts where E1's ending stops.
+    w.caller()
+        .state_edge_bound(
+            w.tenant,
+            edge,
+            &BoundStatement {
+                episode: e4,
+                version: w.version(edge, 2026).await,
+                side: BoundSide::Start,
+                bound: Bound::At(at(2026)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.holds(edge, &[2025, 2026]).await, [2026]);
+    assert_eq!(
+        w.endings(edge).await,
+        [(e1, year(2025)), (e2, Bound::At(at(2023)))]
+    );
 }
