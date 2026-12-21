@@ -830,7 +830,8 @@ impl Caller<'_> {
     /// remain, each under the merge rule it recorded. Another Episode's End
     /// of validity borrows the end of the Version it ends from the Episodes
     /// that stated it (ADR-0058), so it has no end once this Episode was the
-    /// last of them. As-of reads afterwards do not always return the history
+    /// last of them, and a bound another Episode's Correction borrowed goes
+    /// the same way. As-of reads afterwards do not always return the history
     /// as if the Episode had never existed (ADR-0031). A Node or Edge left
     /// with nothing is erased too, and a Node only once no Edge joins it, in
     /// whichever Scope it is. The result names only the Nodes and Edges the

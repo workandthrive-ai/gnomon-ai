@@ -28,11 +28,12 @@
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
 //!   share, which is from the later start to the earlier end. It writes
 //!   nothing when they share none. A bound the new Edge's Episode stated is
-//!   the Correction's own. A bound taken from the candidate's Version, or the
-//!   end the new Edge was given at another Edge's Version, is borrowed from
-//!   that Version (ADR-0058): an Erasure or a Retract Episode of every
-//!   Episode that stated it leaves the Correction without it. A bound the
-//!   Version leaves unknown borrows nothing.
+//!   the Correction's own. A bound taken from the candidate's Version is
+//!   borrowed from it, and an end the new Edge was given where another Edge's
+//!   Version starts is borrowed from that other Version (ADR-0058): an Erasure
+//!   or a Retract Episode of every Episode that stated the bound leaves the
+//!   Correction without it. A bound the Version leaves unknown borrows
+//!   nothing.
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
@@ -449,13 +450,15 @@ pub(super) async fn apply(
             Label::ContradictsAndWrong => {
                 // The Correction's Valid time is from the later start to the
                 // earlier end. A bound the new Edge's Episode stated is its
-                // own. Any other is the held Version's, or the other Edge's
-                // start the new Edge was given as its end, and the Episode
-                // did not state it: the Correction borrows it from the
-                // Version, so an Erasure or a Retract Episode of every
-                // Episode that stated it leaves the Correction without it
-                // (ADR-0058). A bound the Version leaves unknown has nothing
-                // to borrow.
+                // own. The Episode did not state any other, so the Correction
+                // borrows it from the Version it came from, and an Erasure or
+                // a Retract Episode of every Episode that stated it leaves
+                // the Correction without it (ADR-0058). That is the held
+                // Version, or, for an end `sooner_end` gave the new Edge, the
+                // other Edge's Version. Such an end is always before the held
+                // Version's: the other Version has started by the Reference
+                // time, and the held one ends after it. A bound the Version
+                // leaves unknown has nothing to borrow.
                 let held = |side| BorrowedBound {
                     version: v.id,
                     side,

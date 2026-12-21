@@ -2213,8 +2213,8 @@ create function gnomon.borrow_bound(
 
 -- Writes a patch of property values for a Node or an Edge, and records it as a Correction when `p_kind` is
 -- 'correction': a statement row, and the Contributions name it. A Correction
--- needs a current Version over the Valid time it states, because it
--- replaces what that Version said. `write_patch` is now this function with no
+-- needs a current Version over the Valid time it states and borrows, because
+-- it replaces what that Version said. `write_patch` is now this function with no
 -- kind.
 create function gnomon.write_patch_as(
   p_tenant_id uuid,
@@ -2619,12 +2619,11 @@ create function gnomon.correct_edge_borrowing(
 -- recorded, with the Episode that made each. A statement that lost on
 -- Authority is listed too: it is held. One whose Version an Erasure deleted
 -- names no Version (see 0005). A statement lists the bounds its Episode
--- stated, and shows each one it borrowed (ADR-0058) while an Episode that
--- supplied it remains: an End of validity borrows its end, and a Correction
--- may borrow either bound. None of the suppliers is retracted, and an Erasure
--- deletes the bounds of the Episodes it erases. Where several suppliers state
--- the instant in different precisions it shows the finest, as the merge reads
--- it.
+-- stated, and each one it borrowed (ADR-0058) while an Episode that supplied
+-- it remains: an End of validity borrows its end, and a Correction may borrow
+-- either bound. A retracted supplier's borrowed bound is left out, and an
+-- Erasure has deleted an erased one's. Where several suppliers state the
+-- instant in different precisions it shows the finest, as the merge reads it.
 create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
   returns table (
     kind text,

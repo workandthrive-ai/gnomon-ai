@@ -471,12 +471,16 @@ pub struct Statement {
     /// Version an Erasure of another Episode deleted: the statement still
     /// takes effect, but that Version no longer exists (ADR-0003).
     pub version: Option<VersionId>,
-    /// The Valid time the statement is about: the span a Correction states,
+    /// The Valid time the statement is about: the span a Correction covers,
     /// and the whole Valid time of the Version for a Retraction. An End of
     /// validity runs from the stated instant to the end of the Version it
-    /// ended, which it borrowed from the Episodes that stated that end
-    /// (ADR-0058). Its end is unknown when the Version had none, and once
-    /// every one of those Episodes is erased or retracted.
+    /// ended, and its end is unknown when the Version had none.
+    ///
+    /// An End of validity borrows that end from the Episodes that stated it,
+    /// and a Correction may borrow either bound
+    /// ([`Transaction::correct_edge_borrowing`](crate::Transaction::correct_edge_borrowing),
+    /// ADR-0058). A borrowed bound is unknown once every one of those
+    /// Episodes is erased or retracted.
     pub valid_time: ValidTime,
     /// When gnomon recorded the statement: when its transaction started.
     pub recorded_at: Timestamp,
