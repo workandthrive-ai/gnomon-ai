@@ -546,7 +546,7 @@ fn without_the_episode_a_batch_that_cites_it_after_its_retraction_is_accepted() 
 /// end of the Version it ends. Episode 1 wrote "b" over days 2 to 5 and
 /// Episode 0 ended it at day 4, so Episode 1's End of validity at day 3 ends
 /// where Episode 0's does and borrows that end from Episode 0. Episode 2
-/// then writes "c" over days 4 to 8 at a lower Reference time, which the End
+/// then writes "c" over days 1 to 8 at a lower Reference time, which the End
 /// of validity of Episode 1 outranks wherever it reaches. Retracting or
 /// erasing Episode 0 leaves it no end, so it hides "c" on days 5 to 7 too.
 /// This is not the history without Episode 0, where the Version it ends runs

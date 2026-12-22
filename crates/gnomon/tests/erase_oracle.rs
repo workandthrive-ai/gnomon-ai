@@ -335,10 +335,16 @@ fn write_to(
 }
 
 fn case() -> impl Strategy<Value = Case> {
+    case_of(1..3)
+}
+
+/// The cases of `case()` with a number of Episodes in `episodes` for each
+/// Scope.
+fn case_of(episodes: std::ops::Range<usize>) -> impl Strategy<Value = Case> {
     (
         any::<bool>(),
-        proptest::collection::vec((1..4u32, 0..3i32), 1..3),
-        proptest::collection::vec((1..4u32, 0..3i32), 1..3),
+        proptest::collection::vec((1..4u32, 0..3i32), episodes.clone()),
+        proptest::collection::vec((1..4u32, 0..3i32), episodes),
     )
         .prop_flat_map(|(ranked, support, billing)| {
             let traits: Vec<EpisodeTraits> = support
@@ -493,9 +499,12 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
 /// where there is one. A rule change is either way round. A restatement of a
 /// borrowed instant comes where a bound is borrowed before it, and cites an
 /// Episode of that place's Scope not yet retracted, where there is one, so
-/// the Episode supplies the bound (#626).
+/// the Episode supplies the bound (#626). Half of them are aimed at a bound
+/// that one Episode borrowed for a value from another, and put a write and a
+/// repeat of it before them where there is none. A Scope has up to three
+/// Episodes, so the one that supplies the bound later can be a third.
 fn extended_case() -> impl Strategy<Value = Case> {
-    case()
+    case_of(1..4)
         .prop_flat_map(|case| {
             let n = case.episodes.len();
             let len = case.sequence.len();
@@ -534,9 +543,10 @@ fn extended_case() -> impl Strategy<Value = Case> {
                     any::<(usize, usize)>(),
                     any::<(bool, bool)>(),
                     1..8u32,
+                    any::<bool>(),
                 )
-                    .prop_map(|(i, (pick, episode), (write, day), length)| {
-                        (i, Statement::Supply { pick, episode, write, day, length })
+                    .prop_map(|(i, (pick, episode), (write, day), length, aimed)| {
+                        (i, Statement::Supply { pick, episode, write, day, length, aimed })
                     }),
             ];
             (
@@ -649,24 +659,92 @@ fn extended_case() -> impl Strategy<Value = Case> {
                         write,
                         day,
                         length,
+                        aimed,
                     } => {
-                        let borrowed = oracle::borrowed(&Case {
-                            sequence: case.sequence[..place].to_vec(),
-                            ..case.clone()
-                        });
+                        let borrowed_by = |case: &Case, place: usize| {
+                            oracle::borrowed(&Case {
+                                sequence: case.sequence[..place].to_vec(),
+                                ..case.clone()
+                            })
+                        };
+                        let mut borrowed = borrowed_by(&case, place);
+                        if aimed {
+                            // A read shows the later supplier where the
+                            // borrower states a value and outlasts the other
+                            // suppliers.
+                            let shows = |b: &oracle::Borrowed| {
+                                b.states_a_value && !b.suppliers.contains(&b.borrower)
+                            };
+                            if !borrowed.iter().any(shows) {
+                                // One Episode writes an Edge and another
+                                // repeats it with no date, where its Scope has
+                                // two.
+                                let node = NODES + pick % EDGES.len();
+                                let writer = cite(&case, place, node, true, episode);
+                                let from = 1 + length;
+                                let write = Write {
+                                    node,
+                                    episode: writer,
+                                    from: Some(from),
+                                    to: Some(from + length),
+                                    from_day: day,
+                                    to_day: day,
+                                    name: Some(Some("b")),
+                                    aliases: None,
+                                };
+                                let repeat = Tx::Restate {
+                                    node,
+                                    episode: (0..case.episodes.len())
+                                        .map(|k| cite(&case, place, node, true, k))
+                                        .find(|&e| e != writer)
+                                        .unwrap_or(writer),
+                                    day: from,
+                                    from: None,
+                                    to: None,
+                                };
+                                case.sequence.insert(place, Tx::Writes(vec![write]));
+                                case.sequence.insert(place + 1, repeat);
+                                place += 2;
+                                inserted += 2;
+                                borrowed = borrowed_by(&case, place);
+                            }
+                            if borrowed.iter().any(shows) {
+                                borrowed.retain(shows);
+                            }
+                        }
                         // Nothing is borrowed yet, so there is nothing to
                         // supply.
-                        let Some((node, side, at, suppliers)) =
-                            borrowed.get(pick % borrowed.len().max(1)).cloned()
+                        let Some(oracle::Borrowed {
+                            place: node,
+                            side,
+                            at,
+                            borrower,
+                            suppliers,
+                            ..
+                        }) = borrowed.get(pick % borrowed.len().max(1)).cloned()
                         else {
                             continue;
                         };
-                        // An Episode that does not supply it yet, where
-                        // `cite` finds one in a few picks.
-                        let episode = (0..case.episodes.len())
-                            .map(|k| cite(&case, place, node, true, episode + k))
-                            .find(|e| !suppliers.contains(e))
-                            .unwrap_or_else(|| cite(&case, place, node, true, episode));
+                        // An Episode that does not supply it yet, and one
+                        // that did not borrow it either where there is one.
+                        let cited: Vec<usize> = (0..case.episodes.len())
+                            .map(|k| cite(&case, place, node, true, episode.wrapping_add(k)))
+                            .collect();
+                        let others = || cited.iter().filter(|e| !suppliers.contains(e));
+                        let episode = *others()
+                            .find(|&&e| e != borrower)
+                            .or_else(|| others().next())
+                            .unwrap_or(&cited[0]);
+                        if aimed {
+                            // Of the Erasures, those of the Episodes that
+                            // supplied it before come first, and those of the
+                            // borrower and the later supplier last.
+                            case.erasures.sort_by_key(|e| match e {
+                                Erasure::Episode(e) if [borrower, episode].contains(e) => 2,
+                                Erasure::Episode(e) if suppliers.contains(e) => 0,
+                                _ => 1,
+                            });
+                        }
                         // A day whose Version has the instant as that bound,
                         // for a statement to name.
                         let has_it = (0..=LAST_DAY).find(|&d| {
@@ -755,13 +833,15 @@ enum Statement {
     /// An Episode states an instant that a bound is borrowed at, picked by
     /// `pick` (#626): by a statement of the bound where a Version has it, or
     /// else, and where `write`, by a write of `length` days that states it,
-    /// with whole days where `day`.
+    /// with whole days where `day`. One that is `aimed` picks a bound a read
+    /// can show, and the Episodes that supplied it before are erased first.
     Supply {
         pick: usize,
         episode: usize,
         write: bool,
         day: bool,
         length: u32,
+        aimed: bool,
     },
 }
 
@@ -927,9 +1007,10 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
     // so the run asserts that more are accepted than refused, and that one case
     // in ten borrows.
     //
-    // 1,000 cases drawn on the model alone had 136 where a later write or
-    // statement supplies a borrowed bound (#626), so a run asserts one case in
-    // 32 does.
+    // 3,000 cases drawn on the model alone had 325 where a third Episode
+    // supplies a borrowed bound later (#626), and in 288 of them a read
+    // depended on it. A run asserts one case in 32. By chance a run of 150
+    // falls short about 2 times in 10,000, and one of 32 about 3 times in 100.
     let (repeated, unrepeated) = oracle::repeats();
     let (retracted, unretracted) = oracle::retractions();
     if long.is_some_and(|n| n >= CASES) {
@@ -952,7 +1033,7 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
         );
         assert!(
             oracle::supplying_cases() * u64::from(CASES) >= u64::from(cases),
-            "{} of {cases} cases supply a borrowed bound later",
+            "a third Episode supplies a borrowed bound later in {} of {cases} cases",
             oracle::supplying_cases()
         );
     }
@@ -2822,11 +2903,24 @@ mod oracle {
     pub fn expect(case: &Case) -> Expected {
         let start = Instant::now();
         let versions = Versions::of(case);
-        let borrowed = || versions.stored.bounds.iter().filter(|b| b.borrowed);
+        let stored = &versions.stored;
+        let borrowed = || stored.bounds.iter().filter(|b| b.borrowed);
         let borrows = borrowed().next().is_some();
         BORROWING_CASES.fetch_add(u64::from(borrows), Ordering::Relaxed);
-        let supplies = borrowed()
-            .any(|b| matches!(case.sequence[b.tx], Tx::Writes(_) | Tx::StateBound { .. }));
+        // A write or a statement of a bound borrows nothing itself, so a
+        // borrowed bound of one is its Episode's supply of an instant borrowed
+        // before.
+        let supplies = borrowed().any(|b| {
+            let c = &stored.contributions[b.contribution];
+            matches!(case.sequence[b.tx], Tx::Writes(_) | Tx::StateBound { .. })
+                && c.value.is_some()
+                && b.episode != c.episode
+                && borrowed().any(|x| {
+                    (x.contribution, x.side) == (b.contribution, b.side)
+                        && x.tx < b.tx
+                        && ![b.episode, c.episode].contains(&x.episode)
+                })
+        });
         SUPPLYING_CASES.fetch_add(u64::from(supplies), Ordering::Relaxed);
         let expected = expected(outcome(case));
         NANOS.fetch_add(
@@ -2837,21 +2931,43 @@ mod oracle {
         expected
     }
 
-    /// Each instant a bound is borrowed at after the transactions of the
-    /// case, by place, side and day, with the Episodes that supply it there,
-    /// for the generator to aim at.
-    pub fn borrowed(case: &Case) -> Vec<(usize, model::Side, u32, Vec<usize>)> {
+    /// An instant that an Episode's Contributions to a place borrow a bound
+    /// at.
+    #[derive(Clone)]
+    pub struct Borrowed {
+        pub place: usize,
+        pub side: model::Side,
+        pub at: u32,
+        pub borrower: usize,
+        /// Whether one of those Contributions states a value, and not a null.
+        pub states_a_value: bool,
+        pub suppliers: Vec<usize>,
+    }
+
+    /// The instants borrowed after the transactions of the case, for the
+    /// generator to aim at.
+    pub fn borrowed(case: &Case) -> Vec<Borrowed> {
         let stored = Versions::of(case).stored;
-        let mut borrowed: Vec<(usize, model::Side, u32, Vec<usize>)> = Vec::new();
+        let mut borrowed: Vec<Borrowed> = Vec::new();
         for b in stored.bounds.iter().filter(|b| b.borrowed) {
-            let place = stored.contributions[b.contribution].node;
+            let c = &stored.contributions[b.contribution];
             let at = u32::try_from(b.at).unwrap();
-            match borrowed
-                .iter_mut()
-                .find(|x| (x.0, x.1, x.2) == (place, b.side, at))
-            {
-                Some(x) => x.3.push(b.episode),
-                None => borrowed.push((place, b.side, at, vec![b.episode])),
+            let same = |x: &&mut Borrowed| {
+                (x.place, x.side, x.at, x.borrower) == (c.node, b.side, at, c.episode)
+            };
+            match borrowed.iter_mut().find(same) {
+                Some(x) => {
+                    x.states_a_value |= c.value.is_some();
+                    x.suppliers.push(b.episode);
+                }
+                None => borrowed.push(Borrowed {
+                    place: c.node,
+                    side: b.side,
+                    at,
+                    borrower: c.episode,
+                    states_a_value: c.value.is_some(),
+                    suppliers: vec![b.episode],
+                }),
             }
         }
         borrowed
@@ -2923,8 +3039,9 @@ mod oracle {
         BORROWING_CASES.load(Ordering::Relaxed)
     }
 
-    /// The cases run so far where a write or a statement of a bound made its
-    /// Episode a supplier of a bound borrowed before it (#626).
+    /// The cases run so far with the shape of #626: one Episode states a value
+    /// and borrows a bound of it, a second supplied that bound, and a write or
+    /// a statement of a third supplies it later.
     pub static SUPPLYING_CASES: AtomicU64 = AtomicU64::new(0);
 
     pub fn supplying_cases() -> u64 {
@@ -2939,7 +3056,7 @@ mod oracle {
         };
         println!("Cases whose repeats borrow a bound: {}", borrowing_cases());
         println!(
-            "Cases where a later write or statement supplies a borrowed bound: {}",
+            "Cases where a third Episode supplies a borrowed bound later: {}",
             supplying_cases()
         );
         println!(

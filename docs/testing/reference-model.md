@@ -183,14 +183,20 @@ before it. It cites an Episode of that Node's or Edge's Scope that is not yet re
 does not supply the bound yet where the scope has one, so the Episode becomes a supplier (#626).
 It is a statement of the bound of a Version that has the instant, with that Version's precision, so
 it moves nothing, or a write that states the instant. It has a weight of 6, beside 6 for a repeat.
-An aimed statement cites an Episode not yet retracted, where its Node's Scope has one. An End of
-validity never comes first in the sequence, so there is always a read to aim at. The generator's
+Half of them are aimed, so that a read depends on the supplier: at a bound that one Episode borrowed
+from another for a value it states, with the earlier suppliers' Erasures moved to the front. Where
+no such bound is there, a write of an Edge by one Episode and a repeat of it by another go in first.
+A Scope of an extended case has one to three Episodes, so the later supplier can be a third one. In
+3,000 cases drawn on the model alone, 325 had a third Episode supply a bound later, and in 288 of
+those a read depended on it.
+An End of validity the generator aims cites an Episode not yet retracted too, where its Node's Scope
+has one. It never comes first in the sequence, so there is always a read to aim at. The generator's
 runs are left out of the time in the model that the test prints. A run with `GNOMON_ORACLE_CASES`
 set to 32 or more fails unless at least half of the Ends of validity were accepted and some were
-refused, at least half of the repeats and of the Retractions of a Version were accepted, and one
-case in ten stores a borrowed bound, and one case in 32 has a later write or statement supply one.
-A default run, as in CI, only prints the tally, since at 32
-cases the share of Ends of validity would fall short by chance in about one run in a hundred.
+refused, at least half of the repeats and of the Retractions of a Version were accepted, one case in
+ten stores a borrowed bound, and in one case in 32 a third Episode supplies one later. A default
+run, as in CI, only prints the tally, since at 32 cases the Ends of validity would fall short by
+chance in about one run in a hundred, and the later suppliers in about three.
 
 ## The compute step against the model
 
@@ -229,20 +235,20 @@ writes-only one failed through its precision check, which rebuilds each bound fr
 A case takes about 0.3 s, so it runs 128 by default, in about 45 s alone on either image.
 `GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
 there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
-(`Shapes::assert_reached`). That run of 2,048 made 137,580 comparisons in 727 s with no
+(`Shapes::assert_reached`). The last run of 2,048 made 151,236 comparisons in 804 s with no
 disagreement:
 
 | Shape | Cases of 2,048 |
 | --- | --- |
-| more than one Version | 1,543 |
-| two Versions that meet | 1,151 |
-| two Versions with days between them | 1,289 |
-| a Version citing two Episodes for one property | 273 |
-| a rule change | 482 |
-| a stored bound statement | 1,545 |
-| the state of #576 or of #577 | 1 |
+| more than one Version | 1,552 |
+| two Versions that meet | 1,146 |
+| two Versions with days between them | 1,328 |
+| a Version citing two Episodes for one property | 428 |
+| a rule change | 405 |
+| a stored bound statement | 1,609 |
+| the state of #576 or of #577 | 0 |
 
-The generator all but never reaches either issue's state, so
+The generator all but never reaches either issue's state (an earlier run of 2,048 did once), so
 `compute_and_the_model_agree_on_the_sequence_of_576` and `..._577` run each issue's own sequence.
 Compute and the model agree on both, so the property holds what the Store does there, not what
 ADR-0008 intends, and a fix of either changes the model and those tests too.
