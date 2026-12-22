@@ -75,8 +75,8 @@ impl Generated {
 fn case() -> impl Strategy<Value = Generated> {
     (
         any::<bool>(),
-        proptest::collection::vec((1..4i64, 0..3i64), 1..3),
-        proptest::collection::vec((1..4i64, 0..3i64), 1..3),
+        proptest::collection::vec((1..4i64, 0..3i64), 1..4),
+        proptest::collection::vec((1..4i64, 0..3i64), 1..4),
     )
         .prop_flat_map(|(ranked, support, billing)| {
             let episodes: Vec<Episode> = support
@@ -1178,14 +1178,14 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
     );
     for (i, what, floor) in [
         (1, "a borrowed bound", 0.14),
-        (2, "two suppliers", 0.003),
+        (2, "two suppliers", 0.015),
         (3, "a repeat's own bound", 0.1),
         (4, "a statement over the Version", 0.06),
         (5, "a refused repeat", 0.015),
         (6, "an End of validity that borrows", 0.09),
         (7, "a Retraction that borrows", 0.12),
         (8, "a Retraction with nothing left", 0.003),
-        (9, "a later supplier", 0.003),
+        (9, "a later supplier", 0.006),
     ] {
         assert!(share(i) >= floor, "{what}: {:.3} of {}", share(i), n[0]);
     }
