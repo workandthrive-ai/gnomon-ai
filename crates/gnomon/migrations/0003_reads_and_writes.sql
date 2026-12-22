@@ -2542,40 +2542,47 @@ create function gnomon.write_patch_as(
       -- Episode or an Erasure of a supplier waits for this write, and then
       -- finds what it borrowed. A Version that was current before the wait and
       -- is not after it is one an Erasure deleted or closed meanwhile, which
-      -- that refusal does not see.
+      -- that refusal does not see. The caller names the Version, so the Scope
+      -- is checked here: it cannot wait on the lock of another Scope's Node.
       for step in
-        select x.versioned_id as id, x.edge_id is not null as is_edge,
-               array_agg(x.id) filter (where x.recorded_to = 'infinity') as current_versions
-        from gnomon.version x
-        where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id <> p_id
-          and x.id in ((p_borrow -> 'from' ->> 'version')::uuid,
-                       (p_borrow -> 'to' ->> 'version')::uuid)
+        select source.versioned_id as id, source.edge_id is not null as is_edge,
+               array_agg(source.id) filter (where source.recorded_to = 'infinity')
+                 as current_versions
+        from gnomon.version source
+        where source.tenant_id = p_tenant_id and source.scope = v_scope
+          and source.versioned_id <> p_id
+          and source.id in ((p_borrow -> 'from' ->> 'version')::uuid,
+                            (p_borrow -> 'to' ->> 'version')::uuid)
         group by 1, 2
         order by 1
       loop
         perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, step.id));
         perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, step.id, step.is_edge);
-        if (select count(*) from gnomon.version x
-            where x.tenant_id = p_tenant_id and x.id = any (step.current_versions)
-              and x.recorded_to = 'infinity') < cardinality(step.current_versions)
+        if (select count(*) from gnomon.version source
+            where source.tenant_id = p_tenant_id and source.id = any (step.current_versions)
+              and source.recorded_to = 'infinity') < cardinality(step.current_versions)
         then
           raise exception using errcode = 'serialization_failure',
             message = format('an Erasure replaced a Version of %s %s first; retry the write',
                              case when step.is_edge then 'Edge' else 'Node' end, step.id);
         end if;
       end loop;
-      select case p_borrow -> 'from' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
-             x.versioned_id
+      select case p_borrow -> 'from' ->> 'side' when 'from' then source.valid_from
+                                              else source.valid_to end,
+             source.versioned_id
         into v_from_at, v_from_source
-        from gnomon.version x
-        where x.tenant_id = p_tenant_id and x.scope = v_scope
-          and x.id = (p_borrow -> 'from' ->> 'version')::uuid and x.recorded_to = 'infinity';
-      select case p_borrow -> 'to' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
-             x.versioned_id
+        from gnomon.version source
+        where source.tenant_id = p_tenant_id and source.scope = v_scope
+          and source.id = (p_borrow -> 'from' ->> 'version')::uuid
+          and source.recorded_to = 'infinity';
+      select case p_borrow -> 'to' ->> 'side' when 'from' then source.valid_from
+                                              else source.valid_to end,
+             source.versioned_id
         into v_to_at, v_to_source
-        from gnomon.version x
-        where x.tenant_id = p_tenant_id and x.scope = v_scope
-          and x.id = (p_borrow -> 'to' ->> 'version')::uuid and x.recorded_to = 'infinity';
+        from gnomon.version source
+        where source.tenant_id = p_tenant_id and source.scope = v_scope
+          and source.id = (p_borrow -> 'to' ->> 'version')::uuid
+          and source.recorded_to = 'infinity';
       if (p_borrow ? 'from' and v_from_source is null) or (p_borrow ? 'to' and v_to_source is null)
       then
         raise exception using errcode = '9GW01',

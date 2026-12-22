@@ -1449,6 +1449,40 @@ async fn a_ranked_repeat_of_a_repeat_finds_the_supplier_through_the_borrowed_bou
     assert_eq!(w.rows_holding(2019).await, 0);
 }
 
+/// A borrow takes the finest precision any supplier stated the instant in, on
+/// either side of it. A read shows the precision of what starts there. So a
+/// repeat can make a read finer than a copy of the start would: `e1` states
+/// 2019 as a year, and an older value ends there at an instant. ADR-0058
+/// records this as open.
+#[tokio::test]
+async fn a_repeat_shows_the_finest_precision_of_either_side_of_the_instant() {
+    let w = World::new().await;
+    let e0 = w.episode(2010, 0).await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2020, 0).await;
+    let edge = w.edge(e0, span(Some(2015), Some(2019))).await;
+    let patch = Patch::new(e1, ValidTime::since_bound(year(2019)), verb("left"));
+    w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+    assert_eq!(w.start(edge, 2020).await, year(2019));
+
+    let v = w.version(edge, 2020).await;
+    w.raw
+        .query_typed(
+            "select from gnomon.write_edge_borrowing($1, $2, $3, null, null, null, null,
+                 '{\"verb\": \"left\"}', null, $4)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&edge.0, Type::UUID),
+                (&e2.0, Type::UUID),
+                (&json!({ "from": side(v, "from") }), Type::JSONB),
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+}
+
 /// The other Scope the tests below write a Version in.
 const OTHER: &str = "billing";
 
@@ -1523,6 +1557,22 @@ async fn a_version_of_another_scope_is_refused() {
             "select set_config('request.jwt.claims', $1, false)",
             &[(&claims, Type::TEXT)],
         )
+        .await
+        .unwrap();
+    // Another transaction holds the lock of the Edge the Version is of. The
+    // refusal does not wait for it, so a caller cannot tell what another Scope
+    // is doing.
+    let holder = w.db.admin().await;
+    holder
+        .batch_execute(&format!(
+            "begin; select pg_advisory_xact_lock(gnomon.node_lock_key(tenant_id, versioned_id))
+             from gnomon.version where id = '{}'",
+            v.0
+        ))
+        .await
+        .unwrap();
+    w.raw
+        .batch_execute("set lock_timeout = '2s'")
         .await
         .unwrap();
     for borrow in [
@@ -1818,64 +1868,145 @@ async fn until_one_waits(w: &World) {
     panic!("no session waits for an advisory lock");
 }
 
-/// A Retract Episode of the supplier that arrives while the borrow is not yet
-/// committed waits for it, and then recomputes the Edge that borrowed too. So
-/// neither is refused, and the borrowed end does not outlast its supplier.
+/// A Retract Episode or an Erasure of the supplier that arrives while the
+/// borrow is not yet committed waits for it, and then recomputes the Edge that
+/// borrowed too. So neither is refused, and the borrowed end does not outlast
+/// its supplier.
 #[tokio::test]
-async fn a_retract_episode_of_the_supplier_waits_for_a_borrow_from_its_edge() {
-    let w = World::new().await;
-    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
-    let a = w.edge(e1, span(Some(2019), None)).await;
-    let b = w.edge(e2, span(Some(2016), Some(2017))).await;
-    let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
-    w.raw.batch_execute("begin").await.unwrap();
-    w.borrowing(b, e2, (Some(2016), None), borrow)
-        .await
-        .unwrap();
+async fn undoing_the_supplier_waits_for_a_borrow_from_its_edge() {
+    for erase in [false, true] {
+        let w = World::new().await;
+        let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+        let a = w.edge(e1, span(Some(2019), None)).await;
+        let b = w.edge(e2, span(Some(2016), Some(2017))).await;
+        let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
+        w.raw.batch_execute("begin").await.unwrap();
+        w.borrowing(b, e2, (Some(2016), None), borrow)
+            .await
+            .unwrap();
 
-    let caller = w.caller();
-    let retract = caller.retract_episode(w.tenant, e1);
-    let commit = async {
-        until_one_waits(&w).await;
-        w.raw.batch_execute("commit").await.unwrap();
-    };
-    let (retracted, ()) = tokio::join!(retract, commit);
-    retracted.unwrap();
+        let undo = w.undo(e1, erase);
+        let commit = async {
+            until_one_waits(&w).await;
+            w.raw.batch_execute("commit").await.unwrap();
+        };
+        tokio::join!(undo, commit);
 
-    assert_eq!(w.holds(a, &YEARS).await, Vec::<i16>::new());
-    assert_eq!(w.holds(b, &YEARS).await, YEARS);
+        assert_eq!(
+            w.holds(a, &YEARS).await,
+            Vec::<i16>::new(),
+            "erase: {erase}"
+        );
+        assert_eq!(w.holds(b, &YEARS).await, YEARS, "erase: {erase}");
+        if erase {
+            assert_eq!(w.rows_holding(2019).await, 0);
+        }
+    }
 }
 
 /// An Erasure that holds the source Edge's lock deletes the Version while the
-/// borrow waits for it. The Version was there when the call looked, so the
-/// caller runs the transaction again and reads the Edge as it is then.
+/// borrow waits for it, or closes it: `e3`'s verb was hidden by `e1`, which
+/// said again what the Version said, and takes its place once `e1` is erased.
+/// The Version was there when the call looked, so the caller runs the
+/// transaction again and reads the Edge as it is then.
 #[tokio::test]
-async fn a_borrow_whose_source_an_erasure_deletes_while_it_waits_is_run_again() {
+async fn a_borrow_whose_source_an_erasure_replaces_while_it_waits_is_run_again() {
     let w = World::new().await;
     w.db.grant_erasure("authenticated").await;
-    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
-    let a = w.edge(e1, span(Some(2019), None)).await;
-    let b = w.edge(e2, span(Some(2016), None)).await;
+    w.ranked_kind().await;
+    for closes in [false, true] {
+        let (e1, e2) = (w.episode(2019, 5).await, w.episode(2020, 0).await);
+        let a = if closes {
+            let (e0, e3) = (w.episode(2018, 0).await, w.episode(2021, 1).await);
+            let a = w.edge_of("employs", e0, span(Some(2019), None)).await;
+            for (episode, says) in [(e1, "works at"), (e3, "left")] {
+                w.caller()
+                    .write_edge(
+                        w.tenant,
+                        a,
+                        &Patch::new(episode, span(Some(2019), None), verb(says)),
+                    )
+                    .await
+                    .unwrap();
+            }
+            a
+        } else {
+            w.edge(e1, span(Some(2019), None)).await
+        };
+        let b = w.edge(e2, span(Some(2016), None)).await;
+        let version = w.version(a, 2020).await;
+        let borrow = json!({ "to": side(version, "from") });
+        let eraser = caller_connection(&w.db, w.tenant).await;
+        eraser.batch_execute("begin").await.unwrap();
+        eraser
+            .query_typed(
+                "select from gnomon.erase_episode($1, $2)",
+                &[(&w.tenant.0, Type::UUID), (&e1.0, Type::UUID)],
+            )
+            .await
+            .unwrap();
+
+        let write = w.borrowing(b, e2, (Some(2016), None), borrow);
+        let commit = async {
+            until_one_waits(&w).await;
+            eraser.batch_execute("commit").await.unwrap();
+        };
+        let (refused, ()) = tokio::join!(write, commit);
+
+        assert_eq!(code(refused), "40001", "closes: {closes}");
+        assert!(w.borrowed().await.is_empty());
+        let left =
+            w.db.admin()
+                .await
+                .query_typed(
+                    "select from gnomon.version where id = $1 and recorded_to < 'infinity'",
+                    &[(&version.0, Type::UUID)],
+                )
+                .await
+                .unwrap();
+        assert_eq!(left.len(), usize::from(closes), "the Version is closed");
+    }
+}
+
+/// A Version of another Edge that a write closed before this call began is no
+/// current Version, and running the call again would not change that. So it is
+/// an invalid write, as for a Version of the same Edge.
+#[tokio::test]
+async fn a_superseded_version_of_another_edge_is_an_invalid_write() {
+    let w = World::new().await;
+    let (a, b, [_, e2, e3]) = two_edges(&w).await;
     let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
-    let eraser = caller_connection(&w.db, w.tenant).await;
-    eraser.batch_execute("begin").await.unwrap();
-    eraser
-        .query_typed(
-            "select from gnomon.erase_episode($1, $2)",
-            &[(&w.tenant.0, Type::UUID), (&e1.0, Type::UUID)],
-        )
+    w.state(a, e3, BoundSide::Start, Bound::At(at(2018))).await;
+
+    let refused = w.borrowing(b, e2, (Some(2016), None), borrow).await;
+
+    assert_eq!(code(refused), "9GW01");
+}
+
+/// A borrow takes the lock of the Edge it borrows from and of no other Edge of
+/// the Scope.
+#[tokio::test]
+async fn a_borrow_does_not_wait_for_an_edge_it_does_not_name() {
+    let w = World::new().await;
+    let (a, b, [e1, e2, _]) = two_edges(&w).await;
+    let unrelated = w.edge(e1, span(Some(2010), None)).await;
+    let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
+    let holder = w.db.admin().await;
+    holder
+        .batch_execute(&format!(
+            "begin; select pg_advisory_xact_lock(gnomon.node_lock_key('{}', '{}'))",
+            w.tenant.0, unrelated.0
+        ))
+        .await
+        .unwrap();
+    w.raw
+        .batch_execute("set lock_timeout = '2s'")
         .await
         .unwrap();
 
-    let write = w.borrowing(b, e2, (Some(2016), None), borrow);
-    let commit = async {
-        until_one_waits(&w).await;
-        eraser.batch_execute("commit").await.unwrap();
-    };
-    let (refused, ()) = tokio::join!(write, commit);
-
-    assert_eq!(code(refused), "40001");
-    assert!(w.borrowed().await.is_empty());
+    w.borrowing(b, e2, (Some(2016), None), borrow)
+        .await
+        .unwrap();
 }
 
 // ---------------------------------------------------------------------------

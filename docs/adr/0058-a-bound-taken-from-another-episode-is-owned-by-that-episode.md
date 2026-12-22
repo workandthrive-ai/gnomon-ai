@@ -18,7 +18,7 @@ A Contribution and a statement row store only the bounds their own Episode state
 
 ## The rules
 
-- While every Episode stands, every read holds the values at the instants it would if the instant were copied. The precision a read shows can be finer than a copy's: the bound is borrowed in the finest precision any supplier stated it in, and the Version it is taken from can show a coarser one.
+- While every Episode stands, every read holds the values at the instants it would if the instant were copied. The precision a read shows can be finer than a copy's: the bound is borrowed in the finest precision any supplier stated it in, on either side, and the Version it is taken from shows that of the side that starts there (ADR-0008). Whether a borrow should be capped at the Version's precision, as a later supplier's is at the borrowed one, is open.
 - A real bound statement beats a borrowed bound, and ranked merge never holds a borrowed one. Otherwise an Episode of higher Authority would ignore the bound of the Episode it borrowed from.
 - A caller names the Version to borrow from, and the Store works out which Episodes supplied each bound. A caller that named the supplier could name the wrong one, and Erasure would miss the bound.
 - The suppliers are the standing Episodes that stated the instant for the Node or Edge the Version is of: by a Contribution of any property whose start or end it is, or by a bound statement in effect there. Either side counts, because a Version begins where another value ends as well as where its own begins. A Retraction with nothing left to retract supplies nothing.

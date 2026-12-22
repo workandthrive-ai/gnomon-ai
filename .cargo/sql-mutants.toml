@@ -1952,6 +1952,23 @@ original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
 
+# The Version a borrow names, which `write_patch_as` reads as `source`. The
+# caller gives its ID, so its Scope check is not equivalent and is no entry
+# here.
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "source.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "source.versioned_id <> p_id"
+replacement = "true"
+reason = "Equivalent: the write holds the lock of its own Node or Edge already, has passed the same refusal for it, and has changed none of its Versions yet. Taking the lock again does nothing."
+
 # gnomon.borrow_bound (0003_reads_and_writes.sql, #628) runs only inside a write
 # of a Node or an Edge, after `gnomon.admit_write`, in the caller's Tenant.
 [[accepted]]
@@ -1995,6 +2012,31 @@ operator = "drop term"
 original = "b.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key."
+
+# gnomon.write_patch_as runs gnomon.refuse_overtaken_write for the Node or Edge
+# a borrow reads its suppliers from, under that one's lock (#598), before it
+# calls gnomon.borrow_bound. So the Recorded-time filters see no row another
+# transaction recorded after this one started.
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded a Contribution of the source after this one started, and the lock keeps any from being recorded since."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "b.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded a bound statement of the source after this one started, and the lock keeps any from being recorded since."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "r.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded an Episode Retraction of an Episode with a Contribution or a bound statement here after this one started, and the lock keeps any from being recorded since."
 
 # gnomon.list_statements (0003_reads_and_writes.sql, #622) is called with the
 # caller's Tenant, and the caller reads the tables it joins under row-level
