@@ -372,7 +372,10 @@ pub enum BoundChange {
     /// The bound falls outside the earlier period, or is coarser than it:
     /// the earlier Version was wrong about its Valid time.
     Correction,
-    /// The statement gives the bound the Version already has.
+    /// The statement gives the bound the Version already has, and opens no
+    /// Version. Where a write of another Episode borrowed that instant, the
+    /// Store records that this Episode supplies it too, so the bound outlasts
+    /// the Episode it was borrowed from (ADR-0058).
     Unchanged,
 }
 

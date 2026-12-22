@@ -908,10 +908,12 @@ create table gnomon.bound_statement (
   -- on every row of one call (ADR-0055). The merge judges the statement
   -- under it. Set as a Contribution's is.
   merge_rule gnomon.merge_rule not null,
-  -- Whether the write that made the Contribution did not state the bound: it
-  -- was taken from this row's Episode, which states that instant, and holds
-  -- only while that Episode stands (ADR-0058). The merge ranks it below every
-  -- bound an Episode states, and a ranked merge never holds it.
+  -- Whether the bound is borrowed (ADR-0058): the write that made the
+  -- Contribution did not state this instant and took it from the Episodes
+  -- that did. This row's Episode is one of them, or stated the instant later,
+  -- and the row holds only while that Episode stands. The merge ranks it
+  -- below every bound an Episode states for the Contribution, and a ranked
+  -- merge never holds it.
   borrowed boolean not null default false,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),

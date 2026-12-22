@@ -36,8 +36,9 @@ A Contribution and a statement row store only the bounds their own Episode state
 
 ## Consequences
 
-- The prototype shows the rules above, except the later supplier. Its test shows that a statement made after the borrow does not keep it, and #626 built that rule.
+- The prototype shows the rules above, except that of a later supplier, which #626 built.
 - The Store's Erasure of an Episode fails today when a bound statement of another Episode sits on a Retraction's Contribution, because that bound statement has no cascade. Borrowed bounds sit on such Contributions, so the fix for that failure ships with this change (#619).
 
 - An End of validity or a Retraction whose supplier is gone covers more time, and can then override statements from older sources about other periods. So can a Correction, but only over the time its own Episode stated: once every supplier of a side is gone, that side is the bound its Episode stated, and is open only where the Episode stated none.
+- A statement of a bound that changes no bound is recorded only as a borrowed bound, on the Contributions that borrow the instant when it is made (#626). So it supplies nothing to a borrow made later, if nothing borrowed the instant then or if the Episodes that did are erased or retracted before that borrow. Erasing the other suppliers then leaves the bound unstated, although the Episode that made the statement stands. A write that states the instant has a Contribution of its own and does supply a later borrow.
 - An Erasure's result can differ from a history in which the erased Episode never existed. If one Episode writes "from 2019", a second writes "from 2018" and a third repeats the statement, the repeat borrows 2018. Erasing the second leaves the start unknown, although the first still says 2019. Nothing the erased Episode supplied remains.

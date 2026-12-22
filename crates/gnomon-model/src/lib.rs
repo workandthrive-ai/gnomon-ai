@@ -223,9 +223,10 @@ pub struct Contribution {
 /// Contribution `contribution` (its index in [`Stored::contributions`]) is
 /// `at`. The statements one call of a transaction stores form one group and
 /// record one rule. `ord` is the order of the statement within its call.
-/// A borrowed bound is a statement the Episode did not make: the Episode
-/// supplied the instant for a Contribution of another Episode (ADR-0058). It
-/// ranks below every other statement and is never held. Each is a group of its
+/// A borrowed bound is not a statement about the Contribution: the Episode
+/// stated the instant for the same place, or for the one it was borrowed from,
+/// and supplies it to a Contribution whose write did not state it (ADR-0058).
+/// It ranks below every other statement and is never held. Each is a group of its
 /// own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundStatement {

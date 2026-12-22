@@ -6,7 +6,7 @@ status: accepted
 
 A retracted Episode takes no new rows (ADR-0003, #258). The check at commit, `gnomon.write_of_retracted_episode_check`, fires for every Contribution, statement, bound statement and Citation a transaction inserts, by the Episode the row names: the Citations of a Version (`gnomon.citation`), of a Summary (`gnomon.summary_citation`) and of a Community (`gnomon.community_citation`). When that Episode has a `gnomon.episode_retraction` row by then, the check refuses the transaction, with SQLSTATE `9GW01`, which a Rust caller gets as `Error::InvalidWrite`. The row may be another transaction's, such as a Retract Episode that committed while the Pipeline's graph stage made its model calls (#196), or this transaction's own, recorded before or after the row it refuses. The check is inline because it runs at commit as whoever commits and callers may execute only the Store's functions (ADR-0009). No lock is taken. We chose this because the Store runs every write at READ COMMITTED (ADR-0026), so the check's look-up takes a new snapshot at commit and reads the `episode_retraction` row of any Retract Episode that committed before then, however long the write ran before it got there.
 
-A bound statement that changes nothing inserts no row, so it succeeds even when its Episode is retracted. Bound statements were added to the check in #550.
+A bound statement that changes nothing and cites a retracted Episode inserts no row, so it succeeds. One that cites a standing Episode inserts a borrowed bound where the instant is already borrowed (ADR-0058, #626), and is checked for it: a Retract Episode that commits first, or that follows in the same transaction, refuses it. Bound statements were added to the check in #550.
 
 ## Considered options
 
