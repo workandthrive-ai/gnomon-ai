@@ -3309,6 +3309,49 @@ async fn a_version_that_cites_only_a_retracted_episode_can_be_retracted() {
     assert_eq!(w.names(node, &[2016]).await, [(2016, None)]);
 }
 
+/// A Retraction stands for every Episode its Version cited, also one that no
+/// longer states the value (ADR-0058). D stretches A's name to 2030, so the
+/// Version from 2015 cites A, and C states the same name there. Retracting D
+/// takes A's name back to 2013, and the Version stands on C and still cites A.
+/// With C gone the Retraction stands for A, and an older name stays hidden.
+/// Once A is gone too it counts for nothing.
+#[tokio::test]
+async fn a_retraction_stands_for_an_episode_its_version_cites_that_no_longer_states_the_value() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let a = w.episode(2010, 0).await;
+        let b = w.episode(2013, 0).await;
+        let c = w.episode(2015, 0).await;
+        let d = w.episode(2016, 0).await;
+        let older = w.episode(2005, 0).await;
+        let e = w.episode(2022, 0).await;
+        let later = span(Some(2015), Some(2030));
+        let node = w.named(a, span(Some(2010), Some(2013)), "first").await;
+        w.state_node_bound(node, d, 2011, BoundSide::End, 2030)
+            .await;
+        w.write_name(node, b, span(Some(2013), Some(2015)), "second")
+            .await;
+        w.write_name(node, c, later, "first").await;
+        w.write_name(node, older, later, "older").await;
+        w.caller().retract_episode(w.tenant, d).await.unwrap();
+        assert_eq!(w.names(node, &[2016]).await, [(2016, Some(json!("first")))]);
+        w.retract_node(node, e, 2016).await;
+        for (gone, name) in [(c, None), (a, Some(json!("older")))] {
+            assert_eq!(w.names(node, &[2016]).await, [(2016, None)]);
+            if erase {
+                w.erase(gone).await;
+            } else {
+                w.caller().retract_episode(w.tenant, gone).await.unwrap();
+            }
+            assert_eq!(
+                w.names(node, &[2016]).await,
+                [(2016, name)],
+                "erase: {erase}"
+            );
+        }
+    }
+}
+
 /// A Node's undated writer keeps a Retraction standing as an Edge's does. E0
 /// states the name with no dates, and E1 an Alias over 2019 to 2021, so the
 /// Version E2 retracts cites both. With E1 gone the Retraction stands for E0,
