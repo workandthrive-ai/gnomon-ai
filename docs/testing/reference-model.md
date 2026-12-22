@@ -72,24 +72,27 @@ orders the values there, and each bound statement is judged under its own rule.
   states the Version's value for it. ADR-0007 records both rules.
 - **T8** (`t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beats_it`). A
   repeat borrows the bounds it needs, an End of validity the end of the Version it ends, and a
-  Retraction both bounds of the Version it retracts, from the Episodes that stated them, one borrowed bound statement for each (ADR-0058). Under any step of
-  Erasures and any read, a bound of a Contribution with borrowed bound statements is the instant
-  borrowed while an Episode that supplied it remains and nothing else is stated for the bound,
-  whatever the Authority of that Episode. A real statement that counts gives the bound instead, and
-  with no supplier left the Contribution has the bound it would have with its borrowed statements
-  left out, so the borrowed bound is unstated.
+  Retraction both bounds of the Version it retracts, from the Episodes that stated them, one
+  borrowed bound statement for each (ADR-0058). Under any step of Erasures and any read, a bound of
+  a Contribution with borrowed bound statements is the instant borrowed while an Episode that
+  supplied it remains and nothing else is stated for the bound, whatever the Authority of that
+  Episode. A real statement that counts gives the bound instead, and with no supplier left the
+  Contribution has the bound it would have with its borrowed statements left out, so the borrowed
+  bound is unstated.
 
-Three more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
+Four more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
 `never_existed_without_hypotheses_is_found_false`,
-`never_existed_without_the_end_of_validity_hypothesis_is_found_false` and
-`never_existed_without_the_repeat_hypothesis_is_found_false`. They run fixed seeds 0 to 7, so their
-result does not change from run to run, and each seed has up to 50,000 cases to find one. A seed
-took at most 13,683 cases without the hypothesis on Ends of validity and 1,111 without the one on
-repeats. A further test, `the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not`, fails
-when the generator draws too few cases with a repeat that borrows a bound, one that borrows from two
-Episodes, one that states a bound as the Version has it, one that states another over the Version,
-one the model refuses, and an End of validity that borrows the end of its Version, so that none of
-T1, T1b and T8 holds for want of a repeat or an ending.
+`never_existed_without_the_end_of_validity_hypothesis_is_found_false`,
+`never_existed_without_the_repeat_hypothesis_is_found_false` and
+`never_existed_without_the_retraction_hypothesis_is_found_false`. They run fixed seeds 0 to 7, so
+their result does not change from run to run, and each seed has up to 50,000 cases to find one. A
+seed took at most 13,683 cases without the hypothesis on Ends of validity and 1,111 without the one
+on repeats. A further test, `the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not`,
+fails when the generator draws too few cases with a repeat that borrows a bound, one that borrows
+from two Episodes, one that states a bound as the Version has it, one that states another over the
+Version, one the model refuses, an End of validity that borrows the end of its Version, a Retraction
+that borrows a bound, and one with nothing left to retract, so that none of T1, T1b and T8 holds for
+want of a repeat, an ending or a Retraction.
 
 A repeat in the model, `Tx::Restate`, is a repeat of the Version of a place that holds at a day. It
 states the Version's values. Each bound of the Version that the Episode states as the Version has
@@ -232,9 +235,9 @@ disagreement:
 | the state of #576 or of #577 | 1 |
 
 The generator all but never reaches either issue's state, so
-`compute_and_the_model_agree_on_the_sequence_of_576` and `..._577` run each issue's own sequence. Compute and the model agree on both, so the property
-holds what the Store does there, not what ADR-0008 intends, and a fix of either changes the model
-and those tests too.
+`compute_and_the_model_agree_on_the_sequence_of_576` and `..._577` run each issue's own sequence.
+Compute and the model agree on both, so the property holds what the Store does there, not what
+ADR-0008 intends, and a fix of either changes the model and those tests too.
 
 ```sh
 GNOMON_ORACLE_CASES=2048 cargo test -p gnomon --test erase_oracle the_compute_step -- --nocapture
@@ -265,6 +268,6 @@ Precision, Correction and `holds: null` are not modelled yet, nor is a repeat of
 Store does not borrow for. Of `holds`, the model has the Contribution that creates an Edge place,
 one for each write and repeat of it, and the null of an End of validity or a Retraction of it. It
 takes an End of validity, a repeat, a statement of a bound and a Retraction only where a Version
-with values holds, though the Store also takes some of them on an Edge's Version with none. The
-test's precision check, `support/bounds.rs`, stays outside the model and runs on cases of writes
-alone.
+with values holds, though the Store also takes some of them on an Edge's Version with none.
+`borrowed_bound.rs` tests a Retraction of such a Version. The test's precision check,
+`support/bounds.rs`, stays outside the model and runs on cases of writes alone.

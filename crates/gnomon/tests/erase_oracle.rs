@@ -479,8 +479,9 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
     oracle::report(start.elapsed());
 }
 
-/// The cases of `case()` with one to four Ends of validity, Episode
-/// Retractions, rule changes and statements of a bound put among the
+/// The cases of `case()` with one to five Ends of validity, Episode
+/// Retractions, rule changes, statements of a bound, writes to an Edge,
+/// repeats of an Edge's Version and Retractions of a Version put among the
 /// transactions. A write that cites an Episode already retracted is refused:
 /// the model predicts which transactions the Store accepts. An End of
 /// validity comes after at least one transaction and cites an Episode of its
@@ -637,9 +638,11 @@ fn extended_case() -> impl Strategy<Value = Case> {
 
 /// A statement the extended generator puts among the transactions: an End of
 /// validity, aimed or not, with the picks that choose its Node and day and
-/// Episode, an Episode Retraction, a rule change, or a statement of a bound,
+/// Episode, an Episode Retraction, a rule change, a statement of a bound,
 /// with the picks that choose its Version and Episode, its side and the day
-/// it states.
+/// it states, a write to an Edge, a repeat of an Edge's Version, or a
+/// Retraction of a Version, with the picks that choose its Version and
+/// Episode.
 #[derive(Debug, Clone)]
 enum Statement {
     EndOfValidity {
@@ -2683,7 +2686,8 @@ mod oracle {
     pub static TALLY: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 
     /// The places in [`TALLY`] of the accepted batches of writes, Ends of
-    /// validity, Episode Retractions, rule changes and statements of a bound.
+    /// validity, Episode Retractions, rule changes, statements of a bound,
+    /// repeats and Retractions of a Version.
     /// The refused ones of each kind follow.
     const WRITES: usize = 0;
     const END_OF_VALIDITY: usize = 2;

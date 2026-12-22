@@ -20,8 +20,8 @@
 //! An End of validity does the same for the end of the Version it ends, and a
 //! Retraction for both bounds of the Version it retracts. A Retraction counts
 //! for nothing once every Episode that cited that Version is erased or
-//! retracted. A borrowed bound is a bound statement owned by each Episode that supplied
-//! the instant, so it goes when every one of them does.
+//! retracted. A borrowed bound is a bound statement owned by each Episode that
+//! supplied the instant, so it goes when every one of them does.
 //!
 //! The model's places are Nodes and, where a case asks for them, Edges: a
 //! place is anything whose Versions the merge computes, and the merge is the
@@ -1058,8 +1058,9 @@ fn retract(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
 /// refuses a whole batch that cites one. An End of validity needs a current
 /// Version that holds across its day, not one that starts there. It is held as
 /// nulls, from its day, of each property of a Node's Version, or of `holds`
-/// alone for an Edge (ADR-0007), at its Episode's rank. The end of that Version is not the ending's own: it is borrowed from
-/// the Episodes that stated it (ADR-0058). Every row records the rule in force.
+/// alone for an Edge (ADR-0007), at its Episode's rank. The end of that
+/// Version is not the ending's own: it is borrowed from the Episodes that
+/// stated it (ADR-0058). Every row records the rule in force.
 fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     match *tx {
         Tx::Writes(ref ws) => {
