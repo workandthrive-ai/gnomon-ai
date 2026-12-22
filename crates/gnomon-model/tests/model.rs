@@ -1438,7 +1438,7 @@ fn a_repeat_of_a_version_an_episode_wrote_is_refused_without_that_episode() {
 }
 
 // ---------------------------------------------------------------------------
-// Edges as places (ADR-0058: the Store borrows a bound only for an Edge).
+// Edges as places (ADR-0058: only a repeat of an Edge borrows a bound).
 
 /// Scope 0 holds Nodes 0 and 1, Episodes 0 and 1 and Edge 0 between the
 /// Nodes, whose Versions are place 2. The first Episode of the Scope wrote the

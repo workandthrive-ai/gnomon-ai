@@ -70,8 +70,8 @@ const NODE_SCOPES: [usize; 3] = [0, 0, 1];
 
 /// The number of Nodes. The model holds each Edge's Versions as a place after
 /// the Nodes, place `NODES + k` for Edge `k`, because the merge is the same.
-/// The Store borrows a bound only for an Edge, so a repeat in the cases is a
-/// repeat of an Edge's Version.
+/// Only an Edge's repeat borrows a bound, so a repeat in the cases is a repeat
+/// of an Edge's Version. Ends of validity and Retractions borrow for both.
 const NODES: usize = NODE_SCOPES.len();
 
 /// An Edge of the case: its Scope, its source Node and its target Node, each

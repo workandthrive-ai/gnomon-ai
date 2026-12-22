@@ -26,7 +26,8 @@
 //!
 //! The model's places are Nodes and, where a case asks for them, Edges: a
 //! place is anything whose Versions the merge computes, and the merge is the
-//! same for both. The Store borrows only for an Edge.
+//! same for both. A repeat borrows only for an Edge: an End of validity and a
+//! Retraction borrow for a Node too.
 //!
 //! The database is compared with [`run`], its As-of reads, and with [`runs`],
 //! the Versions its merge computes. The rest is public for the property tests

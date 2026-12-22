@@ -31,6 +31,8 @@
   is wider. A Version bound that is unknown is not borrowed. A bound that two Episodes stated stays
   while either remains. A Correction clipped to the end the new Edge borrowed from another Edge's
   Version borrows that end from that other Version too (#624).
+  A repeat of an Edge the graph already holds, given an end where another Edge's Version starts,
+  keeps that end after the Episode that stated it is gone: a test pins that gap (ADR-0058).
 - `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
   borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
   borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
@@ -38,14 +40,16 @@
   `gnomon.correct_edge_borrowing` and `Transaction::correct_edge_borrowing`, the calls that record a
   Correction over borrowed bounds (#624), and `Transaction::create_edge_borrowing`, the call that
   creates the older Edge with an end borrowed from a Version of another Edge (#625). A Version of
-  another Scope is refused for a new Edge as for an existing one. The tests after those are for the
+  another Scope is refused for a new Edge as for an existing one. A borrow from another Edge that a
+  later transaction wrote, or an Erasure deleted while the borrow waited, is refused as a
+  serialization failure, and a Retract Episode of the supplier waits for an open borrow. The tests after those are for the
   End of validity (#622), which borrows the end of the Version it ends from the Episodes that stated
   it: erasing or retracting the Episode that stated the end, or the one that wrote the Version,
   leaves the ending open-ended and no row keeps the instant, a ranked merge never holds the borrowed
   end, a Node's ending borrows the same way, and `list_statements` shows the borrowed end only while
   a supplier remains. An ending of two properties borrows from each of two suppliers, and keeps its
   end until the second goes. An ending whose end another Episode moved keeps that move once its
-  supplier is erased, in either order of the two Erasures. The Correction's tests are last: a
+  supplier is erased, in either order of the two Erasures. The Correction's tests come next: a
   Correction reads and lists as one that states the Version's Valid time itself while every Episode
   stands, under latest-wins and under ranked merge, whichever Authority is higher. It stores no
   bound its Episode did not state, it needs a current Version over the borrowed instants and not
@@ -65,7 +69,7 @@
   and its Retraction stands while that Episode does, also where the Version cites only a retracted
   Episode. It also stands for an Episode the Version cites that no longer states the value. A
   Retraction that stands only for the Episode that wrote an Edge or a Node with no dates has lost
-  its bounds and covers all time, which two tests pin. The tests of a later supplier end the file
+  its bounds and covers all time, which two tests pin. The tests of a later supplier follow
   (#626): an Episode that states a borrowed instant after the borrow, by a statement that changes
   no bound, a write, a Correction, a repeat or an End of validity, supplies it too, so erasing or
   retracting the first supplier leaves the bound and erasing or retracting both leaves it unstated.
@@ -73,6 +77,11 @@
   and a Node through every order of undoing the three Episodes, by Erasure, by Retract Episode and
   by both in turn, under each merge rule, with the later supplier the lowest in Authority. A
   statement of another instant, one of another Edge and one of a retracted Episode supply nothing.
+  Seven tests of two of these writes at once end the file. Each takes three Episodes through every
+  order of undoing them, as those two do: a Retraction of an Edge and of a Node and a Correction,
+  each with a later supplier of one of its bounds, a Correction clipped to a bound an End of validity
+  borrowed, a repeat and a Retraction of an Edge that ends at another's start, and a repeat of that
+  other Edge.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

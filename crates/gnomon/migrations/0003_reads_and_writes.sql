@@ -1428,7 +1428,8 @@ create function gnomon.held_bound_groups(
 -- orders them (ADR-0055). A borrowed bound counts under any rule and is held
 -- never, and ranks below every other bound statement, the finest precision
 -- first (ADR-0058). The order of the bound statements is the merge's: keep it
--- in step with `gnomon.merge_candidates` and `gnomon.state_bound_of`.
+-- in step with `gnomon.merge_candidates` and `gnomon.state_bound_of`. Which of
+-- them count is also what `gnomon.borrow_bound` reads its suppliers by.
 create function gnomon.contribution_bound(
   p_tenant_id uuid,
   p_contribution_id bigint,
@@ -2211,7 +2212,9 @@ create trigger statement_check_insert before insert on gnomon.statement
 -- Retraction with nothing left to retract, states nothing. An Episode that
 -- supplied the instant on two Contributions, or in two precisions, supplies
 -- one bound with the finest precision. It refuses a bound that no Episode
--- states.
+-- states. Which bound statements count is the merge's rule: keep it in step
+-- with `gnomon.merge_candidates`, `gnomon.contribution_bound` and
+-- `gnomon.state_bound_of`.
 create function gnomon.borrow_bound(
   p_tenant_id uuid,
   p_scope text,
@@ -2380,11 +2383,11 @@ create function gnomon.supply_borrowed_bound(
   end
   $$;
 
--- Writes a patch of property values for a Node or an Edge, and records it as a Correction when `p_kind` is
--- 'correction': a statement row, and the Contributions name it. A Correction
--- needs a current Version over the Valid time it states and borrows, because
--- it replaces what that Version said. `write_patch` is now this function with no
--- kind.
+-- Writes a patch of property values for a Node or an Edge, and records it as a
+-- Correction when `p_kind` is 'correction': a statement row, and the
+-- Contributions name it. A Correction needs a current Version over the Valid
+-- time it states and borrows, because it replaces what that Version said.
+-- `write_patch` is this function with no kind.
 create function gnomon.write_patch_as(
   p_tenant_id uuid,
   p_id uuid,

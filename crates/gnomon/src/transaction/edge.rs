@@ -50,7 +50,8 @@ impl Transaction {
     /// nothing to borrow. It fails with [`Error::InvalidWrite`] for a borrow
     /// that names no side, a Version that is not a current Version of the
     /// Edge's Scope, a bound that no Episode states, and a Valid time that
-    /// is empty.
+    /// is empty. It fails with [`Error::Conflict`] when a Version it names is
+    /// of another Edge or Node that a transaction wrote after this one began.
     pub async fn write_edge_borrowing(
         &mut self,
         edge: EdgeId,

@@ -278,8 +278,8 @@ body, because a wrong statement can still pass. The model is inside mutation tes
 fails one of its own tests or disagrees with the database, or it is accepted with a reason
 ([Mutation testing](mutation.md)).
 
-Precision, Correction and `holds: null` are not modelled yet, nor is a repeat of a Node, which the
-Store does not borrow for. Of `holds`, the model has the Contribution that creates an Edge place,
+Precision, Correction and `holds: null` are not modelled yet, nor is a repeat of a Node, which
+borrows nothing. Of `holds`, the model has the Contribution that creates an Edge place,
 one for each write and repeat of it, and the null of an End of validity or a Retraction of it. It
 takes an End of validity, a repeat, a statement of a bound and a Retraction only where a Version
 with values holds, though the Store also takes some of them on an Edge's Version with none.
