@@ -69,8 +69,10 @@
   (#626): an Episode that states a borrowed instant after the borrow, by a statement that changes
   no bound, a write, a Correction, a repeat or an End of validity, supplies it too, so erasing or
   retracting the first supplier leaves the bound and erasing or retracting both leaves it unstated.
-  Adding one changes no read, also at another precision or a lower Authority. A statement of
-  another instant, one of another Edge and one of a retracted Episode supply nothing.
+  Adding one changes no read, also at another precision or a lower Authority. Two tests take an Edge
+  and a Node through every order of undoing the three Episodes, by Erasure, by Retract Episode and
+  by both in turn, under each merge rule, with the later supplier the lowest in Authority. A
+  statement of another instant, one of another Edge and one of a retracted Episode supply nothing.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an
@@ -204,8 +206,10 @@
   the retracted Episode alone, and one that repeats a value a standing Episode states, are both
   refused at commit and leave no row of it. A transaction that writes a value citing an Episode and
   retracts it is refused, in either order. A bound statement takes the same commit-time check: one
-  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the Episode
-  Retraction in its own transaction, while a call that changes no bound stores nothing and succeeds.
+  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the
+  Episode Retraction in its own transaction. A call that changes no bound and cites a retracted
+  Episode stores nothing and succeeds. One that states a borrowed instant stores a borrowed bound
+  (#626), so it is refused where the Episode Retraction follows in its transaction.
   Before that commit, the Retract Episode's recompute already leaves out the bound its own
   transaction stated, which is recorded at the same instant as the Episode Retraction.
   A catalog test lists every table with an `episode_id` column and whether it takes the check, so a

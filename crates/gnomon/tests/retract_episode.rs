@@ -2098,6 +2098,42 @@ async fn a_bound_statement_call_that_changes_nothing_may_cite_a_retracted_episod
 }
 
 #[tokio::test]
+async fn a_statement_of_a_borrowed_bound_followed_by_its_episodes_retraction_is_refused() {
+    // It changes no bound, but it stores a borrowed bound of its Episode
+    // (ADR-0058, #626), so the commit checks it as any row that names one.
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let vt = ValidTime::between(at(2024, 1, 1), at(2024, 6, 1));
+    let node = w.account(first, vt, "gold").await;
+    // The ending borrows the first Episode's end, June, and the later name
+    // shows from there.
+    let older = w.episode(at(2023, 1, 1), None).await;
+    let long = ValidTime::between(at(2024, 1, 1), at(2025, 1, 1));
+    w.write(node, older, long, json!({ "plan": "basic" })).await;
+    let ender = w.episode(at(2024, 2, 1), None).await;
+    w.end(node, ender, at(2024, 3, 1)).await;
+    let later = w.read(node, at(2024, 7, 1)).await.unwrap().id;
+    let stating = w.episode(at(2024, 2, 2), None).await;
+    let statement = BoundStatement {
+        episode: stating,
+        version: later,
+        side: BoundSide::Start,
+        bound: Bound::At(at(2024, 6, 1)),
+    };
+
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let stated = tx.state_bound(node, &statement).await.unwrap();
+    assert_eq!(stated.change, BoundChange::Unchanged);
+    tx.retract_episode(stating).await.unwrap();
+    assert_retracted(tx.commit().await);
+
+    // The refused transaction left the Episode standing.
+    let stated = w.caller().state_bound(w.tenant, node, &statement).await;
+    assert_eq!(stated.unwrap().change, BoundChange::Unchanged);
+}
+
+#[tokio::test]
 async fn a_transaction_that_states_a_bound_citing_an_episode_and_then_retracts_it_is_refused() {
     let w = World::new().await;
     let first = w.episode(at(2024, 1, 1), None).await;

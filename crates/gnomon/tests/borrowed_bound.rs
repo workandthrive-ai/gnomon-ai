@@ -3816,53 +3816,6 @@ async fn a_statement_that_moves_a_borrowed_bound_supplies_nothing_at_the_old_ins
     assert_eq!(w.start(edge, 2016).await, Bound::Unknown);
 }
 
-/// Every order of undoing the supplier that came later, the Episode that
-/// borrowed and the Episode that stated the instant first. The start stays
-/// while E1 or E3 stands and the Edge has a part that borrows it, and once E2
-/// is gone the parts E1 and E3 stated remain.
-#[tokio::test]
-async fn a_later_supplier_holds_in_every_order_of_undoing() {
-    let orders: [[usize; 3]; 6] = [
-        [0, 1, 2],
-        [0, 2, 1],
-        [1, 0, 2],
-        [1, 2, 0],
-        [2, 0, 1],
-        [2, 1, 0],
-    ];
-    for order in orders {
-        for erase in [true, false] {
-            let w = World::new().await;
-            let episodes = [
-                w.episode(2019, 0).await,
-                w.episode(2021, 0).await,
-                w.episode(2023, 0).await,
-            ];
-            let [e1, e2, e3] = episodes;
-            let edge = w.edge(e1, span(Some(2019), None)).await;
-            w.repeat(edge, e2, 2020).await;
-            let patch = Patch::new(e3, span(Some(2019), None), verb("works at"));
-            w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
-            let mut stands = [true; 3];
-            for gone in order {
-                w.undo(episodes[gone], erase).await;
-                stands[gone] = false;
-                let why = format!("{order:?} after {gone}, erase: {erase}");
-                let [first, _, later] = stands;
-                if first || later {
-                    assert_eq!(w.holds(edge, &[2018, 2020]).await, [2020], "{why}");
-                    assert_eq!(instant(w.start(edge, 2020).await), Some(at(2019)), "{why}");
-                } else if stands[1] {
-                    assert_eq!(w.holds(edge, &[2018, 2020]).await, [2018, 2020], "{why}");
-                } else {
-                    // The Episode that wrote the Nodes' own Edge is gone too.
-                    assert!(w.holds(edge, &[2018, 2020]).await.is_empty(), "{why}");
-                }
-            }
-        }
-    }
-}
-
 /// A later supplier supplies a repeat made after it too: the borrow finds it
 /// by what it states, on its own Contribution or on the one it joined.
 #[tokio::test]
@@ -3882,6 +3835,32 @@ async fn a_later_supplier_supplies_a_repeat_of_the_repeat() {
     assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
     w.erase(e3).await;
     assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+}
+
+/// A bound borrowed from another Edge gains a supplier from a statement about
+/// the Edge that borrowed it. E2's older Edge ends in 2024, where E1's other
+/// Edge starts, and E3 then states that end.
+#[tokio::test]
+async fn a_statement_of_an_end_borrowed_from_another_edge_supplies_it() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let e1 = w.episode(2019, 0).await;
+        let e2 = w.episode(2021, 0).await;
+        let e3 = w.episode(2023, 0).await;
+        let source = w.edge(e1, span(Some(2024), None)).await;
+        let older = w.edge(e2, span(Some(2019), Some(2020))).await;
+        let v = w.version(source, 2024).await;
+        let borrow = json!({ "to": side(v, "from") });
+        w.borrowing(older, e2, (Some(2016), None), borrow)
+            .await
+            .unwrap();
+        w.state(older, e3, BoundSide::End, Bound::At(at(2024)))
+            .await;
+        w.undo(e1, erase).await;
+        assert_eq!(w.holds(older, &[2023, 2024]).await, [2023], "{erase}");
+        w.undo(e3, erase).await;
+        assert_eq!(w.holds(older, &[2023, 2024]).await, [2023, 2024], "{erase}");
+    }
 }
 
 /// A statement about one Edge supplies nothing another Edge borrowed from it:
@@ -3960,5 +3939,138 @@ async fn a_later_write_of_a_node_supplies_the_end_an_end_of_validity_borrowed() 
             [(e2, span(Some(2021), Some(2025)))],
             "erase: {erase}"
         );
+    }
+}
+
+/// The orders in which three Episodes can be undone.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// Whether each of three undoings in turn is an Erasure or an Episode
+/// Retraction: all of one kind, or each kind after the other.
+const UNDOINGS: [[bool; 3]; 4] = [
+    [true, true, true],
+    [false, false, false],
+    [true, false, true],
+    [false, true, false],
+];
+
+/// Every order of undoing the Episode that stated an Edge's start (E1), the
+/// one that borrowed it (E2) and the later supplier (E3), under latest-wins
+/// and under ranked merge, where E3 ranks below both. E3 changes no read. The
+/// start of E2's part stays while E1 or E3 stands and is unknown after.
+#[tokio::test]
+async fn a_later_supplier_of_an_edge_holds_in_every_order_of_undoing() {
+    let w = World::new().await;
+    w.ranked_kind().await;
+    for kind in [ROOT_EDGE_KIND, "employs"] {
+        for how in [Again::Statement, Again::Write] {
+            for order in ORDERS {
+                for undoing in UNDOINGS {
+                    let why = format!("{kind}, {how:?}, {order:?}, erase: {undoing:?}");
+                    let episodes = [
+                        w.episode(2019, 5).await,
+                        w.episode(2021, 5).await,
+                        w.episode(2023, 0).await,
+                    ];
+                    let [e1, e2, e3] = episodes;
+                    let edge = w.edge_of(kind, e1, span(Some(2019), None)).await;
+                    w.repeat(edge, e2, 2020).await;
+                    let before = w.valid_time(edge, 2020).await;
+                    if matches!(how, Again::Statement) {
+                        w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+                            .await;
+                    } else {
+                        let patch = Patch::new(e3, span(Some(2019), None), verb("works at"));
+                        w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+                    }
+                    assert_eq!(w.valid_time(edge, 2020).await, before, "{why}");
+                    assert_eq!(w.holds(edge, &[2018, 2020]).await, [2020], "{why}");
+                    let mut stands = [true; 3];
+                    for (gone, erase) in order.into_iter().zip(undoing) {
+                        w.undo(episodes[gone], erase).await;
+                        stands[gone] = false;
+                        let [first, borrowed, later] = stands;
+                        let expected: &[i16] = if borrowed && !first && !later {
+                            &[2018, 2020]
+                        } else if borrowed || first || later && matches!(how, Again::Write) {
+                            &[2020]
+                        } else {
+                            // A statement gives no value of its own.
+                            &[]
+                        };
+                        let holds = w.holds(edge, &[2018, 2020]).await;
+                        assert_eq!(holds, expected, "{why}, after {gone}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same for a Node, whose end an End of validity borrows. E0 names it
+/// "old" over 2016 to 2030, E1 names it "first" over 2019 to 2025, and E2 ends
+/// that at 2021 and so borrows 2025. E3, of a lower Authority than E1 and E2,
+/// then states 2025 as the start of "old", by a statement or by a write. So
+/// "old" shows again from 2025 while E1 or E3 stands, and is hidden after.
+#[tokio::test]
+async fn a_later_supplier_of_a_node_holds_in_every_order_of_undoing() {
+    const AT: [i16; 4] = [2018, 2020, 2023, 2026];
+    let w = World::new().await;
+    w.ranked_node_kind("person").await;
+    for kind in [ROOT_NODE_KIND, "person"] {
+        for how in [Again::Statement, Again::Write] {
+            for order in ORDERS {
+                for undoing in UNDOINGS {
+                    let why = format!("{kind}, {how:?}, {order:?}, erase: {undoing:?}");
+                    let e0 = w.episode(2010, 0).await;
+                    let episodes = [
+                        w.episode(2019, 5).await,
+                        w.episode(2021, 5).await,
+                        w.episode(2012, 0).await,
+                    ];
+                    let [e1, e2, e3] = episodes;
+                    let node = w
+                        .named_of(kind, e0, span(Some(2016), Some(2030)), "old")
+                        .await;
+                    w.write_name(node, e1, span(Some(2019), Some(2025)), "first")
+                        .await;
+                    w.end_node(node, e2, 2021).await;
+                    let before = w.names(node, &AT).await;
+                    if matches!(how, Again::Statement) {
+                        w.state_node_bound(node, e3, 2026, BoundSide::Start, 2025)
+                            .await;
+                    } else {
+                        w.write_name(node, e3, span(Some(2025), Some(2030)), "old")
+                            .await;
+                    }
+                    assert_eq!(w.names(node, &AT).await, before, "{why}");
+                    let mut stands = [true; 3];
+                    for (gone, erase) in order.into_iter().zip(undoing) {
+                        w.undo(episodes[gone], erase).await;
+                        stands[gone] = false;
+                        let [first, ended, later] = stands;
+                        let expected = AT.map(|y| {
+                            let name = if ended && y > 2021 && (y < 2025 || !first && !later) {
+                                None
+                            } else if first && (2019..2025).contains(&y) {
+                                Some(json!("first"))
+                            } else {
+                                Some(json!("old"))
+                            };
+                            (y, name)
+                        });
+                        let names = w.names(node, &AT).await;
+                        assert_eq!(names, expected, "{why}, after {gone}");
+                    }
+                }
+            }
+        }
     }
 }
