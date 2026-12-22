@@ -91,8 +91,10 @@ on repeats. A further test, `the_generator_reaches_repeats_that_borrow_and_repea
 fails when the generator draws too few cases with a repeat that borrows a bound, one that borrows
 from two Episodes, one that states a bound as the Version has it, one that states another over the
 Version, one the model refuses, an End of validity that borrows the end of its Version, a Retraction
-that borrows a bound, and one with nothing left to retract, so that none of T1, T1b and T8 holds for
-want of a repeat, an ending or a Retraction.
+that borrows a bound, one with nothing left to retract, and a later write or statement that
+supplies a borrowed bound, so that none of T1, T1b and T8 holds for want of a repeat, an ending, a
+Retraction or a later supplier. An Episode that states an instant already borrowed on a place
+becomes a supplier of it, unless it is retracted (ADR-0058, #626).
 
 A repeat in the model, `Tx::Restate`, is a repeat of the Version of a place that holds at a day. It
 states the Version's values. Each bound of the Version that the Episode states as the Version has

@@ -1086,14 +1086,15 @@ fn never_existed_without_the_retraction_hypothesis_is_found_false() {
 /// one that states a bound as the Version has it, one whose statement over the
 /// Version the model accepts, and one the model refuses, an End of validity
 /// the model accepts that borrows the end of its Version, a Retraction of a
-/// Version that borrows a bound, and one that Retract Episode leaves with
-/// nothing to retract. The floors are a third of the shares
+/// Version that borrows a bound, one that Retract Episode leaves with
+/// nothing to retract, and a later write or statement that supplies a
+/// borrowed bound. The floors are a third of the shares
 /// measured in a run of 5,000 cases, printed by the test.
 #[test]
 fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
     use std::cell::Cell;
     // Cases, then the cases with each shape.
-    let counts = Cell::new([0u32; 9]);
+    let counts = Cell::new([0u32; 10]);
     let result = TestRunner::new(config(CASES)).run(&extended_case(), |g| {
         let c = &g.case;
         let (accepted, s) = elaborate(c);
@@ -1134,6 +1135,11 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
             .retracted_versions
             .iter()
             .any(|&(tx, _)| nothing_left(c, &s, &Erased::default(), c.sequence.len(), tx));
+        // A write or a statement borrows nothing, so a borrowed bound of one
+        // is its Episode's supply of an instant borrowed before (#626).
+        let later = s.bounds.iter().any(|b| {
+            b.borrowed && matches!(c.sequence[b.tx], Tx::Writes(_) | Tx::StateBound { .. })
+        });
         let shapes = [
             true,
             s.bounds.iter().any(|b| b.borrowed),
@@ -1144,6 +1150,7 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
             ending,
             retraction,
             idle,
+            later,
         ];
         let mut n = counts.get();
         for (n, shape) in n.iter_mut().zip(shapes) {
@@ -1157,7 +1164,7 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
     let share = |i: usize| f64::from(n[i]) / f64::from(n[0]);
     eprintln!(
         "{} cases: borrow {:.2}, two suppliers {:.2}, own bound {:.2}, statement {:.2}, \
-         refused {:.2}, ending {:.2}, retraction {:.2}, nothing left {:.2}",
+         refused {:.2}, ending {:.2}, retraction {:.2}, nothing left {:.2}, later supplier {:.2}",
         n[0],
         share(1),
         share(2),
@@ -1166,7 +1173,8 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
         share(5),
         share(6),
         share(7),
-        share(8)
+        share(8),
+        share(9)
     );
     for (i, what, floor) in [
         (1, "a borrowed bound", 0.14),
@@ -1177,6 +1185,7 @@ fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
         (6, "an End of validity that borrows", 0.09),
         (7, "a Retraction that borrows", 0.12),
         (8, "a Retraction with nothing left", 0.003),
+        (9, "a later supplier", 0.003),
     ] {
         assert!(share(i) >= floor, "{what}: {:.3} of {}", share(i), n[0]);
     }
