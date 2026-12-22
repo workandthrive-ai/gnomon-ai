@@ -41,8 +41,9 @@
   Correction over borrowed bounds (#624), and `Transaction::create_edge_borrowing`, the call that
   creates the older Edge with an end borrowed from a Version of another Edge (#625). A Version of
   another Scope is refused for a new Edge as for an existing one. A borrow from another Edge that a
-  later transaction wrote, or an Erasure deleted while the borrow waited, is refused as a
-  serialization failure, and a Retract Episode of the supplier waits for an open borrow. The tests after those are for the
+  later transaction wrote, or an Erasure replaced while the borrow waited, is refused as a
+  serialization failure, and a Retract Episode or an Erasure of the supplier waits for an open
+  borrow. The tests after those are for the
   End of validity (#622), which borrows the end of the Version it ends from the Episodes that stated
   it: erasing or retracting the Episode that stated the end, or the one that wrote the Version,
   leaves the ending open-ended and no row keeps the instant, a ranked merge never holds the borrowed

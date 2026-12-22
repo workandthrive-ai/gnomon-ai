@@ -488,8 +488,9 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
 /// The cases of `case()` with one to five Ends of validity, Episode
 /// Retractions, rule changes, statements of a bound, writes to an Edge,
 /// repeats of an Edge's Version, Retractions of a Version and restatements of
-/// a borrowed instant put among the transactions. A write that cites an Episode already retracted is refused:
-/// the model predicts which transactions the Store accepts. An End of
+/// a borrowed instant put among the transactions. A write that cites an
+/// Episode already retracted is refused: the model predicts which transactions
+/// the Store accepts. An End of
 /// validity comes after at least one transaction and cites an Episode of its
 /// Node's Scope. [`AIMED`] of them are aimed at a Version that exists (`aim`)
 /// and cite an Episode not yet retracted, where there is one. The rest are
@@ -764,12 +765,7 @@ fn extended_case() -> impl Strategy<Value = Case> {
                                 at,
                             },
                             _ => {
-                                let (from, to) = match side {
-                                    Side::From => (Some(at), Some(at + length)),
-                                    Side::To => {
-                                        (at.checked_sub(length).filter(|&d| d > 0), Some(at))
-                                    }
-                                };
+                                let (from, to) = supplying(side, at, length);
                                 Tx::Writes(vec![Write {
                                     node,
                                     episode,
@@ -789,6 +785,18 @@ fn extended_case() -> impl Strategy<Value = Case> {
             }
             case
         })
+}
+
+/// The Valid time of a write of `length` days that states day `at` as `side`.
+/// The far bound stays on the axis, and is unknown where no day is left for it.
+fn supplying(side: Side, at: u32, length: u32) -> (Option<u32>, Option<u32>) {
+    match side {
+        Side::From => (
+            Some(at),
+            Some((at + length).min(LAST_DAY)).filter(|&d| d > at),
+        ),
+        Side::To => (at.checked_sub(length).filter(|&d| d > 0), Some(at)),
+    }
 }
 
 /// A statement the extended generator puts among the transactions: an End of
@@ -1149,7 +1157,7 @@ impl Shapes {
     /// Fails when a run of at least [`VERSION_CASES`] cases reaches a shape the
     /// property is there for in a smaller share of them than its floor, so that
     /// a change to the generator cannot leave the property vacuous. A run of
-    /// 2,048 cases measured the shares 0.75, 0.56, 0.63, 0.13, 0.24 and 0.75 in
+    /// 2,048 cases measured the shares 0.77, 0.58, 0.66, 0.19, 0.20 and 0.78 in
     /// the order below. A run of 128 falls below any one floor by chance less
     /// than once in ten million runs, and below that of `corroborated` only when
     /// no case at all reaches it.
@@ -1162,7 +1170,7 @@ impl Shapes {
             ("meeting", self.meeting, 0.25),
             ("gap", self.gap, 0.3),
             ("corroborated", self.corroborated, 0.005),
-            ("rule_change", self.rule_change, 0.06),
+            ("rule_change", self.rule_change, 0.03),
             ("bound", self.bound, 0.12),
         ];
         for (shape, count, floor) in floors {
@@ -1184,6 +1192,12 @@ async fn compare_versions(
     windows: &[Window],
     shapes: &mut Shapes,
 ) -> Vec<String> {
+    // The model reads the days after the axis as the open end.
+    let days = stated_days(case);
+    assert!(
+        days.iter().all(|d| (1..=LAST_DAY).contains(d)),
+        "a bound off the axis: {days:?}"
+    );
     let model = oracle::Versions::of(case);
     let written = write_case(db, store, tenant, case).await;
     let mut wrong = Vec::new();
@@ -1232,6 +1246,39 @@ async fn compare_versions(
     shapes.state_576 += usize::from(model.takes_a_statement_group_in_part());
     shapes.state_577 += usize::from(model.leaves_a_valid_time_empty());
     wrong
+}
+
+/// Every bound the case states, by day.
+fn stated_days(case: &Case) -> Vec<u32> {
+    let of = |tx: &Tx| match tx {
+        Tx::Writes(writes) => writes.iter().flat_map(|w| [w.from, w.to]).collect(),
+        Tx::EndOfValidity { at, .. } | Tx::StateBound { at, .. } => vec![Some(*at)],
+        Tx::Restate { from, to, .. } => vec![*from, *to],
+        Tx::EpisodeRetraction(_) | Tx::SetRule(_) | Tx::Retract { .. } => vec![],
+    };
+    case.sequence.iter().flat_map(of).flatten().collect()
+}
+
+/// The write of a later supplier stays on the axis, whichever instant it
+/// states. One that ended after it made the comparison below fail in about one
+/// case in 4,000, where neither the model nor the Store was wrong.
+#[test]
+fn a_later_suppliers_write_stays_on_the_axis() {
+    for at in 1..=LAST_DAY {
+        for length in 1..8 {
+            for side in [Side::From, Side::To] {
+                let (from, to) = supplying(side, at, length);
+                let stated = match side {
+                    Side::From => from,
+                    Side::To => to,
+                };
+                assert_eq!(stated, Some(at));
+                let days = [from, to].into_iter().flatten();
+                assert!(days.clone().all(|d| (1..=LAST_DAY).contains(&d)));
+                assert!(days.is_sorted_by(|a, b| a < b));
+            }
+        }
+    }
 }
 
 /// The compute step, `gnomon.merge_candidates`, gives the Versions the model

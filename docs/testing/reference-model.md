@@ -235,18 +235,22 @@ writes-only one failed through its precision check, which rebuilds each bound fr
 A case takes about 0.3 s, so it runs 128 by default, in about 45 s alone on either image.
 `GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
 there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
-(`Shapes::assert_reached`). The last run of 2,048 made 151,236 comparisons in 804 s with no
-disagreement:
+(`Shapes::assert_reached`). The last run of 2,048 made 151,740 comparisons in 878 s, beside
+other work, with no disagreement:
 
 | Shape | Cases of 2,048 |
 | --- | --- |
-| more than one Version | 1,552 |
-| two Versions that meet | 1,146 |
-| two Versions with days between them | 1,328 |
-| a Version citing two Episodes for one property | 428 |
-| a rule change | 405 |
-| a stored bound statement | 1,609 |
+| more than one Version | 1,586 |
+| two Versions that meet | 1,178 |
+| two Versions with days between them | 1,342 |
+| a Version citing two Episodes for one property | 396 |
+| a rule change | 408 |
+| a stored bound statement | 1,590 |
 | the state of #576 or of #577 | 0 |
+
+The model groups the days up to day 34 and reads that day as the open end, so every bound a case
+states has to lie between day 1 and day 32. The property fails with `a bound off the axis` when the
+generator breaks that, which is a fault of the test and not of the Store.
 
 The generator all but never reaches either issue's state (an earlier run of 2,048 did once), so
 `compute_and_the_model_agree_on_the_sequence_of_576` and `..._577` run each issue's own sequence.
