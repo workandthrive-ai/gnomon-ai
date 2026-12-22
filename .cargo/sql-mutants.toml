@@ -3985,3 +3985,35 @@ operator = "drop term"
 original = "v.valid_to >= p_from"
 replacement = "true"
 reason = "Equivalent: the term only narrows which open Versions are read. The check compares a new Version only with those that overlap it, and every new Version lies in the merge's window, which these terms bound, so the extra Versions are never compared."
+
+# gnomon.retractions_with_nothing_left (0003_reads_and_writes.sql) is
+# `security invoker` and only `gnomon_writer` and `gnomon_eraser` run it, and
+# the policies of both hold statement, retracted_version_episode and
+# episode_retraction to the caller's Tenant.
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "r.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode_retraction repeats the Tenant predicate for every role that runs the function."
+
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "v.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: the statement's ID, an identity, picks its rows, and row-level security on retracted_version_episode repeats the Tenant predicate."
+
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on statement repeats the Tenant predicate for every role that runs the function."
+
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "s.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID of the Node or Edge picks rows of its one Scope only, because the foreign key that joins them includes the Scope."
