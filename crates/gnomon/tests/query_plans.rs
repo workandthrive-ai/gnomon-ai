@@ -1,8 +1,10 @@
 //! The query plans performance work reads (#124): those the performance suite
 //! saves in its records. They run here, in the ordinary suite, because CI does
 //! not run the performance suite. The plans of an Erase Episode's reads of a
-//! Node's or an Edge's rows (#301, #377), and of `gnomon.list_statements`'s
-//! lookups of borrowed bounds (#622, #624), are here too.
+//! Node's or an Edge's rows (#301, #377) are here too, and those of the
+//! lookups behind borrowed bounds (ADR-0058): `gnomon.list_statements`'s, the
+//! merge's of Retractions with nothing left to retract, a write's of the
+//! bounds it supplies and a borrow's of its suppliers.
 
 #![allow(clippy::unwrap_used)]
 
@@ -14,8 +16,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use gnomon::{
-    AsOf, Bound, EndOfValidity, Mention, NewEpisode, NewNode, Patch, ROOT_NODE_KIND, Retraction,
-    Scope, SearchRequest, Store, TenantId, ValidTime,
+    AsOf, Bound, BoundSide, BoundStatement, EndOfValidity, Mention, NewEpisode, NewNode, Patch,
+    ROOT_NODE_KIND, Retraction, Scope, SearchRequest, Store, TenantId, ValidTime,
 };
 use serde_json::{Value, json};
 use support::erasure::World;
@@ -716,12 +718,13 @@ async fn an_erasures_deletes_of_a_nodes_or_an_edges_rows_go_through_an_index() {
 
 /// What `gnomon.list_statements` reads to find the bounds a statement
 /// borrowed, the end of an End of validity (#622) and either bound of a
-/// Correction (#624): the statement's Contributions by `contribution_statement`
-/// and their bound statements by `bound_statement_contribution`, each a probe
-/// of a few blocks, with and without nested loops, on analyzed tables that
-/// hold 10,000 rows of each kind of other Nodes and Edges. Under row-level
-/// security the planner can misjudge row counts, and a scan of either table
-/// touches over two hundred blocks (CODING_STANDARDS.md, ADR-0010).
+/// Correction (#624): the statement's Contributions by `contribution_statement`,
+/// their bound statements by `bound_statement_contribution` and the Episode
+/// Retractions of their Episodes by primary key, each a probe of a few blocks,
+/// with and without nested loops, on analyzed tables that hold 10,000 rows of
+/// each kind of other Nodes and Edges. Under row-level security the planner
+/// can misjudge row counts, and a scan of any of the three touches over ninety
+/// blocks (CODING_STANDARDS.md, ADR-0010).
 #[tokio::test]
 async fn list_statements_reads_borrowed_bounds_by_keyed_probes() {
     let w = World::new().await;
@@ -735,7 +738,9 @@ async fn list_statements_reads_borrowed_bounds_by_keyed_probes() {
          update gnomon.contribution c set statement_id = s.id
            from gnomon.statement s
            where s.tenant_id = c.tenant_id and s.versioned_id = c.versioned_id
-             and c.statement_id is null;",
+             and c.statement_id is null;
+         insert into gnomon.episode_retraction (tenant_id, scope, episode_id)
+         select tenant_id, scope, episode_id from gnomon.bound_statement;",
     )
     .await
     .unwrap();
@@ -787,7 +792,7 @@ async fn list_statements_reads_borrowed_bounds_by_keyed_probes() {
             let mut reads = vec![];
             table_reads(
                 &plan["explain"]["Plan"],
-                &["contribution", "bound_statement"],
+                &["contribution", "bound_statement", "episode_retraction"],
                 &mut reads,
             );
             for read in reads {
@@ -804,6 +809,7 @@ async fn list_statements_reads_borrowed_bounds_by_keyed_probes() {
         let expected: BTreeSet<_> = [
             ("contribution", "contribution_statement"),
             ("bound_statement", "bound_statement_contribution"),
+            ("episode_retraction", "episode_retraction_pkey"),
         ]
         .map(|(table, index)| (table.to_owned(), index.to_owned()))
         .into();
@@ -1009,5 +1015,144 @@ async fn a_write_finds_the_borrowed_bounds_it_supplies_by_keyed_probes() {
         .map(|(table, index)| (table.to_owned(), index.to_owned()))
         .into();
         assert_eq!(seen, expected, "with {settings:?}: {plans:#?}");
+    }
+}
+
+/// A write that borrows a bound finds the Episodes that stated it
+/// (`gnomon.borrow_bound`, #628) by keyed probes: the Contributions of the
+/// Node or Edge it borrows from, their bound statements and the Episode
+/// Retractions of the Episodes of either, and before that the Version it
+/// names. Each touches a few blocks, with and without nested loops, on
+/// analyzed tables that hold 10,000 rows of each kind of other Nodes and
+/// Edges, each bound statement borrowed and of a retracted Episode. The write
+/// borrows from another Edge, so it also looks the Version up to take that
+/// Edge's lock.
+#[tokio::test]
+async fn a_borrow_finds_its_suppliers_by_keyed_probes() {
+    let w = World::new().await;
+    load_other_rows(&w, 5_000).await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         update gnomon.bound_statement set borrowed = true;
+         insert into gnomon.episode_retraction (tenant_id, scope, episode_id)
+         select tenant_id, scope, episode_id from gnomon.bound_statement;",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let writer = w.episode(support::utc(2024, 1, 1), None).await;
+    let mover = w.episode(support::utc(2024, 6, 1), None).await;
+    let later = w.episode(support::utc(2024, 7, 1), None).await;
+    let account = w
+        .node(
+            "account",
+            writer,
+            ValidTime::UNKNOWN,
+            json!({ "name": "one" }),
+        )
+        .await;
+    let company = w
+        .node(
+            "company",
+            writer,
+            ValidTime::UNKNOWN,
+            json!({ "name": "one" }),
+        )
+        .await;
+    let since = |y| ValidTime::since(support::utc(y, 1, 1));
+    let newer = w
+        .edge(account, company, writer, since(2024), json!({}))
+        .await;
+    let older = w
+        .edge(account, company, writer, since(2020), json!({}))
+        .await;
+    let read = async || {
+        w.caller()
+            .read_edge(w.tenant, newer, AsOf::current(support::utc(2026, 1, 1)))
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    };
+    // The start of the Edge it borrows from is a bound statement's.
+    w.caller()
+        .state_edge_bound(
+            w.tenant,
+            newer,
+            &BoundStatement {
+                episode: mover,
+                version: read().await,
+                side: BoundSide::Start,
+                bound: Bound::At(support::utc(2025, 1, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    let borrow = json!({ "to": { "version": read().await.0.to_string(), "side": "from" } });
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+
+    for settings in ["", "set local enable_nestloop = off"] {
+        let plans = plans::of_rolled_back_write_under(
+            &w.db.name,
+            &w.claims(),
+            settings,
+            "select count(*) from gnomon.write_edge_borrowing(
+               $1, $2, $3, '2020-01-01', null, null, null, null, null, $4)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&older.0, Type::UUID),
+                (&later.0, Type::UUID),
+                (&borrow, Type::JSONB),
+            ],
+        )
+        .await;
+        let mut seen = BTreeSet::new();
+        for plan in &plans {
+            let text = plan["explain"]["Query Text"].as_str().unwrap();
+            let part = if text.contains("one_each as") {
+                "suppliers"
+            } else if text.contains("p_borrow ->") {
+                "source"
+            } else {
+                continue;
+            };
+            let mut reads = vec![];
+            table_reads(
+                &plan["explain"]["Plan"],
+                &[
+                    "contribution",
+                    "bound_statement",
+                    "episode_retraction",
+                    "version",
+                ],
+                &mut reads,
+            );
+            for read in reads {
+                assert!(
+                    read.blocks <= PROBE_BLOCKS,
+                    "with {settings:?}, the {part} read of {} through {} touched {} blocks: \
+                     {plan:#}",
+                    read.table,
+                    read.through,
+                    read.blocks,
+                );
+                seen.insert((part, read.table, read.through));
+            }
+        }
+        let expected: BTreeSet<_> = [
+            ("source", "version", "version_pkey"),
+            ("suppliers", "contribution", "contribution_versioned"),
+            (
+                "suppliers",
+                "bound_statement",
+                "bound_statement_contribution",
+            ),
+            ("suppliers", "episode_retraction", "episode_retraction_pkey"),
+        ]
+        .map(|(part, table, index)| (part, table.to_owned(), index.to_owned()))
+        .into();
+        assert_eq!(seen, expected, "with {settings:?}");
     }
 }

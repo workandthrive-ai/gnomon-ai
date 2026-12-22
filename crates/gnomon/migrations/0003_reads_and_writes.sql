@@ -2235,13 +2235,20 @@ create function gnomon.borrow_bound(
       gnomon.retractions_with_nothing_left(p_tenant_id, p_scope, p_source_id, t);
     n bigint;
   begin
+    -- Each look-up of an Episode Retraction and of a Contribution's bound
+    -- statements is keyed, so a misjudged row count cannot turn it into a scan
+    -- of the Tenant's.
     with counting as (
       select c.* from gnomon.contribution c
+      left join lateral (
+        select true as retracted from gnomon.episode_retraction r
+        where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
+          and r.recorded_at <= t
+        offset 0
+      ) gone on true
       where c.tenant_id = p_tenant_id and c.scope = p_scope and c.versioned_id = p_source_id
         and c.recorded_at <= t and c.id <> all (p_contributions)
-        and not exists (select from gnomon.episode_retraction r
-                        where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id
-                          and r.recorded_at <= t)
+        and gone.retracted is null
         and (c.statement_id is null or c.statement_id <> all (v_idle))
     ), there as (
       select c.id, s.side, c.episode_id, c.episode_reference_time, c.episode_recorded_at,
@@ -2257,20 +2264,21 @@ create function gnomon.borrow_bound(
              x.own_precision as precision
       from there x where x.own_at = p_bound
       union all
-      -- A keyed lookup of each Contribution's bound statements, as the
-      -- merge's, so a misjudged row count cannot turn it into a scan of the
-      -- Tenant's bound statements.
       select b.episode_id, b.episode_reference_time, b.episode_recorded_at, b.bound_precision
       from there x
       cross join lateral (
         select b.episode_id, b.episode_reference_time, b.episode_recorded_at, b.bound_precision
         from gnomon.bound_statement b
+        left join lateral (
+          select true as retracted from gnomon.episode_retraction r
+          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+            and r.recorded_at <= t
+          offset 0
+        ) gone on true
         where b.tenant_id = p_tenant_id and b.contribution_id = x.id and b.side = x.side
           and b.bound_at = p_bound and b.recorded_at <= t
           and (b.borrowed or b.merge_rule <> 'ranked' or b.statement_group <> all (v_held))
-          and not exists (select from gnomon.episode_retraction r
-                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
-                            and r.recorded_at <= t)
+          and gone.retracted is null
         offset 0
       ) b
     ), one_each as (
@@ -2875,17 +2883,22 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
            s.recorded_at
     from gnomon.statement s
     left join lateral (
-      -- A keyed lookup of the statement's Contributions and their bound
-      -- statements, as the merge's, for each side. `query_plans.rs` covers it.
+      -- A keyed lookup of the statement's Contributions, their bound
+      -- statements and the Episode Retractions of their Episodes, for each
+      -- side. `query_plans.rs` covers it.
       select b.bound_at, b.bound_precision
       from gnomon.contribution c
       cross join lateral (
         select b.bound_at, b.bound_precision
         from gnomon.bound_statement b
+        left join lateral (
+          select true as retracted from gnomon.episode_retraction r
+          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+          offset 0
+        ) gone on true
         where b.tenant_id = c.tenant_id and b.contribution_id = c.id
           and b.side = 'from' and b.borrowed
-          and not exists (select from gnomon.episode_retraction r
-                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id)
+          and gone.retracted is null
         offset 0
       ) b
       where c.tenant_id = s.tenant_id and c.statement_id = s.id
@@ -2899,10 +2912,14 @@ create function gnomon.list_statements(p_tenant_id uuid, p_id uuid)
       cross join lateral (
         select b.bound_at, b.bound_precision
         from gnomon.bound_statement b
+        left join lateral (
+          select true as retracted from gnomon.episode_retraction r
+          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id
+          offset 0
+        ) gone on true
         where b.tenant_id = c.tenant_id and b.contribution_id = c.id
           and b.side = 'to' and b.borrowed
-          and not exists (select from gnomon.episode_retraction r
-                          where r.tenant_id = b.tenant_id and r.episode_id = b.episode_id)
+          and gone.retracted is null
         offset 0
       ) b
       where c.tenant_id = s.tenant_id and c.statement_id = s.id
