@@ -36,6 +36,7 @@
 //!   new Edge's Episode stated, or with none. A bound the Version leaves
 //!   unknown borrows nothing.
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
+//!   states no bound: the Store borrows both of the Version's (ADR-0058). It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
 //! - `same` on a candidate is treated as `unrelated`: only the code's match
