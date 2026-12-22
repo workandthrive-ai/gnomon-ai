@@ -83,24 +83,24 @@
 --
 -- Retract Version records the Episodes behind the Version it retracts, in
 -- `gnomon.retracted_version_episode`: each Episode with a Citation of that
--- Version when the Retraction was written. An Erasure deletes the erased
--- Episode's rows there. Another Episode's Retraction that has no row left
--- there is deleted with it, with its Contributions. Nothing that remains
--- supplied the Version it retracted. It borrowed that Version's bounds from
--- the Episodes that stated them, so with them gone it would cover all time and
--- blank other values (ADR-0058). Retract Episode leaves such a Retraction in
--- place, and no merge counts it (`gnomon.retractions_with_nothing_left`, see
--- 0003). The rule reads those rows and not the Version's Citations, because a
--- replay may have deleted the Version. So a Retraction stays while any
--- Episode behind it remains,
--- whether or not the Version still exists (#346). An Episode that cited the
--- Version only after the Retraction was written does not keep it. A bound
--- statement of another Episode about the erased Episode's Contributions goes
--- too. Another Episode's End of validity stays, because the instant it
--- states is its own, and it takes effect once the values it lost to are
--- gone. The end it borrowed is a bound statement owned by each Episode that
--- supplied it, and goes with that Episode (ADR-0058). A Retraction that stays
--- loses a bound it borrowed the same way, and covers more time.
+-- Version when the Retraction was written, and each that the Version should
+-- have cited and did not (#587). An Erasure deletes the erased Episode's rows
+-- there. Another Episode's Retraction that has no row left there is deleted
+-- with it, with its Contributions. Nothing that remains supplied the Version
+-- it retracted. It borrowed that Version's bounds from the Episodes that
+-- stated them, so with them gone it would cover all time and blank other
+-- values (ADR-0058). Retract Episode leaves such a Retraction in place, and no
+-- merge counts it (`gnomon.retractions_with_nothing_left`, see 0003). The rule
+-- reads those rows and not the Version's Citations, because a replay may have
+-- deleted the Version. So a Retraction stays while any Episode behind it
+-- remains, whether or not the Version still exists (#346). An Episode that
+-- cited the Version only after the Retraction was written does not keep it. A
+-- bound statement of another Episode about the erased Episode's Contributions
+-- goes too. Another Episode's End of validity stays, because the instant it
+-- states is its own, and it takes effect once the values it lost to are gone.
+-- The end it borrowed is a bound statement owned by each Episode that supplied
+-- it, and goes with that Episode (ADR-0058). A Retraction that stays loses a
+-- bound it borrowed the same way, and covers more time.
 --
 -- A Citation of a retracted Episode counts as a Citation of another Episode.
 -- The replay applies an Episode Retraction at the step that recorded it: from

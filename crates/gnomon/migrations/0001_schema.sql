@@ -839,12 +839,14 @@ create index citation_tenant_scope on gnomon.citation (tenant_id, scope, version
 -- The Episodes behind the Version a Retraction retracted: one row for each
 -- Episode with a Citation of that Version when Retract Version wrote the
 -- Retraction, whatever the property or place, the retracting Episode and a
--- retracted Episode among them. An Erasure decides whether another Episode's
+-- retracted Episode among them, and for each Episode the Version should have
+-- cited and did not (#587). An Erasure decides whether another Episode's
 -- Retraction goes from these rows and not from that Version's Citations,
--- which an earlier Erasure's replay may have deleted (see 0005, #346). Rows
--- are modelled on Citation's. No write deletes them, so they carry no
--- transaction mark: they go with their statement, or when an Erasure erases
--- their Episode.
+-- which an earlier Erasure's replay may have deleted (see 0005, #346), and
+-- the merge decides from them whether a Retraction counts for nothing
+-- (`gnomon.retractions_with_nothing_left`, ADR-0058). Rows are modelled on
+-- Citation's. No write deletes them, so they carry no transaction mark: they
+-- go with their statement, or when an Erasure erases their Episode.
 create table gnomon.retracted_version_episode (
   tenant_id uuid not null,
   scope text not null,

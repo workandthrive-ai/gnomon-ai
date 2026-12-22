@@ -164,8 +164,8 @@
 --                     Recorded time and stays readable As-of before the
 --                     Retraction. They state no bound: both are borrowed
 --                     from the Episodes that stated them. Once every Episode
---                     that cited the Version is erased or retracted, they
---                     count for nothing (ADR-0058).
+--                     behind the Version is erased or retracted, they count
+--                     for nothing (ADR-0058).
 --
 -- Because a statement is a set of Contributions, ranked merge applies to it
 -- as it does to values: a statement from a lower-Authority Episode loses to
@@ -2840,6 +2840,29 @@ create constraint trigger community_citation_of_retracted_episode
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
 
+-- A Citation the merge gives a candidate Version: the property, the Episode
+-- and the place, whether the step recorded the Contribution, and the
+-- Episode's Reference time and Recorded time, which the Citation's foreign
+-- key to the Episode names.
+create type gnomon.merge_citation as (
+  property text,
+  episode_id uuid,
+  place text,
+  fresh boolean,
+  episode_reference_time timestamptz,
+  episode_recorded_at timestamptz
+);
+
+-- A Version the merge computes over its window, with its Citations.
+create type gnomon.merge_candidate as (
+  valid_from timestamptz,
+  valid_from_precision gnomon.time_precision,
+  valid_to timestamptz,
+  valid_to_precision gnomon.time_precision,
+  props jsonb,
+  citations gnomon.merge_citation[]
+);
+
 -- An End of validity or a Retraction. Each stores only what its own Episode
 -- stated, and borrows the rest from the Episodes that stated it, one borrowed
 -- bound for each, owned by that Episode (ADR-0058). An End of validity states
@@ -2876,6 +2899,9 @@ create function gnomon.write_ending(
     sf timestamptz;
     sfp gnomon.time_precision;
     v_statement bigint;
+    -- The Version a Retraction names as the merge computes it, with every
+    -- Episode it should cite.
+    v_supported gnomon.merge_candidate[];
     v_new bigint[];
     step record;
   begin
@@ -2934,18 +2960,33 @@ create function gnomon.write_ending(
       sf, sfp, 'infinity', 'unknown', v_reference_time, v_recorded_at
     ) returning id into v_statement;
 
-    -- A Retraction records every Episode that cites the Version it retracts,
-    -- under the lock above, so an Erasure can tell when the last of them is
-    -- gone, after a replay has deleted the Version (see 0005, #346).
+    -- A Retraction records every Episode behind the Version it retracts, under
+    -- the lock above and before its own nulls are stored, so an Erasure can
+    -- tell when the last of them is gone, after a replay has deleted the
+    -- Version (see 0005, #346). They are the Episodes the Version cites and
+    -- those it should cite (ADR-0007): each with a Contribution in effect over
+    -- part of it that states a value it holds. A Version kept current can lack
+    -- the Citation of one of those (#587), and without it the Retraction would
+    -- count for nothing while an Episode that states the value stands. The
+    -- compute step runs in an assignment of its own, as in
+    -- `gnomon.merge_versions` (#583).
     if p_kind = 'retraction' then
+      v_supported := gnomon.merge_candidates(
+        p_tenant_id, v_scope, p_id, p_is_edge, v.valid_from, v.valid_to,
+        transaction_timestamp());
       insert into gnomon.retracted_version_episode (
         tenant_id, scope, statement_id, episode_id,
         episode_reference_time, episode_recorded_at
       )
-      select distinct p_tenant_id, v_scope, v_statement, c.episode_id,
+      select p_tenant_id, v_scope, v_statement, c.episode_id,
              c.episode_reference_time, c.episode_recorded_at
       from gnomon.citation c
-      where c.tenant_id = p_tenant_id and c.scope = v_scope and c.version_id = v.id;
+      where c.tenant_id = p_tenant_id and c.scope = v_scope and c.version_id = v.id
+      union
+      select p_tenant_id, v_scope, v_statement, cc.episode_id,
+             cc.episode_reference_time, cc.episode_recorded_at
+      from unnest(v_supported) m
+      cross join lateral unnest(m.citations) cc;
     end if;
 
     -- In property order, as a write's Contributions are.
@@ -3166,29 +3207,6 @@ create function gnomon.edge_await_endpoints() returns trigger
 
 create trigger edge_await_endpoints before insert on gnomon.edge
   for each row execute function gnomon.edge_await_endpoints();
-
--- A Citation the merge gives a candidate Version: the property, the Episode
--- and the place, whether the step recorded the Contribution, and the
--- Episode's Reference time and Recorded time, which the Citation's foreign
--- key to the Episode names.
-create type gnomon.merge_citation as (
-  property text,
-  episode_id uuid,
-  place text,
-  fresh boolean,
-  episode_reference_time timestamptz,
-  episode_recorded_at timestamptz
-);
-
--- A Version the merge computes over its window, with its Citations.
-create type gnomon.merge_candidate as (
-  valid_from timestamptz,
-  valid_from_precision gnomon.time_precision,
-  valid_to timestamptz,
-  valid_to_precision gnomon.time_precision,
-  props jsonb,
-  citations gnomon.merge_citation[]
-);
 
 -- The compute step of the merge (ADR-0007): the Versions a Node or an Edge
 -- holds over a Valid-time window at a chosen Recorded time, each with its

@@ -55,13 +55,16 @@
   each side apart and under ranked merge too, and no other write borrows on a side it states. Its
   open stored bounds change no read while a supplier stands and no newer statement after, and once
   every supplier is gone it replaces what an older Episode stated about another period, as an End of
-  validity does. The Retraction's tests follow (#623): it borrows each bound of its Version from
-  the Episode that stated it, of a Node or an Edge, and borrows nothing where the Version has none.
-  It stands while either of two Episodes that cited the Version remains, and counts for nothing
-  once both are erased or retracted: its Contributions then count in no merge, hold no group of
-  bound statements, take no new one and supply no borrowed bound, so that Retract Episode reads as
-  Erasure does. A ranked merge never holds its borrowed bounds, and `list_statements` shows them
-  only while a supplier remains.
+  validity does. The Retraction's tests follow (#623): it borrows each bound of its Version from the
+  Episode that stated it, of a Node or an Edge, and borrows nothing where the Version has none. It
+  stands while either of two Episodes that cited the Version remains, and counts for nothing once
+  both are erased or retracted: its Contributions then count in no merge, hold no group of bound
+  statements, take no new one and supply no borrowed bound, so that Retract Episode reads as Erasure
+  does. A ranked merge never holds its borrowed bounds, and `list_statements` shows them only while
+  a supplier remains. A Version can lack the Citation of an Episode that states its value (#587),
+  and its Retraction stands while that Episode does, also where the Version cites only a retracted
+  Episode. A Retraction that stands only for the Episode that wrote an Edge or a Node with no dates
+  has lost its bounds and covers all time, which two tests pin.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

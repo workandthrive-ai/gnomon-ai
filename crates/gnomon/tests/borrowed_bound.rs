@@ -2868,7 +2868,7 @@ async fn a_retraction_with_nothing_left_to_retract_counts_for_nothing() {
 }
 
 /// E1 states a name from 2019 on, and E3 another from 2024, so E1's Version
-/// ends where only E3 says. E2 retracts that Version. Returns E1, E2 and E3.
+/// ends where only E3 says. E2 retracts that Version.
 async fn retracted_up_to_anothers_start() -> Retracted {
     let w = World::new().await;
     let e1 = w.episode(2016, 0).await;
@@ -3249,5 +3249,149 @@ async fn a_retraction_stands_and_covers_all_time_while_an_edges_undated_writer_r
             w.caller().retract_episode(w.tenant, e1).await.unwrap();
         }
         assert!(w.holds(edge, &YEARS).await.is_empty(), "erase: {erase}");
+    }
+}
+
+/// A Node whose Version from 2015 stands on an Episode it does not cite
+/// (#587). A states "first" from 2010 on, and D ends it at 2013. B states
+/// "second" from 2013 to 2015, and C states "first" again from 2015, so that
+/// Version cites C alone. Retracting D gives A's name its open end back. It is
+/// then in effect over the Version from 2015, which the merge keeps as it is,
+/// without a Citation of A. Returns the Node, C and E, which retracts later.
+async fn standing_on_an_uncited_episode(w: &World) -> (NodeId, EpisodeId, EpisodeId) {
+    let a = w.episode(2010, 0).await;
+    let b = w.episode(2013, 0).await;
+    let c = w.episode(2015, 0).await;
+    let d = w.episode(2016, 0).await;
+    let e = w.episode(2022, 0).await;
+    let node = w.named(a, span(Some(2010), None), "first").await;
+    w.state_node_bound(node, d, 2011, BoundSide::End, 2013)
+        .await;
+    w.write_name(node, b, span(Some(2013), Some(2015)), "second")
+        .await;
+    w.write_name(node, c, span(Some(2015), None), "first").await;
+    w.caller().retract_episode(w.tenant, d).await.unwrap();
+    (node, c, e)
+}
+
+/// A Retraction stands while an Episode that states the Version's value does,
+/// whether or not the Version cites it. Here the Version cites C alone, and A
+/// states the value too.
+#[tokio::test]
+async fn a_retraction_stands_while_an_episode_its_version_does_not_cite_states_the_value() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let (node, c, e) = standing_on_an_uncited_episode(&w).await;
+        w.retract_node(node, e, 2016).await;
+        assert_eq!(w.names(node, &[2016]).await, [(2016, None)]);
+        if erase {
+            w.erase(c).await;
+        } else {
+            w.caller().retract_episode(w.tenant, c).await.unwrap();
+        }
+        assert_eq!(
+            w.names(node, &[2016]).await,
+            [(2016, None)],
+            "erase: {erase}"
+        );
+    }
+}
+
+/// A Version kept current by an Episode it does not cite can cite a retracted
+/// Episode alone. A Retraction of it still takes effect.
+#[tokio::test]
+async fn a_version_that_cites_only_a_retracted_episode_can_be_retracted() {
+    let w = World::new().await;
+    let (node, c, e) = standing_on_an_uncited_episode(&w).await;
+    w.caller().retract_episode(w.tenant, c).await.unwrap();
+    assert_eq!(w.names(node, &[2016]).await, [(2016, Some(json!("first")))]);
+    w.retract_node(node, e, 2016).await;
+    assert_eq!(w.names(node, &[2016]).await, [(2016, None)]);
+}
+
+/// A Node's undated writer keeps a Retraction standing as an Edge's does. E0
+/// states the name with no dates, and E1 an Alias over 2019 to 2021, so the
+/// Version E2 retracts cites both. With E1 gone the Retraction stands for E0,
+/// has lost both borrowed bounds, and removes E0's name from all time.
+#[tokio::test]
+async fn a_retraction_stands_and_covers_all_time_while_a_nodes_undated_writer_remains() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let e0 = w.episode(2015, 0).await;
+        let e1 = w.episode(2016, 0).await;
+        let e2 = w.episode(2022, 0).await;
+        let node = w.named(e0, ValidTime::UNKNOWN, "first").await;
+        let mut aliases = Map::new();
+        aliases.insert("aliases".into(), json!(["other"]));
+        let patch = Patch::new(e1, span(Some(2019), Some(2021)), aliases);
+        w.caller().write_node(w.tenant, node, &patch).await.unwrap();
+        w.retract_node(node, e2, 2020).await;
+        let first = Some(json!("first"));
+        assert_eq!(
+            w.names(node, &[2018, 2020, 2025]).await,
+            [(2018, first.clone()), (2020, None), (2025, first)]
+        );
+        if erase {
+            w.erase(e1).await;
+        } else {
+            w.caller().retract_episode(w.tenant, e1).await.unwrap();
+        }
+        assert_eq!(
+            w.names(node, &[2018, 2020, 2025]).await,
+            [(2018, None), (2020, None), (2025, None)],
+            "erase: {erase}"
+        );
+    }
+}
+
+/// An Edge's Version can hold no value but that the Edge holds, which the
+/// model and the comparison never retract. The Retraction borrows its bounds
+/// and counts for nothing in the same way.
+#[tokio::test]
+async fn a_retraction_of_an_edge_version_with_no_values_does_the_same() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        w.ranked_kind().await;
+        let e1 = w.episode(2016, 0).await;
+        let e3 = w.episode(2017, 0).await;
+        let e2 = w.episode(2022, 0).await;
+        let (source, target) = (w.node(e3).await, w.node(e3).await);
+        let new = NewEdge {
+            tenant: Some(w.tenant),
+            scope: Scope::new(SCOPE),
+            kind: "employs".into(),
+            source,
+            target,
+        };
+        let patch = Patch::new(e1, span(Some(2019), Some(2021)), Map::new());
+        let edge = w.caller().create_edge(&new, &patch).await.unwrap().0;
+        w.caller()
+            .write_edge(
+                w.tenant,
+                edge,
+                &Patch::new(e3, span(Some(2024), None), Map::new()),
+            )
+            .await
+            .unwrap();
+        let version = w.version(edge, 2020).await;
+        let retraction = Retraction {
+            episode: e2,
+            version,
+        };
+        w.caller()
+            .retract_edge_version(w.tenant, edge, &retraction)
+            .await
+            .unwrap();
+        assert_eq!(
+            w.borrowed().await,
+            [(e1, "from".to_owned()), (e1, "to".to_owned())]
+        );
+        assert_eq!(w.holds(edge, &YEARS).await, [2024, 2030]);
+        if erase {
+            w.erase(e1).await;
+        } else {
+            w.caller().retract_episode(w.tenant, e1).await.unwrap();
+        }
+        assert_eq!(w.holds(edge, &YEARS).await, [2024, 2030], "erase: {erase}");
     }
 }
