@@ -143,8 +143,8 @@ The test needs Docker, as the other database suites do ([Running the database su
 It calls the model in process, through `mod oracle`.
 
 The extended cases add Ends of validity, Episode Retractions, merge rule changes in both directions,
-bound statements, writes to the Edges, repeats of an Edge's Version and Retractions of a Version of
-a Node or an Edge to the sequence. The Edges
+bound statements, writes to the Edges, repeats of an Edge's Version, Retractions of a Version of
+a Node or an Edge and restatements of a borrowed instant to the sequence. The Edges
 have a Kind of their own that states a `label` and `tags`, the model's name and Aliases, since the
 Store reserves `name` and `aliases` for Nodes, and its merge rule follows the Nodes' Kind. A repeat
 is made through `Transaction::write_edge_borrowing` and `state_edge_bound`, in one transaction, as
@@ -176,12 +176,18 @@ sequence up to that statement. From the reads at step 0 after the last of those 
 picks a Node and a day where one Version holds at the day and the day before, which is where the
 model accepts an End of validity. One in five it picks a Node and day where none does instead, so
 some are refused. Where there is no Node and day of the kind wanted, it takes one of the other kind.
+A restatement of a borrowed instant picks one that the model holds as borrowed on the sequence
+before it. It cites an Episode of that Node's or Edge's Scope that is not yet retracted, one that
+does not supply the bound yet where the scope has one, so the Episode becomes a supplier (#626).
+It is a statement of the bound of a Version that has the instant, with that Version's precision, so
+it moves nothing, or a write that states the instant. It has a weight of 6, beside 6 for a repeat.
 An aimed statement cites an Episode not yet retracted, where its Node's Scope has one. An End of
 validity never comes first in the sequence, so there is always a read to aim at. The generator's
 runs are left out of the time in the model that the test prints. A run with `GNOMON_ORACLE_CASES`
 set to 32 or more fails unless at least half of the Ends of validity were accepted and some were
 refused, at least half of the repeats and of the Retractions of a Version were accepted, and one
-case in ten stores a borrowed bound. A default run, as in CI, only prints the tally, since at 32
+case in ten stores a borrowed bound, and one case in 32 has a later write or statement supply one.
+A default run, as in CI, only prints the tally, since at 32
 cases the share of Ends of validity would fall short by chance in about one run in a hundred.
 
 ## The compute step against the model

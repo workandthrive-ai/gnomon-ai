@@ -167,6 +167,10 @@
 --                     behind the Version is erased or retracted, they count
 --                     for nothing (ADR-0058).
 --
+-- An Episode that states an instant a bound of the Node or Edge is borrowed
+-- at becomes a supplier of it, whichever of these borrowed it
+-- (`gnomon.supply_borrowed_bound`).
+--
 -- Because a statement is a set of Contributions, ranked merge applies to it
 -- as it does to values: a statement from a lower-Authority Episode loses to
 -- the values a higher-Authority Episode supplied where their Valid times
@@ -960,6 +964,18 @@ create function gnomon.bound_statement_check_insert() returns trigger
         message = format('a statement names the %s of the Contribution it is about',
                          case when new.edge_id is null then 'Node' else 'Edge' end);
     end if;
+    -- One more supplier of an instant the Contribution's bound is already
+    -- borrowed at gives what the first gave, so it is not judged again
+    -- (#626). A later statement may have moved the Contribution's other bound
+    -- past the instant since, and then outranks both rows.
+    if new.borrowed and exists (
+      select from gnomon.bound_statement b
+      where b.tenant_id = new.tenant_id and b.contribution_id = new.contribution_id
+        and b.side = new.side and b.borrowed and b.bound_at = new.bound_at
+    ) then
+      new.kind := 'refinement';
+      return new;
+    end if;
     select * into earlier from gnomon.contribution_bound(
       new.tenant_id, new.contribution_id, new.side);
     if earlier.bound_at is null then
@@ -1663,6 +1679,13 @@ create function gnomon.state_bound_of(
     change := gnomon.classify_bound(v_earlier_at, v_earlier_precision, v_at, v_precision);
     recorded_at := t;
     versions := '{}';
+    -- The Episode states `v_at`, whether or not that moves a bound, so it
+    -- supplies what is already borrowed there (ADR-0058). It states no other
+    -- instant, so a statement that moves a bound supplies nothing at the old
+    -- one.
+    perform gnomon.supply_borrowed_bound(
+      p_tenant_id, v_scope, p_id, p_is_edge, p_episode_id, v_at, v_precision,
+      v_reference_time, v_recorded_at, v_rule);
     if change = 'unchanged' then
       return next;
       return;
@@ -2273,6 +2296,65 @@ create function gnomon.borrow_bound(
   end
   $$;
 
+-- Makes Episode `p_episode_id`, which states the instant `p_at` for the Node
+-- or Edge `p_id`, a supplier of each bound already borrowed at that instant
+-- there (ADR-0058, #626): one borrowed bound statement for each Contribution
+-- and side that has one. Without it, erasing the earlier suppliers would leave
+-- the bound unstated although this Episode says it. Every statement of an
+-- instant calls it: a write or a Correction for each bound it states, a
+-- statement of a bound, also one that changes no bound, and an End of
+-- validity. It reads no other Node's or Edge's rows, so a bound borrowed from
+-- another Edge gains no supplier from a statement about that Edge.
+--
+-- The instant is borrowed already where a borrowed bound statement's supplier
+-- is not retracted, which is what an Erasure of the supplier would leave. An
+-- Episode that is retracted states nothing, and gets none. The new row takes
+-- the coarser of `p_precision` and the finest the bound is borrowed in there,
+-- so adding a supplier changes no read while the others stand: a finer one
+-- would show at once, also where ranked merge holds this Episode's own
+-- statement. It adds no row for an Episode that supplies the bound there at
+-- that precision or a finer one.
+--
+-- The caller has admitted the write (`gnomon.admit_write`), which holds the
+-- lock and has refused a write a later transaction overtook, so every row
+-- here was recorded by the start of this transaction.
+create function gnomon.supply_borrowed_bound(
+  p_tenant_id uuid,
+  p_scope text,
+  p_id uuid,
+  p_is_edge boolean,
+  p_episode_id uuid,
+  p_at timestamptz,
+  p_precision gnomon.time_precision,
+  p_reference_time timestamptz,
+  p_recorded_at timestamptz,
+  p_rule gnomon.merge_rule
+) returns void
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    insert into gnomon.bound_statement (
+      tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, bound_at,
+      bound_precision, episode_reference_time, episode_recorded_at, merge_rule, borrowed
+    )
+    select p_tenant_id, p_scope,
+           case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
+           p_episode_id, b.contribution_id, b.side, p_at,
+           least(p_precision, max(b.bound_precision)), p_reference_time, p_recorded_at,
+           p_rule, true
+    from gnomon.bound_statement b
+    where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
+      and b.borrowed and b.bound_at = p_at
+      and not exists (select from gnomon.episode_retraction r
+                      where r.tenant_id = b.tenant_id
+                        and r.episode_id in (b.episode_id, p_episode_id))
+    group by b.contribution_id, b.side
+    having coalesce(max(b.bound_precision) filter (where b.episode_id = p_episode_id), 'unknown')
+      < least(p_precision, max(b.bound_precision))
+    order by b.contribution_id, b.side;
+  end
+  $$;
+
 -- Writes a patch of property values for a Node or an Edge, and records it as a Correction when `p_kind` is
 -- 'correction': a statement row, and the Contributions name it. A Correction
 -- needs a current Version over the Valid time it states and borrows, because
@@ -2392,6 +2474,20 @@ create function gnomon.write_patch_as(
     select a.scope, a.episode_reference_time, a.episode_recorded_at, a.merge_rule
       into v_scope, v_reference_time, v_recorded_at, v_rule
       from gnomon.admit_write(p_tenant_id, p_id, p_is_edge, p_episode_id) a;
+
+    -- The Episode states each bound the write gives, so it supplies what is
+    -- already borrowed there (ADR-0058). A side the write borrows is not
+    -- stated.
+    if vf <> '-infinity' then
+      perform gnomon.supply_borrowed_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, p_episode_id, vf, vfp,
+        v_reference_time, v_recorded_at, v_rule);
+    end if;
+    if vt <> 'infinity' then
+      perform gnomon.supply_borrowed_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, p_episode_id, vt, vtp,
+        v_reference_time, v_recorded_at, v_rule);
+    end if;
 
     -- The bounds to borrow, read before the write changes anything. Each
     -- names a side of a current Version of the Scope, which may be one of
@@ -3019,6 +3115,14 @@ create function gnomon.write_ending(
       returning id
     )
     select array_agg(i.id) into v_new from inserted i;
+
+    -- An End of validity states its instant, so it supplies what is already
+    -- borrowed there (ADR-0058). A Retraction states none.
+    if p_kind = 'end_of_validity' then
+      perform gnomon.supply_borrowed_bound(
+        p_tenant_id, v_scope, p_id, p_is_edge, p_episode_id, v_at, v_precision,
+        v_reference_time, v_recorded_at, v_rule);
+    end if;
 
     -- The bounds the statement takes from its Version are not its own: they
     -- are borrowed from the Episodes that stated them, from the Node or Edge

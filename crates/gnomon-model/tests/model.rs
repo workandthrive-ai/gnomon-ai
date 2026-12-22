@@ -573,7 +573,9 @@ fn borrowed_end() -> Case {
                 episode: 1,
                 at: 3,
             },
-            Tx::Writes(vec![write(0, 2, Some(4), Some(8), &[(Name, Some("c"))])]),
+            // From day 1, which no ending borrowed: a write from day 4 or 5
+            // would supply that end.
+            Tx::Writes(vec![write(0, 2, Some(1), Some(8), &[(Name, Some("c"))])]),
             Tx::RetractEpisode(0),
         ],
     )
@@ -712,8 +714,9 @@ fn with_nothing_after_it_the_ending_reads_as_if_its_supplier_never_existed() {
 /// A ranked merge never holds a borrowed end. Episode 0 (Authority 1) wrote
 /// "b" over days 2 to 5, and Episode 1 (Authority 9) ends it at day 3 and so
 /// borrows day 5 from Episode 0, whose Authority is lower than Episode 1's.
-/// Episode 2 (Authority 5) then writes "c" over days 5 to 8. If the end were
-/// held the End of validity would run on and outrank "c" at day 6.
+/// Episode 2 (Authority 5) then writes "c" over days 6 to 8, which states no
+/// borrowed day. If the end were held the End of validity would run on and
+/// outrank "c" at day 6.
 #[test]
 fn a_ranked_merge_never_holds_a_borrowed_end() {
     let c = Case {
@@ -727,7 +730,7 @@ fn a_ranked_merge_never_holds_a_borrowed_end() {
                     episode: 1,
                     at: 3,
                 },
-                Tx::Writes(vec![write(0, 2, Some(5), Some(8), &[(Name, Some("c"))])]),
+                Tx::Writes(vec![write(0, 2, Some(6), Some(8), &[(Name, Some("c"))])]),
             ],
         )
     };
@@ -1885,4 +1888,137 @@ fn a_retraction_records_nothing_of_the_version_that_follows() {
     );
     let cited: Vec<usize> = stored(&c).retracted_versions[0].1.iter().copied().collect();
     assert_eq!(cited, [0]);
+}
+
+/// How a third Episode states "from day 5" of a Version whose start was
+/// borrowed: by a statement of the start, which changes no bound, by a write,
+/// or by a repeat that states it.
+fn stated_again() -> [Tx; 3] {
+    [
+        Tx::StateBound {
+            node: 0,
+            episode: 2,
+            day: 6,
+            side: Side::From,
+            at: 5,
+        },
+        Tx::Writes(vec![write(0, 2, Some(5), None, A)]),
+        repeat(2, 6, Some(5), None),
+    ]
+}
+
+/// #626: an Episode that states a borrowed instant supplies it, so the start
+/// stays while Episode 0 or Episode 2 remains.
+#[test]
+fn a_later_statement_of_a_borrowed_start_supplies_it() {
+    for again in stated_again() {
+        let c = case(
+            vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+            vec![
+                Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+                repeat(1, 6, None, None),
+                again.clone(),
+            ],
+        );
+        assert_eq!(elaborate(&c).0, [true, true, true]);
+        assert_eq!(read_erased(&c, 3, 4, 0), [], "{again:?}");
+        assert_eq!(read_erased(&c, 3, 5, 0), [(Name, "a")], "{again:?}");
+        let both = Erased::default().erase_episode(0).erase_episode(2);
+        assert_eq!(
+            read_at(&c, &stored(&c), &both, 3, 0, 0),
+            [(Name, "a")],
+            "{again:?}"
+        );
+    }
+}
+
+/// An Episode that states the instant once its supplier is retracted supplies
+/// nothing, as after an Erasure of the supplier: nothing is borrowed there.
+#[test]
+fn a_statement_after_the_supplier_is_retracted_adds_no_supplier() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            Tx::RetractEpisode(0),
+            Tx::Writes(vec![write(0, 2, Some(5), None, A)]),
+        ],
+    );
+    let s = stored(&c);
+    assert!(!s.bounds.iter().any(|b| b.episode == 2));
+    assert_eq!(read(&c, 4, 0), [(Name, "a")]);
+}
+
+/// A statement that moves a borrowed start to day 4 states day 4 and not day
+/// 5, so with it retracted the start is borrowed from Episode 0 alone. A
+/// retracted Episode states nothing either.
+#[test]
+fn a_statement_that_moves_a_borrowed_bound_supplies_nothing_at_the_old_instant() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            Tx::StateBound {
+                node: 0,
+                episode: 2,
+                day: 6,
+                side: Side::From,
+                at: 4,
+            },
+            Tx::RetractEpisode(2),
+        ],
+    );
+    assert_eq!(read(&c, 4, 4), []);
+    assert_eq!(read_erased(&c, 4, 0, 0), [(Name, "a")]);
+
+    let retracted = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(5), None, A)]),
+            repeat(1, 6, None, None),
+            Tx::RetractEpisode(2),
+            Tx::StateBound {
+                node: 0,
+                episode: 2,
+                day: 6,
+                side: Side::From,
+                at: 5,
+            },
+        ],
+    );
+    assert_eq!(elaborate(&retracted).0, [true, true, true, true]);
+    assert!(!stored(&retracted).bounds.iter().any(|b| b.episode == 2));
+}
+
+/// An End of validity at a borrowed instant supplies it. Episode 1 repeats a
+/// Version from day 2 to day 8 and borrows its end, an older Episode takes the
+/// value on to day 12, and Episode 2 ends it at day 8. So Episode 1's part
+/// still ends then with Episode 0 erased.
+#[test]
+fn an_end_of_validity_at_a_borrowed_end_supplies_it() {
+    let c = case(
+        vec![
+            episode(0, 2, 0),
+            episode(0, 4, 0),
+            episode(0, 3, 0),
+            episode(0, 1, 0),
+        ],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), Some(8), A)]),
+            repeat(1, 3, None, None),
+            Tx::Writes(vec![write(0, 3, Some(7), Some(12), A)]),
+            Tx::EndValidity {
+                node: 0,
+                episode: 2,
+                at: 8,
+            },
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, true, true]);
+    assert_eq!(read_erased(&c, 4, 7, 0), [(Name, "a")]);
+    assert_eq!(read_erased(&c, 4, 9, 0), []);
+    let both = Erased::default().erase_episode(0).erase_episode(2);
+    assert_eq!(read_at(&c, &stored(&c), &both, 4, 0, 9), [(Name, "a")]);
 }

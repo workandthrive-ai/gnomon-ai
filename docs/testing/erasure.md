@@ -131,6 +131,8 @@
   stated that end leaves the ending open-ended, which is not the history without the Episode and is
   why T1b assumes none. A Retraction borrows both bounds of its Version (#623): it goes once every
   Episode behind the Version is erased, and Retract Episode of them leaves it counting for nothing.
+  A statement or a write of an instant that a bound is borrowed at makes its Episode a supplier too
+  (#626), so the bound stays while that Episode does.
   The model reads each Edge as a place beside the Nodes, and an Edge another Episode wrote to
   survives the erasure of the Episode that created it. The model starts each Edge with the `holds`
   Contribution its creation wrote, so under ranked merge a statement over a bound the Edge leaves

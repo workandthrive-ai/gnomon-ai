@@ -481,8 +481,8 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
 
 /// The cases of `case()` with one to five Ends of validity, Episode
 /// Retractions, rule changes, statements of a bound, writes to an Edge,
-/// repeats of an Edge's Version and Retractions of a Version put among the
-/// transactions. A write that cites an Episode already retracted is refused:
+/// repeats of an Edge's Version, Retractions of a Version and restatements of
+/// a borrowed instant put among the transactions. A write that cites an Episode already retracted is refused:
 /// the model predicts which transactions the Store accepts. An End of
 /// validity comes after at least one transaction and cites an Episode of its
 /// Node's Scope. [`AIMED`] of them are aimed at a Version that exists (`aim`)
@@ -490,7 +490,10 @@ fn as_of_reads_before_and_after_every_erasure_agree_with_the_model() {
 /// aimed where no Version is, so the Store refuses them (#340). A statement
 /// of a bound is aimed at a Version that exists where there is one
 /// (`aim_bound`) and cites an Episode of its Node's Scope not yet retracted,
-/// where there is one. A rule change is either way round.
+/// where there is one. A rule change is either way round. A restatement of a
+/// borrowed instant comes where a bound is borrowed before it, and cites an
+/// Episode of that place's Scope not yet retracted, where there is one, so
+/// the Episode supplies the bound (#626).
 fn extended_case() -> impl Strategy<Value = Case> {
     case()
         .prop_flat_map(|case| {
@@ -525,6 +528,16 @@ fn extended_case() -> impl Strategy<Value = Case> {
                     .prop_map(|(i, w)| (i, Statement::EdgeWrite(w))),
                 RETRACTION_WEIGHT => (1..=len, any::<(usize, usize)>())
                     .prop_map(|(i, (pick, episode))| (i, Statement::Retract { pick, episode })),
+                SUPPLY_WEIGHT => (
+                    // Later than the others, so that a repeat is before it.
+                    len..=len + 2,
+                    any::<(usize, usize)>(),
+                    any::<(bool, bool)>(),
+                    1..8u32,
+                )
+                    .prop_map(|(i, (pick, episode), (write, day), length)| {
+                        (i, Statement::Supply { pick, episode, write, day, length })
+                    }),
             ];
             (
                 Just(case),
@@ -540,7 +553,9 @@ fn extended_case() -> impl Strategy<Value = Case> {
             // own, so a statement does not always put in one.
             let mut inserted = 0;
             for (i, statement) in statements {
-                let mut place = i + inserted;
+                // A restatement of a borrowed instant can be placed past the
+                // end, which is the end.
+                let mut place = (i + inserted).min(case.sequence.len());
                 // An Episode of the place's Scope, one not yet retracted where
                 // `live` and there is one, as the sequence stands before the
                 // transaction at `place`.
@@ -628,6 +643,68 @@ fn extended_case() -> impl Strategy<Value = Case> {
                             to: day_of(to, end),
                         }
                     }
+                    Statement::Supply {
+                        pick,
+                        episode,
+                        write,
+                        day,
+                        length,
+                    } => {
+                        let borrowed = oracle::borrowed(&Case {
+                            sequence: case.sequence[..place].to_vec(),
+                            ..case.clone()
+                        });
+                        // Nothing is borrowed yet, so there is nothing to
+                        // supply.
+                        let Some((node, side, at, suppliers)) =
+                            borrowed.get(pick % borrowed.len().max(1)).cloned()
+                        else {
+                            continue;
+                        };
+                        // An Episode that does not supply it yet, where
+                        // `cite` finds one in a few picks.
+                        let episode = (0..case.episodes.len())
+                            .map(|k| cite(&case, place, node, true, episode + k))
+                            .find(|e| !suppliers.contains(e))
+                            .unwrap_or_else(|| cite(&case, place, node, true, episode));
+                        // A day whose Version has the instant as that bound,
+                        // for a statement to name.
+                        let has_it = (0..=LAST_DAY).find(|&d| {
+                            let (start, end) = held_bounds(&case, place, node, d);
+                            reads_after(&case, place)[node][d as usize].is_some()
+                                && match side {
+                                    Side::From => start == Some(at),
+                                    Side::To => end == Some(at),
+                                }
+                        });
+                        match has_it {
+                            Some(day) if !write => Tx::StateBound {
+                                node,
+                                episode,
+                                day,
+                                side,
+                                at,
+                            },
+                            _ => {
+                                let (from, to) = match side {
+                                    Side::From => (Some(at), Some(at + length)),
+                                    Side::To => {
+                                        (at.checked_sub(length).filter(|&d| d > 0), Some(at))
+                                    }
+                                };
+                                Tx::Writes(vec![Write {
+                                    node,
+                                    episode,
+                                    from,
+                                    to,
+                                    from_day: day,
+                                    to_day: day,
+                                    name: Some(Some("a")),
+                                    aliases: None,
+                                }])
+                            }
+                        }
+                    }
                 };
                 case.sequence.insert(place, tx);
                 inserted += 1;
@@ -640,9 +717,9 @@ fn extended_case() -> impl Strategy<Value = Case> {
 /// validity, aimed or not, with the picks that choose its Node and day and
 /// Episode, an Episode Retraction, a rule change, a statement of a bound,
 /// with the picks that choose its Version and Episode, its side and the day
-/// it states, a write to an Edge, a repeat of an Edge's Version, or a
+/// it states, a write to an Edge, a repeat of an Edge's Version, a
 /// Retraction of a Version, with the picks that choose its Version and
-/// Episode.
+/// Episode, or a restatement of a borrowed instant.
 #[derive(Debug, Clone)]
 enum Statement {
     EndOfValidity {
@@ -675,6 +752,17 @@ enum Statement {
         pick: usize,
         episode: usize,
     },
+    /// An Episode states an instant that a bound is borrowed at, picked by
+    /// `pick` (#626): by a statement of the bound where a Version has it, or
+    /// else, and where `write`, by a write of `length` days that states it,
+    /// with whole days where `day`.
+    Supply {
+        pick: usize,
+        episode: usize,
+        write: bool,
+        day: bool,
+        length: u32,
+    },
 }
 
 /// What a repeat states of one bound of its Valid time.
@@ -699,8 +787,10 @@ fn stated() -> impl Strategy<Value = Stated> {
 }
 
 /// The weights of the statements of the extended generator that give the
-/// Edges Versions, repeat them and retract a Version, among the others' 3, 1,
-/// 2 and 3, and the number of statements a case gets, from one to one fewer.
+/// Edges Versions, repeat them, retract a Version and state a borrowed instant
+/// again, among the others' 3, 1, 2 and 3, and the number of statements a case
+/// gets, from one to one fewer.
+const SUPPLY_WEIGHT: u32 = 6;
 const REPEAT_WEIGHT: u32 = 6;
 const EDGE_WRITE_WEIGHT: u32 = 3;
 const RETRACTION_WEIGHT: u32 = 4;
@@ -836,6 +926,10 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
     // store a borrowed bound in the model. Repeats the Store refuses are common,
     // so the run asserts that more are accepted than refused, and that one case
     // in ten borrows.
+    //
+    // 1,000 cases drawn on the model alone had 136 where a later write or
+    // statement supplies a borrowed bound (#626), so a run asserts one case in
+    // 32 does.
     let (repeated, unrepeated) = oracle::repeats();
     let (retracted, unretracted) = oracle::retractions();
     if long.is_some_and(|n| n >= CASES) {
@@ -855,6 +949,11 @@ fn as_of_reads_with_ends_of_validity_and_episode_retractions_agree_with_the_mode
             oracle::borrowing_cases() * 10 >= u64::from(cases),
             "{} of {cases} cases borrow a bound",
             oracle::borrowing_cases()
+        );
+        assert!(
+            oracle::supplying_cases() * u64::from(CASES) >= u64::from(cases),
+            "{} of {cases} cases supply a borrowed bound later",
+            oracle::supplying_cases()
         );
     }
 }
@@ -1305,6 +1404,41 @@ async fn a_repeat_borrows_the_start_from_the_episode_that_stated_it() {
     assert_eq!(ran, [2, 0, 0, 0]);
 }
 
+/// #626: an Episode that states a borrowed instant supplies it. Episode 2
+/// states, as day 5 again, the start Episode 1 borrowed, by a statement that
+/// moves nothing or by a write, so the start stays day 5 with Episode 0 erased
+/// and is unknown with both erased.
+#[tokio::test]
+async fn a_later_statement_of_a_borrowed_start_supplies_it() {
+    let (db, store, tenant) = setup().await;
+    let statement = Tx::StateBound {
+        node: REPEATED_EDGE,
+        episode: 2,
+        day: 6,
+        side: Side::From,
+        at: 5,
+    };
+    let write = Tx::Writes(vec![edge_write_of(2, 5, None, Some("a"), None)]);
+    for again in [statement, write] {
+        let case = Case {
+            rule: Rule::LatestWins,
+            episodes: repeating_episodes(),
+            sequence: vec![
+                Tx::Writes(vec![edge_write_of(0, 5, None, Some("a"), None)]),
+                repeat_of(1, None, None),
+                again,
+            ],
+            erasures: vec![Erasure::Episode(0), Erasure::Episode(2)],
+        };
+        assert_eq!(edge_read(&case, 1, 3, 4), None);
+        assert_eq!(edge_read(&case, 1, 3, 5), label("a"));
+        assert_eq!(edge_read(&case, 2, 3, 1), label("a"));
+        let (wrong, _, ran) = check(&db, &store, tenant, &case).await;
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(ran, [2, 0, 0, 0]);
+    }
+}
+
 /// The same for Retract Episode in place of Erasure: from its Recorded time on,
 /// the start reads as unknown.
 #[tokio::test]
@@ -1693,6 +1827,14 @@ struct Written {
     instants: Vec<Option<jiff::Timestamp>>,
 }
 
+/// The instant a bound of a read starts at, `None` where unknown.
+fn start(b: Bound) -> Option<jiff::Timestamp> {
+    match b {
+        Bound::At(t) | Bound::Period { at: t, .. } => Some(t),
+        _ => None,
+    }
+}
+
 /// What a repeat of the Version of an Edge that holds at `day` writes, as
 /// `restate` of the Pipeline (`crates/gnomon/src/pipeline/contradict.rs`)
 /// writes a repeat, in one transaction. It states the Version's values over the
@@ -1740,10 +1882,6 @@ async fn restate_in(
     let held = match tx.read_edge(edge, as_of).await? {
         Some(v) if !v.values.is_empty() => v,
         _ => return Err(gnomon::Error::InvalidWrite("no Version holds".into())),
-    };
-    let start = |b: Bound| match b {
-        Bound::At(t) | Bound::Period { at: t, .. } => Some(t),
-        _ => None,
     };
     // A day the Episode states is the Version's bound where it is that day,
     // as the Version has it, and else an instant.
@@ -1937,27 +2075,48 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
                 side,
                 at: d,
             } => {
-                let version = writer
-                    .read_node(tenant, nodes[node], AsOf::current(at(f64::from(day))))
-                    .await
-                    .unwrap();
+                let as_of = AsOf::current(at(f64::from(day)));
+                // The Version to name, of the Node or Edge at that place.
+                let version = if node < NODES {
+                    let held = writer.read_node(tenant, nodes[node], as_of).await;
+                    held.unwrap().map(|v| (v.id, v.valid_time))
+                } else {
+                    let held = writer.read_edge(tenant, edges[node - NODES], as_of).await;
+                    held.unwrap().map(|v| (v.id, v.valid_time))
+                };
                 match version {
-                    Some(v) => writer
-                        .state_bound(
-                            tenant,
-                            nodes[node],
-                            &BoundStatement {
-                                episode: episodes[episode],
-                                version: v.id,
-                                side: match side {
-                                    Side::From => BoundSide::Start,
-                                    Side::To => BoundSide::End,
-                                },
-                                bound: Bound::At(at(f64::from(d))),
+                    Some((version, valid_time)) => {
+                        // Where the Version has the instant already, its own
+                        // bound is stated, so that nothing moves in precision
+                        // either, which the model does not see.
+                        let held = match side {
+                            Side::From => valid_time.from,
+                            Side::To => valid_time.to,
+                        };
+                        let stated = at(f64::from(d));
+                        let bound = if start(held) == Some(stated) {
+                            held
+                        } else {
+                            Bound::At(stated)
+                        };
+                        let statement = BoundStatement {
+                            episode: episodes[episode],
+                            version,
+                            side: match side {
+                                Side::From => BoundSide::Start,
+                                Side::To => BoundSide::End,
                             },
-                        )
-                        .await
-                        .map(|o| o.recorded_at),
+                            bound,
+                        };
+                        if node < NODES {
+                            writer.state_bound(tenant, nodes[node], &statement).await
+                        } else {
+                            writer
+                                .state_edge_bound(tenant, edges[node - NODES], &statement)
+                                .await
+                        }
+                        .map(|o| o.recorded_at)
+                    }
                     // No Version to name: the caller cannot state the bound.
                     None => Err(gnomon::Error::InvalidWrite("no Version holds".into())),
                 }
@@ -2662,8 +2821,13 @@ mod oracle {
     /// What the model expects of the case.
     pub fn expect(case: &Case) -> Expected {
         let start = Instant::now();
-        let borrows = Versions::of(case).stored.bounds.iter().any(|b| b.borrowed);
+        let versions = Versions::of(case);
+        let borrowed = || versions.stored.bounds.iter().filter(|b| b.borrowed);
+        let borrows = borrowed().next().is_some();
         BORROWING_CASES.fetch_add(u64::from(borrows), Ordering::Relaxed);
+        let supplies = borrowed()
+            .any(|b| matches!(case.sequence[b.tx], Tx::Writes(_) | Tx::StateBound { .. }));
+        SUPPLYING_CASES.fetch_add(u64::from(supplies), Ordering::Relaxed);
         let expected = expected(outcome(case));
         NANOS.fetch_add(
             u64::try_from(start.elapsed().as_nanos()).unwrap(),
@@ -2671,6 +2835,26 @@ mod oracle {
         );
         RUNS.fetch_add(1, Ordering::Relaxed);
         expected
+    }
+
+    /// Each instant a bound is borrowed at after the transactions of the
+    /// case, by place, side and day, with the Episodes that supply it there,
+    /// for the generator to aim at.
+    pub fn borrowed(case: &Case) -> Vec<(usize, model::Side, u32, Vec<usize>)> {
+        let stored = Versions::of(case).stored;
+        let mut borrowed: Vec<(usize, model::Side, u32, Vec<usize>)> = Vec::new();
+        for b in stored.bounds.iter().filter(|b| b.borrowed) {
+            let place = stored.contributions[b.contribution].node;
+            let at = u32::try_from(b.at).unwrap();
+            match borrowed
+                .iter_mut()
+                .find(|x| (x.0, x.1, x.2) == (place, b.side, at))
+            {
+                Some(x) => x.3.push(b.episode),
+                None => borrowed.push((place, b.side, at, vec![b.episode])),
+            }
+        }
+        borrowed
     }
 
     /// The model's reads of the case before any Erasure, `reads[k - 1][node]
@@ -2739,6 +2923,14 @@ mod oracle {
         BORROWING_CASES.load(Ordering::Relaxed)
     }
 
+    /// The cases run so far where a write or a statement of a bound made its
+    /// Episode a supplier of a bound borrowed before it (#626).
+    pub static SUPPLYING_CASES: AtomicU64 = AtomicU64::new(0);
+
+    pub fn supplying_cases() -> u64 {
+        SUPPLYING_CASES.load(Ordering::Relaxed)
+    }
+
     /// Prints the time spent in the model beside the time of the whole run.
     pub fn report(total: std::time::Duration) {
         let t = |kind: usize| {
@@ -2746,6 +2938,10 @@ mod oracle {
             format!("{accepted}/{refused}")
         };
         println!("Cases whose repeats borrow a bound: {}", borrowing_cases());
+        println!(
+            "Cases where a later write or statement supplies a borrowed bound: {}",
+            supplying_cases()
+        );
         println!(
             "Transactions accepted/refused: writes {}, Ends of validity {}, Episode Retractions \
              {}, rule changes {}, statements of a bound {}, repeats {}, Retractions of a Version \

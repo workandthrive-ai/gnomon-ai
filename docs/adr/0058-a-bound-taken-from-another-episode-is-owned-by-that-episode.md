@@ -26,6 +26,7 @@ A Contribution and a statement row store only the bounds their own Episode state
 - `list_statements` shows a borrowed bound while a supplier remains.
 - A Retraction counts for nothing once every Episode that cited the Version it retracts is erased or retracted. An Erasure deletes such a Retraction, and an Episode Retraction must read the same. Otherwise the Retraction loses its borrowed bounds, covers all time and removes values of other periods.
 - A later Episode that states an instant already borrowed on the same Node or Edge becomes a supplier of it, with a borrowed bound of its own. Otherwise erasing the first supplier leaves the bound unstated although a standing Episode says it. This holds only within one Node or Edge. A new Edge older than another borrows its end from the other Edge's Version, and an Episode that later states that instant for the other Edge does not become its supplier.
+- A later supplier's borrowed bound takes the coarser of the precision it states and the finest the bound is borrowed in, so that adding it changes no read while the other suppliers stand. So once they are gone the bound can read coarser than the later Episode stated it, unless that Episode's own Contribution or bound statement gives it. An Episode that is retracted states nothing and supplies nothing, and an instant counts as borrowed only while a supplier of it is not retracted (#626).
 
 ## Considered options
 
@@ -35,7 +36,7 @@ A Contribution and a statement row store only the bounds their own Episode state
 
 ## Consequences
 
-- The prototype shows the rules above, except the later supplier, which is not prototyped. Its test shows that a statement made after the borrow does not keep it.
+- The prototype shows the rules above, except the later supplier. Its test shows that a statement made after the borrow does not keep it, and #626 built that rule.
 - The Store's Erasure of an Episode fails today when a bound statement of another Episode sits on a Retraction's Contribution, because that bound statement has no cascade. Borrowed bounds sit on such Contributions, so the fix for that failure ships with this change (#619).
 
 - An End of validity or a Retraction whose supplier is gone covers more time, and can then override statements from older sources about other periods. So can a Correction, but only over the time its own Episode stated: once every supplier of a side is gone, that side is the bound its Episode stated, and is open only where the Episode stated none.

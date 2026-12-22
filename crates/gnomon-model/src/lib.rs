@@ -21,7 +21,8 @@
 //! Retraction for both bounds of the Version it retracts. A Retraction counts
 //! for nothing once every Episode that cited that Version is erased or
 //! retracted. A borrowed bound is a bound statement owned by each Episode that
-//! supplied the instant, so it goes when every one of them does.
+//! supplied the instant, so it goes when every one of them does. An Episode
+//! that states a borrowed instant later becomes one of those suppliers.
 //!
 //! The model's places are Nodes and, where a case asks for them, Edges: a
 //! place is anything whose Versions the merge computes, and the merge is the
@@ -762,10 +763,11 @@ fn citing(
 /// (`gnomon.state_bound_of`). It states that bound of every Contribution of
 /// the Node that counts and has it, as its bound statements leave it, on
 /// either side: so the Version and its neighbour move together. Stating the
-/// bound the Version has stores nothing. It is refused where no Version holds
-/// at `day`, where the Version or one of those Contributions would be left
-/// empty, where no Contribution has the bound, and where the Episode is
-/// retracted (ADR-0028).
+/// bound the Version has moves nothing. Either way the Episode supplies what
+/// is already borrowed at the instant it states ([`supply`]). It is refused
+/// where no Version holds at `day`, where the Version or one of those
+/// Contributions would be left empty, where no Contribution has the bound, and
+/// where the Episode is retracted (ADR-0028).
 fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     let Tx::StateBound {
         node,
@@ -802,6 +804,7 @@ fn state_bound_in(
         Side::To => end,
     };
     if old == Some(at) {
+        supply(s, t, node, episode, at);
         return true;
     }
     // A Valid time is non-empty when its start is before its end.
@@ -856,6 +859,7 @@ fn state_bound_in(
                 borrowed: false,
             }),
     );
+    supply(s, t, node, episode, at);
     true
 }
 
@@ -905,6 +909,47 @@ fn borrow(s: &mut Stored, t: usize, first: usize, side: Side, at: Day, from: &BT
     let rule = s.rule;
     for contribution in first..s.contributions.len() {
         for &episode in from {
+            s.bounds.push(BoundStatement {
+                contribution,
+                episode,
+                side,
+                at,
+                tx: t,
+                call: 0,
+                ord: 0,
+                rule,
+                borrowed: true,
+            });
+        }
+    }
+}
+
+/// Makes Episode `episode`, which states the instant `at` for place `node` in
+/// transaction `t`, a supplier of each bound borrowed at that instant there
+/// (ADR-0058): one borrowed bound statement for each Contribution and side
+/// with one from a supplier that is not retracted, which is what an Erasure of
+/// the supplier would leave. A retracted Episode states nothing.
+fn supply(s: &mut Stored, t: usize, node: usize, episode: usize, at: Day) {
+    if s.retracted_by(episode, t) {
+        return;
+    }
+    let borrowed: Vec<(usize, Side)> = s
+        .bounds
+        .iter()
+        .filter(|b| {
+            b.borrowed
+                && b.at == at
+                && !s.retracted_by(b.episode, t)
+                && s.contributions[b.contribution].node == node
+        })
+        .map(|b| (b.contribution, b.side))
+        .collect();
+    let rule = s.rule;
+    for (contribution, side) in borrowed {
+        let supplies = s.bounds.iter().any(|b| {
+            b.borrowed && b.contribution == contribution && b.side == side && b.episode == episode
+        });
+        if !supplies {
             s.bounds.push(BoundStatement {
                 contribution,
                 episode,
@@ -979,7 +1024,10 @@ fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             });
         }
     }
-    for (side, _, borrowed) in plan {
+    for (side, own, borrowed) in plan {
+        if let Some(at) = own {
+            supply(s, t, node, episode, at);
+        }
         if let Some((at, from)) = borrowed {
             borrow(s, t, first, side, at, &from);
         }
@@ -1070,6 +1118,13 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             let edges_from = c.node_scopes.len();
             s.contributions
                 .extend(write_contributions(t, s.rule, edges_from, ws));
+            // A write of nothing is one of an Episode the case is without
+            // ([`Case::without_episode`]), and states no bound.
+            for w in ws.iter().filter(|w| !w.values.is_empty()) {
+                for at in [w.valid.start, w.valid.stop].into_iter().flatten() {
+                    supply(s, t, w.node, w.episode, at);
+                }
+            }
             true
         }
         Tx::EndValidity { node, episode, at } => {
@@ -1108,6 +1163,7 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
                 rule: s.rule,
             });
             s.contributions.extend(nulls);
+            supply(s, t, node, episode, at);
             if let Some((end, from)) = end {
                 borrow(s, t, first, Side::To, end, &from);
             }

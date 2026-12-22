@@ -505,6 +505,8 @@ grant execute on function gnomon.write_patch_as(uuid, uuid, boolean, uuid, times
   to gnomon_writer;
 grant execute on function gnomon.borrow_bound(uuid, text, uuid, boolean, bigint[], text, timestamptz, gnomon.merge_rule, uuid)
   to gnomon_writer;
+grant execute on function gnomon.supply_borrowed_bound(uuid, text, uuid, boolean, uuid, timestamptz, gnomon.time_precision, timestamptz, timestamptz, gnomon.merge_rule)
+  to gnomon_writer;
 grant execute on function gnomon.write_patch(uuid, uuid, boolean, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
   to gnomon_writer;
 grant execute on function gnomon.write_edge(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)

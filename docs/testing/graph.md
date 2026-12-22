@@ -65,7 +65,12 @@
   and its Retraction stands while that Episode does, also where the Version cites only a retracted
   Episode. It also stands for an Episode the Version cites that no longer states the value. A
   Retraction that stands only for the Episode that wrote an Edge or a Node with no dates has lost
-  its bounds and covers all time, which two tests pin.
+  its bounds and covers all time, which two tests pin. The tests of a later supplier end the file
+  (#626): an Episode that states a borrowed instant after the borrow, by a statement that changes
+  no bound, a write, a Correction, a repeat or an End of validity, supplies it too, so erasing or
+  retracting the first supplier leaves the bound and erasing or retracting both leaves it unstated.
+  Adding one changes no read, also at another precision or a lower Authority. A statement of
+  another instant, one of another Edge and one of a retracted Episode supply nothing.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an

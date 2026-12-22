@@ -7,7 +7,9 @@
 //! An End of validity borrows the end of the Version it ends with no call of
 //! the caller's, so its tests, which come next, use the Store's own calls.
 //! The tests of a Correction that borrows (#624), which calls
-//! `gnomon.correct_edge_borrowing`, are last.
+//! `gnomon.correct_edge_borrowing`, follow. Those of a later supplier (#626),
+//! an Episode that states a borrowed instant after it was borrowed, end the
+//! file.
 
 #![allow(clippy::unwrap_used)]
 
@@ -1760,8 +1762,9 @@ async fn erasing_the_ending_and_its_supplier_in_either_order_leaves_nothing_borr
 
 /// A ranked merge never holds a borrowed end. E0 (Authority 1) wrote the
 /// Version, and E1 (Authority 9) ends it at 2021 and so borrows 2025 from E0,
-/// which ranks lower. E2 (Authority 5) then writes "left" over 2025 to 2030.
-/// Were the end held, E1's ending would run on and outrank it.
+/// which ranks lower. E2 (Authority 5) then writes "left" over 2026 to 2030,
+/// which states no borrowed instant. Were the end held, E1's ending would run
+/// on and outrank it.
 #[tokio::test]
 async fn a_ranked_kind_never_holds_a_borrowed_end() {
     let w = World::new().await;
@@ -1775,7 +1778,7 @@ async fn a_ranked_kind_never_holds_a_borrowed_end() {
         .write_edge(
             w.tenant,
             edge,
-            &Patch::new(e2, span(Some(2025), Some(2030)), verb("left")),
+            &Patch::new(e2, span(Some(2026), Some(2030)), verb("left")),
         )
         .await
         .unwrap();
@@ -3436,5 +3439,437 @@ async fn a_retraction_of_an_edge_version_with_no_values_does_the_same() {
             w.caller().retract_episode(w.tenant, e1).await.unwrap();
         }
         assert_eq!(w.holds(edge, &YEARS).await, [2024, 2030], "erase: {erase}");
+    }
+}
+
+/// The instant of a bound, whatever its precision, and `None` where unknown.
+fn instant(bound: Bound) -> Option<Timestamp> {
+    match bound {
+        Bound::At(at) | Bound::Period { at, .. } => Some(at),
+        _ => None,
+    }
+}
+
+/// How a later Episode states "since 2019" of an Edge that holds since then:
+/// by a statement of the Version's start, which changes no bound, by a write,
+/// by a Correction, or by a repeat that states the start and borrows the end.
+#[derive(Clone, Copy, Debug)]
+enum Again {
+    Statement,
+    Write,
+    Correction,
+    Repeat,
+}
+
+/// A later Episode that states a borrowed instant supplies it too (#626). E1
+/// says "since 2019", E2 repeats with no date and borrows it, and E3 then says
+/// "since 2019". So the start stays while E1 or E3 stands.
+#[tokio::test]
+async fn a_later_statement_of_a_borrowed_start_supplies_it() {
+    for how in [
+        Again::Statement,
+        Again::Write,
+        Again::Correction,
+        Again::Repeat,
+    ] {
+        for erase in [true, false] {
+            let w = World::new().await;
+            let e1 = w.episode(2019, 0).await;
+            let e2 = w.episode(2021, 0).await;
+            let e3 = w.episode(2023, 0).await;
+            let since = ValidTime {
+                from: year(2019),
+                to: Bound::Unknown,
+            };
+            let edge = w.edge(e1, since).await;
+            w.repeat(edge, e2, 2020).await;
+            match how {
+                Again::Statement => w.state(edge, e3, BoundSide::Start, year(2019)).await,
+                Again::Write => {
+                    let patch = Patch::new(e3, since, verb("works at"));
+                    w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+                }
+                Again::Correction => {
+                    let patch = Patch::new(e3, since, verb("works at"));
+                    w.caller()
+                        .correct_edge(w.tenant, edge, &patch)
+                        .await
+                        .unwrap();
+                }
+                Again::Repeat => {
+                    let v = w.version(edge, 2020).await;
+                    let borrow = json!({ "to": side(v, "to") });
+                    w.borrowing(edge, e3, (Some(2019), None), borrow)
+                        .await
+                        .unwrap();
+                }
+            }
+            w.undo(e1, erase).await;
+            let why = format!("{how:?}, erase: {erase}");
+            assert_eq!(instant(w.start(edge, 2020).await), Some(at(2019)), "{why}");
+            assert_eq!(w.holds(edge, &YEARS).await, [2020, 2021, 2023, 2024, 2030]);
+            w.undo(e3, erase).await;
+            assert_eq!(w.start(edge, 2020).await, Bound::Unknown, "{why}");
+        }
+    }
+}
+
+/// An End of validity states its instant, so it supplies an end already
+/// borrowed there. E2 repeats E1's Edge and borrows its end, 2024. A later
+/// write of an older Episode takes the Edge on to 2030, and E3 ends it at
+/// 2024. So E2's part still ends then while E1 or E3 stands.
+#[tokio::test]
+async fn an_end_of_validity_at_a_borrowed_end_supplies_it() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let e1 = w.episode(2019, 0).await;
+        let e2 = w.episode(2021, 0).await;
+        let e3 = w.episode(2020, 0).await;
+        let older = w.episode(2016, 0).await;
+        let edge = w.edge(e1, span(Some(2019), Some(2024))).await;
+        w.repeat(edge, e2, 2020).await;
+        let more = Patch::new(older, span(Some(2023), Some(2030)), verb("works at"));
+        w.caller().write_edge(w.tenant, edge, &more).await.unwrap();
+        w.end_edge(edge, e3, 2024).await;
+        w.undo(e1, erase).await;
+        assert_eq!(w.holds(edge, &[2023, 2026]).await, [2023], "erase: {erase}");
+        w.undo(e3, erase).await;
+        assert_eq!(w.holds(edge, &[2023, 2026]).await, [2023, 2026]);
+    }
+}
+
+/// A later statement can move the Contributions that borrowed past the instant
+/// they borrowed. A further Episode that states the instant still writes, and
+/// supplies it: E2 repeats E1's 2019 to 2024, and E4 then moves the start to
+/// 2018 and the end to 2019, so the Edge holds no longer past 2019. E3 writes
+/// from 2019. With E4 gone, E2's part starts at 2019 while E1 or E3 stands.
+#[tokio::test]
+async fn a_statement_supplies_a_bound_a_later_statement_moved_past() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e4 = w.episode(2022, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let edge = w.edge(e1, span(Some(2019), Some(2024))).await;
+    w.repeat(edge, e2, 2020).await;
+    w.state(edge, e4, BoundSide::Start, Bound::At(at(2018)))
+        .await;
+    let v = w.version(edge, 2018).await;
+    let end = BoundStatement {
+        episode: e4,
+        version: v,
+        side: BoundSide::End,
+        bound: Bound::At(at(2019)),
+    };
+    w.caller()
+        .state_edge_bound(w.tenant, edge, &end)
+        .await
+        .unwrap();
+    let patch = Patch::new(e3, span(Some(2019), Some(2024)), verb("works at"));
+    w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+    assert_eq!(w.holds(edge, &YEARS).await, [2018, 2020, 2021, 2023]);
+    w.erase(e1).await;
+    w.erase(e4).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    assert_eq!(w.holds(edge, &YEARS).await, [2020, 2021, 2023]);
+}
+
+/// Under ranked merge an Episode of lower Authority than the supplier's is a
+/// supplier too, and its statement of a finer precision, which the merge
+/// holds, changes no read. Erasing it changes none either. With the higher
+/// Episode gone, the start it supplies keeps the precision the bound had.
+#[tokio::test]
+async fn a_later_supplier_of_a_lower_authority_and_a_finer_precision_changes_no_read() {
+    for erase in [true, false] {
+        for gone_first in ["lower", "higher"] {
+            let w = World::new().await;
+            w.ranked_kind().await;
+            let e1 = w.episode(2019, 5).await;
+            let e2 = w.episode(2021, 5).await;
+            let e3 = w.episode(2023, 0).await;
+            let since = ValidTime {
+                from: year(2019),
+                to: Bound::Unknown,
+            };
+            let edge = w.edge_of("employs", e1, since).await;
+            w.repeat(edge, e2, 2020).await;
+            w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+                .await;
+            assert_eq!(w.start(edge, 2020).await, year(2019));
+            assert_eq!(
+                w.borrowed_precisions("from").await,
+                [(e1, "year".to_owned()), (e3, "year".to_owned())]
+            );
+            let why = format!("{gone_first} first, erase: {erase}");
+            if gone_first == "lower" {
+                w.undo(e3, erase).await;
+                assert_eq!(w.start(edge, 2020).await, year(2019), "{why}");
+                w.undo(e1, erase).await;
+                assert_eq!(w.start(edge, 2020).await, Bound::Unknown, "{why}");
+            } else {
+                w.undo(e1, erase).await;
+                assert_eq!(w.start(edge, 2020).await, year(2019), "{why}");
+            }
+        }
+    }
+}
+
+/// A later supplier of a coarser precision changes no read while the finer
+/// one stands, and gives its own once it is alone. E1 states the start as an
+/// instant and E3 as the year 2019.
+#[tokio::test]
+async fn a_later_supplier_of_a_coarser_precision_gives_it_once_alone() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    let patch = Patch::new(
+        e3,
+        ValidTime {
+            from: year(2019),
+            to: Bound::Unknown,
+        },
+        verb("works at"),
+    );
+    w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, year(2019));
+}
+
+/// A later supplier that states the instant twice, coarser first, supplies it
+/// in the finer precision, as two suppliers at the time of the borrow would.
+#[tokio::test]
+async fn a_later_supplier_that_states_a_finer_precision_again_supplies_it() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    let from = |bound| ValidTime {
+        from: bound,
+        to: Bound::Unknown,
+    };
+    for bound in [year(2019), Bound::At(at(2019)), Bound::At(at(2019))] {
+        let patch = Patch::new(e3, from(bound), verb("works at"));
+        w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+    }
+    assert_eq!(
+        w.borrowed_precisions("from").await,
+        [
+            (e1, "instant".to_owned()),
+            (e3, "instant".to_owned()),
+            (e3, "year".to_owned())
+        ]
+    );
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+}
+
+/// An Episode that states an instant after its only supplier is retracted or
+/// erased supplies nothing: no bound is borrowed there any more. So both leave
+/// the same.
+#[tokio::test]
+async fn a_statement_after_the_supplier_is_gone_adds_no_supplier() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let e1 = w.episode(2019, 0).await;
+        let e2 = w.episode(2021, 0).await;
+        let e3 = w.episode(2023, 0).await;
+        let edge = w.edge(e1, span(Some(2019), None)).await;
+        w.repeat(edge, e2, 2020).await;
+        w.undo(e1, erase).await;
+        let patch = Patch::new(e3, span(Some(2019), None), verb("works at"));
+        w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+        let by_e3 = w.borrowed().await.iter().any(|(e, _)| *e == e3);
+        assert!(!by_e3, "erase: {erase}");
+        assert_eq!(w.start(edge, 2016).await, Bound::Unknown, "erase: {erase}");
+    }
+}
+
+/// A retracted Episode states nothing, so it gains no borrowed bound, and a
+/// statement of the bound a Version has, which stores nothing, is still
+/// accepted.
+#[tokio::test]
+async fn a_retracted_episode_that_states_a_borrowed_bound_supplies_nothing() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.undo(e3, false).await;
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+}
+
+/// A statement that moves a borrowed bound to another instant states that one
+/// and not the old one, so it supplies nothing at the old instant. With the
+/// statement's Episode retracted the Version has the borrowed start again,
+/// which holds only while E1 does.
+#[tokio::test]
+async fn a_statement_that_moves_a_borrowed_bound_supplies_nothing_at_the_old_instant() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2018)))
+        .await;
+    assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+    w.undo(e1, true).await;
+    w.undo(e3, false).await;
+    assert_eq!(w.start(edge, 2016).await, Bound::Unknown);
+}
+
+/// Every order of undoing the supplier that came later, the Episode that
+/// borrowed and the Episode that stated the instant first. The start stays
+/// while E1 or E3 stands and the Edge has a part that borrows it, and once E2
+/// is gone the parts E1 and E3 stated remain.
+#[tokio::test]
+async fn a_later_supplier_holds_in_every_order_of_undoing() {
+    let orders: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in orders {
+        for erase in [true, false] {
+            let w = World::new().await;
+            let episodes = [
+                w.episode(2019, 0).await,
+                w.episode(2021, 0).await,
+                w.episode(2023, 0).await,
+            ];
+            let [e1, e2, e3] = episodes;
+            let edge = w.edge(e1, span(Some(2019), None)).await;
+            w.repeat(edge, e2, 2020).await;
+            let patch = Patch::new(e3, span(Some(2019), None), verb("works at"));
+            w.caller().write_edge(w.tenant, edge, &patch).await.unwrap();
+            let mut stands = [true; 3];
+            for gone in order {
+                w.undo(episodes[gone], erase).await;
+                stands[gone] = false;
+                let why = format!("{order:?} after {gone}, erase: {erase}");
+                let [first, _, later] = stands;
+                if first || later {
+                    assert_eq!(w.holds(edge, &[2018, 2020]).await, [2020], "{why}");
+                    assert_eq!(instant(w.start(edge, 2020).await), Some(at(2019)), "{why}");
+                } else if stands[1] {
+                    assert_eq!(w.holds(edge, &[2018, 2020]).await, [2018, 2020], "{why}");
+                } else {
+                    // The Episode that wrote the Nodes' own Edge is gone too.
+                    assert!(w.holds(edge, &[2018, 2020]).await.is_empty(), "{why}");
+                }
+            }
+        }
+    }
+}
+
+/// A later supplier supplies a repeat made after it too: the borrow finds it
+/// by what it states, on its own Contribution or on the one it joined.
+#[tokio::test]
+async fn a_later_supplier_supplies_a_repeat_of_the_repeat() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let e4 = w.episode(2024, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    w.repeat(edge, e4, 2020).await;
+    w.erase(e1).await;
+    w.erase(e2).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.erase(e3).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::Unknown);
+}
+
+/// A statement about one Edge supplies nothing another Edge borrowed from it:
+/// a new Edge's end taken from where another Edge starts stays the other
+/// Edge's Episodes' (#625).
+#[tokio::test]
+async fn a_statement_about_another_edge_adds_no_supplier() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let source = w.edge(e1, span(Some(2024), None)).await;
+    let older = w.edge(e1, span(Some(2019), None)).await;
+    let v = w.version(source, 2024).await;
+    w.borrowing(
+        older,
+        e2,
+        (Some(2016), None),
+        json!({ "to": side(v, "from") }),
+    )
+    .await
+    .unwrap();
+    let statement = BoundStatement {
+        episode: e3,
+        version: v,
+        side: BoundSide::Start,
+        bound: Bound::At(at(2024)),
+    };
+    w.caller()
+        .state_edge_bound(w.tenant, source, &statement)
+        .await
+        .unwrap();
+    assert_eq!(w.borrowed().await, [(e1, "to".to_owned())]);
+}
+
+/// The Episode that borrowed supplies the bound too once it states it: after a
+/// repeat of E1's Edge, E2 says "since 2019" itself.
+#[tokio::test]
+async fn the_borrowing_episode_that_states_the_bound_supplies_it() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.state(edge, e2, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    w.erase(e1).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    w.erase(e2).await;
+    assert!(w.holds(edge, &YEARS).await.is_empty());
+}
+
+/// A Node's borrowed end gains a supplier in the same way, and
+/// `list_statements` keeps showing it. E2 ends E1's name at 2021 and so
+/// borrows the end, 2025, and E3 writes a name from 2025.
+#[tokio::test]
+async fn a_later_write_of_a_node_supplies_the_end_an_end_of_validity_borrowed() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let e1 = w.episode(2019, 0).await;
+        let e2 = w.episode(2021, 0).await;
+        let e3 = w.episode(2018, 0).await;
+        let node = w.named(e1, span(Some(2019), Some(2025)), "first").await;
+        w.end_node(node, e2, 2021).await;
+        w.write_name(node, e3, span(Some(2025), Some(2030)), "later")
+            .await;
+        w.undo(e1, erase).await;
+        let ended = w
+            .caller()
+            .list_node_statements(w.tenant, node)
+            .await
+            .unwrap();
+        let ended: Vec<_> = ended.iter().map(|s| (s.episode, s.valid_time)).collect();
+        assert_eq!(
+            ended,
+            [(e2, span(Some(2021), Some(2025)))],
+            "erase: {erase}"
+        );
     }
 }
