@@ -2332,26 +2332,43 @@ create function gnomon.supply_borrowed_bound(
 ) returns void
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+  declare
+    b record;
   begin
-    insert into gnomon.bound_statement (
-      tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, bound_at,
-      bound_precision, episode_reference_time, episode_recorded_at, merge_rule, borrowed
-    )
-    select p_tenant_id, p_scope,
-           case when not p_is_edge then p_id end, case when p_is_edge then p_id end,
-           p_episode_id, b.contribution_id, b.side, p_at,
-           least(p_precision, max(b.bound_precision)), p_reference_time, p_recorded_at,
-           p_rule, true
-    from gnomon.bound_statement b
-    where b.tenant_id = p_tenant_id and b.scope = p_scope and b.versioned_id = p_id
-      and b.borrowed and b.bound_at = p_at
-      and not exists (select from gnomon.episode_retraction r
-                      where r.tenant_id = b.tenant_id
-                        and r.episode_id in (b.episode_id, p_episode_id))
-    group by b.contribution_id, b.side
-    having coalesce(max(b.bound_precision) filter (where b.episode_id = p_episode_id), 'unknown')
-      < least(p_precision, max(b.bound_precision))
-    order by b.contribution_id, b.side;
+    -- Almost every write finds no row here. A loop costs it a query, where an
+    -- `insert ... select` starts an insert too and takes longer.
+    for b in
+      select x.contribution_id, x.side, max(x.bound_precision) as finest,
+             max(x.bound_precision) filter (where x.episode_id = p_episode_id) as own
+      from (
+        select s.tenant_id, s.contribution_id, s.side, s.episode_id, s.bound_precision
+        from gnomon.bound_statement s
+        where s.tenant_id = p_tenant_id and s.scope = p_scope and s.versioned_id = p_id
+          and s.borrowed and s.bound_at = p_at
+        offset 0
+      ) x
+      -- A keyed lookup of the Episode Retraction of either Episode, so a
+      -- misjudged row count cannot turn it into a scan of the Tenant's.
+      left join lateral (
+        select true as retracted from gnomon.episode_retraction r
+        where r.tenant_id = x.tenant_id and r.episode_id in (x.episode_id, p_episode_id)
+        limit 1
+      ) gone on true
+      where gone.retracted is null
+      group by x.contribution_id, x.side
+      order by x.contribution_id, x.side
+    loop
+      if coalesce(b.own, 'unknown') < least(p_precision, b.finest) then
+        insert into gnomon.bound_statement (
+          tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, bound_at,
+          bound_precision, episode_reference_time, episode_recorded_at, merge_rule, borrowed
+        ) values (
+          p_tenant_id, p_scope, case when not p_is_edge then p_id end,
+          case when p_is_edge then p_id end, p_episode_id, b.contribution_id, b.side, p_at,
+          least(p_precision, b.finest), p_reference_time, p_recorded_at, p_rule, true
+        );
+      end if;
+    end loop;
   end
   $$;
 

@@ -4043,20 +4043,20 @@ reason = "Equivalent: a side of a Contribution is borrowed at one instant only. 
 [[accepted]]
 function = "gnomon.supply_borrowed_bound"
 operator = "drop term"
-original = "b.tenant_id = p_tenant_id"
+original = "s.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: gnomon.admit_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
 
 [[accepted]]
 function = "gnomon.supply_borrowed_bound"
 operator = "drop term"
-original = "b.scope = p_scope"
+original = "s.scope = p_scope"
 replacement = "true"
 reason = "Equivalent: the ID beside it picks rows of one Scope only, because the foreign keys of bound_statement include the Scope, as every key and foreign key does."
 
 [[accepted]]
 function = "gnomon.supply_borrowed_bound"
 operator = "drop term"
-original = "r.tenant_id = b.tenant_id"
+original = "r.tenant_id = x.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."

@@ -919,3 +919,95 @@ async fn the_merge_finds_idle_retractions_by_keyed_probes() {
         assert_eq!(seen, expected, "with {settings:?}: {plans:#?}");
     }
 }
+
+/// Every write of a stated bound looks for bounds of the Node or Edge that are
+/// borrowed at that instant (`gnomon.supply_borrowed_bound`, #626). It reads
+/// that Node's bound statements, the Episode Retractions of their Episodes and
+/// that of the writing Episode by index probes of a few blocks, with and
+/// without nested loops, on analyzed tables that hold 10,000 bound statements
+/// of other Nodes and Edges, each borrowed and of a retracted Episode.
+#[tokio::test]
+async fn a_write_finds_the_borrowed_bounds_it_supplies_by_keyed_probes() {
+    let w = World::new().await;
+    load_other_rows(&w, 5_000).await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         update gnomon.bound_statement set borrowed = true;
+         insert into gnomon.episode_retraction (tenant_id, scope, episode_id)
+         select tenant_id, scope, episode_id from gnomon.bound_statement;",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let writer = w.episode(support::utc(2024, 1, 1), None).await;
+    let ender = w.episode(support::utc(2024, 6, 1), None).await;
+    let later = w.episode(support::utc(2024, 7, 1), None).await;
+    let vt = ValidTime {
+        from: Bound::At(support::utc(2024, 1, 1)),
+        to: Bound::At(support::utc(2025, 1, 1)),
+    };
+    let account = w
+        .node("account", writer, vt, json!({ "plan": "basic" }))
+        .await;
+    w.caller()
+        .end_node_validity(
+            w.tenant,
+            account,
+            &EndOfValidity {
+                episode: ender,
+                at: Bound::At(support::utc(2024, 6, 1)),
+            },
+        )
+        .await
+        .unwrap();
+    w.db.admin().await.batch_execute("analyze").await.unwrap();
+
+    for settings in ["", "set local enable_nestloop = off"] {
+        // It states the end the ending borrowed, and supplies it.
+        let plans = plans::of_rolled_back_write_under(
+            &w.db.name,
+            &w.claims(),
+            settings,
+            "select count(*) from gnomon.write_node(
+               $1, $2, $3, '2025-01-01', null, null, null, '{\"plan\": \"pro\"}', null)",
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&account.0, Type::UUID),
+                (&later.0, Type::UUID),
+            ],
+        )
+        .await;
+        let mut seen = BTreeSet::new();
+        for plan in &plans {
+            let text = plan["explain"]["Query Text"].as_str().unwrap();
+            if !text.contains("group by x.contribution_id, x.side") {
+                continue;
+            }
+            let mut reads = vec![];
+            table_reads(
+                &plan["explain"]["Plan"],
+                &["bound_statement", "episode_retraction"],
+                &mut reads,
+            );
+            for read in reads {
+                assert!(
+                    read.blocks <= PROBE_BLOCKS,
+                    "with {settings:?}, a read of {} through {} touched {} blocks: {plan:#}",
+                    read.table,
+                    read.through,
+                    read.blocks,
+                );
+                seen.insert((read.table, read.through));
+            }
+        }
+        let expected: BTreeSet<_> = [
+            ("bound_statement", "bound_statement_versioned"),
+            ("episode_retraction", "episode_retraction_pkey"),
+        ]
+        .map(|(table, index)| (table.to_owned(), index.to_owned()))
+        .into();
+        assert_eq!(seen, expected, "with {settings:?}: {plans:#?}");
+    }
+}

@@ -50,6 +50,11 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   through `episode_retraction_pkey`, each touching at most 6 blocks, with nested loops on and off,
   beside the 10,000 Retractions of other Nodes and Edges above, each with a retracted Episode
   behind it.
+- `crates/gnomon/tests/query_plans.rs` also shows that a write finds the bounds it supplies (#626) by
+  keyed probes: the Node's bound statements through `bound_statement_versioned` and the Episode
+  Retractions of their Episodes through `episode_retraction_pkey`, each touching at most 6 blocks,
+  with nested loops on and off, beside 10,000 borrowed bounds of other Nodes and Edges, each of a
+  retracted Episode. A join in place of the lookup touched over 20,000 blocks with nested loops off.
 
 ## Exploring query plans
 
