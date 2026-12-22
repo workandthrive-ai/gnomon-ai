@@ -1018,6 +1018,47 @@ async fn a_call_that_leaves_an_empty_valid_time_is_refused() {
     assert!(w.borrowed().await.is_empty());
 }
 
+/// One more supplier of a bound is not judged again (#626), and no other
+/// borrowed bound is taken for one: neither the other side of the same
+/// Contribution at the instant, nor the instant on another Contribution. Each
+/// would leave no time, and is refused.
+#[tokio::test]
+async fn a_borrow_at_an_instant_borrowed_elsewhere_is_still_judged() {
+    let w = World::new().await;
+    let (e1, e2, e3) = (
+        w.episode(2019, 0).await,
+        w.episode(2020, 0).await,
+        w.episode(2021, 0).await,
+    );
+    let edge = w.edge(e1, span(Some(2019), Some(2021))).await;
+    let v = w.version(edge, 2020).await;
+    // The start and the end of one write, both borrowed from the start.
+    let message = refusal(
+        w.borrowing(
+            edge,
+            e2,
+            (None, None),
+            json!({ "from": side(v, "from"), "to": side(v, "from") }),
+        )
+        .await,
+    );
+    assert!(message.contains("is empty"), "{message}");
+    // A repeat borrows the start. Another write then states an end at that
+    // instant and borrows its start there too.
+    w.repeat(edge, e2, 2020).await;
+    let v = w.version(edge, 2020).await;
+    let message = refusal(
+        w.borrowing(
+            edge,
+            e3,
+            (None, Some(2019)),
+            json!({ "from": side(v, "from") }),
+        )
+        .await,
+    );
+    assert!(message.contains("is empty"), "{message}");
+}
+
 fn day(y: i16) -> Bound {
     Bound::Period {
         at: at(y),
@@ -3705,6 +3746,54 @@ async fn a_retracted_episode_that_states_a_borrowed_bound_supplies_nothing() {
     w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
         .await;
     assert_eq!(w.borrowed().await, [(e1, "from".to_owned())]);
+}
+
+/// An Episode Retraction stops only its own Episode's supply: with another
+/// Episode of the Tenant retracted, a later statement still supplies.
+#[tokio::test]
+async fn a_retraction_of_another_episode_stops_no_later_supplier() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let other = w.episode(2018, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    w.undo(other, false).await;
+    w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+        .await;
+    w.undo(e1, true).await;
+    assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));
+    assert_eq!(w.borrowed().await, [(e3, "from".to_owned())]);
+}
+
+/// An Episode that states a borrowed instant twice, at one precision, gains
+/// one borrowed bound.
+#[tokio::test]
+async fn an_episode_that_states_a_borrowed_bound_twice_supplies_it_once() {
+    let w = World::new().await;
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2021, 0).await;
+    let e3 = w.episode(2023, 0).await;
+    let edge = w.edge(e1, span(Some(2019), None)).await;
+    w.repeat(edge, e2, 2020).await;
+    let admin = w.db.admin().await;
+    let mut counts = Vec::new();
+    for _ in 0..2 {
+        w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
+            .await;
+        let rows = admin
+            .query_typed(
+                "select count(*) from gnomon.bound_statement where borrowed and episode_id = $1",
+                &[(&e3.0, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        counts.push(rows[0].get::<_, i64>(0));
+    }
+    // One for each Contribution of the repeat.
+    assert!(counts[0] > 0, "{counts:?}");
+    assert_eq!(counts[1], counts[0]);
 }
 
 /// A statement that moves a borrowed bound to another instant states that one

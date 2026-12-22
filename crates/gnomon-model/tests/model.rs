@@ -2022,3 +2022,21 @@ fn an_end_of_validity_at_a_borrowed_end_supplies_it() {
     let both = Erased::default().erase_episode(0).erase_episode(2);
     assert_eq!(read_at(&c, &stored(&c), &both, 4, 0, 9), [(Name, "a")]);
 }
+
+/// An Episode that states both borrowed bounds of a Contribution supplies
+/// each, its start and its end apart.
+#[test]
+fn an_episode_that_states_both_borrowed_bounds_supplies_each() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(2), Some(8), A)]),
+            repeat(1, 6, None, None),
+            Tx::Writes(vec![write(0, 2, Some(2), Some(8), &[(Aliases, Some("x"))])]),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, true]);
+    assert_eq!(read_erased(&c, 3, 7, 0), [(Name, "a"), (Aliases, "x")]);
+    assert_eq!(read_erased(&c, 3, 1, 0), []);
+    assert_eq!(read_erased(&c, 3, 9, 0), []);
+}
