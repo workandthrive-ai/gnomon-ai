@@ -23,7 +23,10 @@
 //!   Episode did not state it, so an Erasure or a Retract Episode of every
 //!   Episode that did leaves the new Edge without an end. An end the Episode
 //!   stated itself is its own. An Episode that later states `F` for the
-//!   candidate does not become a supplier of the new Edge's end.
+//!   candidate does not become a supplier of the new Edge's end. When the
+//!   statement repeats an Edge the graph already holds, that Edge ends at `F`
+//!   by a bound statement of this Episode, which outlasts the Episodes that
+//!   stated `F`: a gap ADR-0058 records.
 //!   When `T` is `F` or `E` or after `E`, nothing is written.
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
 //!   share, which is from the later start to the earlier end. It writes

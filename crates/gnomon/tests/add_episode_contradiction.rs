@@ -1153,6 +1153,40 @@ async fn an_older_edge_stays_ended_while_another_episode_states_the_start_it_bor
     assert_eq!(held.to, Bound::Unknown, "no Episode states it now");
 }
 
+/// A gap ADR-0058 leaves open: a repeat of an Edge that is the older of two
+/// states the end it was given as its own. Sam owns Acme from 2023, as one
+/// Episode stated, and Jo from 2024, as `old` stated. A later Episode says
+/// again that Sam owned it, and the model labels Jo's Edge
+/// `contradicts_and_ended`, so Sam's Edge ends where Jo's Version starts. That
+/// end is a bound statement of the later Episode, not a borrowed one, so it
+/// stays when no Episode states 2024 any more. A new Edge loses it, as
+/// `an_older_edge_borrows_its_end_from_the_episode_that_stated_the_start_of_the_other_edge`
+/// shows. A change that closes the gap changes the last two assertions.
+#[tokio::test]
+async fn a_repeated_older_edge_keeps_the_end_it_took_from_an_episode_that_is_gone() {
+    for erase in [true, false] {
+        let w = World::new().await;
+        let b = owned_since(&w, ValidTime::since_bound(year(2024))).await;
+        let mut first = Script::new("unrelated");
+        first.valid_from = ("2023", "year");
+        let sams = run(&w, &first.arc(), &defaults(), "Sam owns Acme since 2023.").await;
+        let sams = written(&sams).edges[0].0;
+        assert_ne!(sams, b.owns);
+        let mut again = Script::new("contradicts_and_ended");
+        again.valid_from = ("2023", "year");
+        let result = run(&w, &again.arc(), &defaults(), "Sam owned Acme from 2023.").await;
+        assert_eq!(written(&result).edges[0].0, sams, "a repeat");
+        let held = valid_time_at(&w, sams, at(2023, 7, 1)).await;
+        assert_eq!(held.to, year(2024), "erase: {erase}");
+
+        undo(&w, b.old, erase).await;
+
+        let held = valid_time_at(&w, sams, at(2023, 7, 1)).await;
+        assert_eq!(held.to, year(2024), "erase: {erase}");
+        assert!(!holds(&w, sams, at(2024, 2, 1)).await, "erase: {erase}");
+    }
+}
+
 /// The Correction a `contradicts_and_wrong` Episode writes to Jo's Edge: the
 /// Valid time it lists, by what the Episode `old` stated and what the new Edge
 /// states (`from` and `to`).
