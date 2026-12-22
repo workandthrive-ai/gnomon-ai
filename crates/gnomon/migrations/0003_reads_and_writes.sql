@@ -1291,38 +1291,46 @@ create function gnomon.admit_write(
   $$;
 
 -- The Retractions of a Node or an Edge that have nothing left to retract by
--- `p_at`: every Episode that cited the Version each one names, as
+-- `p_at`: every Episode behind the Version each one names, as
 -- `gnomon.retracted_version_episode` records them, is retracted by then. Such
 -- a Retraction counts for nothing (ADR-0058): its Contributions count in no
 -- merge, hold no group of bound statements, take no new one and supply no
 -- borrowed bound. That is how the Node or Edge reads once an Erasure of those
 -- Episodes has deleted it (see 0005).
+--
+-- Every merge calls it, and few Nodes have a Retraction. In plpgsql a session
+-- keeps its plan, where a SQL function that sets `search_path` is planned
+-- again in each transaction, which took longer than the look-up itself (#623).
 create function gnomon.retractions_with_nothing_left(
   p_tenant_id uuid,
   p_scope text,
   p_id uuid,
   p_at timestamptz
 ) returns bigint[]
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select coalesce(array_agg(s.id), '{}')
-    from gnomon.statement s
-    -- An Episode behind the Version it retracts that still stands. Keyed
-    -- lateral lookups, which the planner does not turn into a join over the
-    -- whole of either table.
-    left join lateral (
-      select v.episode_id from gnomon.retracted_version_episode v
+  begin
+    return (
+      select coalesce(array_agg(s.id), '{}')
+      from gnomon.statement s
+      -- An Episode behind the Version it retracts that still stands. Keyed
+      -- lateral lookups, which the planner does not turn into a join over the
+      -- whole of either table.
       left join lateral (
-        select true as retracted from gnomon.episode_retraction r
-        where r.tenant_id = v.tenant_id and r.episode_id = v.episode_id
-          and r.recorded_at <= p_at
-        offset 0
-      ) r on true
-      where v.tenant_id = s.tenant_id and v.statement_id = s.id and r.retracted is null
-      limit 1
-    ) standing on true
-    where s.tenant_id = p_tenant_id and s.scope = p_scope and s.versioned_id = p_id
-      and s.kind = 'retraction' and standing.episode_id is null
+        select v.episode_id from gnomon.retracted_version_episode v
+        left join lateral (
+          select true as retracted from gnomon.episode_retraction r
+          where r.tenant_id = v.tenant_id and r.episode_id = v.episode_id
+            and r.recorded_at <= p_at
+          offset 0
+        ) r on true
+        where v.tenant_id = s.tenant_id and v.statement_id = s.id and r.retracted is null
+        limit 1
+      ) standing on true
+      where s.tenant_id = p_tenant_id and s.scope = p_scope and s.versioned_id = p_id
+        and s.kind = 'retraction' and standing.episode_id is null
+    );
+  end
   $$;
 
 -- The groups of bound statements about a Node's or an Edge's Contributions
