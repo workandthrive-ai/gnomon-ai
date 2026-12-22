@@ -7,9 +7,10 @@
 //! An End of validity borrows the end of the Version it ends with no call of
 //! the caller's, so its tests, which come next, use the Store's own calls.
 //! The tests of a Correction that borrows (#624), which calls
-//! `gnomon.correct_edge_borrowing`, follow. Those of a later supplier (#626),
-//! an Episode that states a borrowed instant after it was borrowed, end the
-//! file.
+//! `gnomon.correct_edge_borrowing`, follow, and then those of a Retraction,
+//! which borrows both bounds of its Version (#623), and of a later supplier
+//! (#626), an Episode that states a borrowed instant after it was borrowed.
+//! Tests of two of these writes at once end the file.
 
 #![allow(clippy::unwrap_used)]
 
@@ -4226,4 +4227,342 @@ async fn a_later_supplier_of_a_node_holds_in_every_order_of_undoing() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Two of the writes that borrow at once. Each test takes one history through
+// every order of undoing three of its Episodes, by Erasure, by Retract Episode
+// and by both in turn, under latest-wins and ranked merge.
+
+impl World {
+    /// Writes "works at" from `from` to `to`, as one period of the Edge.
+    async fn stint(&self, edge: EdgeId, episode: EpisodeId, from: i16, to: Option<i16>) {
+        self.caller()
+            .write_edge(
+                self.tenant,
+                edge,
+                &Patch::new(episode, span(Some(from), to), verb("works at")),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A Retraction of the Version the Edge has at the start of `year`.
+    async fn retract_edge(&self, edge: EdgeId, episode: EpisodeId, year: i16) {
+        let version = self.version(edge, year).await;
+        self.caller()
+            .retract_edge_version(self.tenant, edge, &Retraction { episode, version })
+            .await
+            .unwrap();
+    }
+
+    /// The years, of those given, at which the Node holds a Version.
+    async fn node_holds(&self, node: NodeId, years: &[i16]) -> Vec<i16> {
+        let names = self.names(node, years).await;
+        let held = names.into_iter().filter(|(_, name)| name.is_some());
+        held.map(|(y, _)| y).collect()
+    }
+}
+
+/// Builds a history with `build`, which gets the Edge Kind and the Node Kind
+/// to use, and undoes its three Episodes in every order. `read` gives what it
+/// reads as, which must be what `expected` gives for the Episodes that stand,
+/// before the first undoing and after each.
+async fn in_every_order<T, R: PartialEq + std::fmt::Debug>(
+    build: impl AsyncFn(&World, &str, &str) -> ([EpisodeId; 3], T),
+    read: impl AsyncFn(&World, &T) -> R,
+    expected: impl Fn([bool; 3]) -> R,
+) {
+    let w = World::new().await;
+    w.ranked_kind().await;
+    w.ranked_node_kind("person").await;
+    for (edge_kind, node_kind) in [(ROOT_EDGE_KIND, ROOT_NODE_KIND), ("employs", "person")] {
+        for order in ORDERS {
+            for undoing in UNDOINGS {
+                let why = format!("{edge_kind}, {order:?}, erase: {undoing:?}");
+                let (episodes, of) = build(&w, edge_kind, node_kind).await;
+                let mut stands = [true; 3];
+                assert_eq!(read(&w, &of).await, expected(stands), "{why}, at first");
+                for (gone, erase) in order.into_iter().zip(undoing) {
+                    w.undo(episodes[gone], erase).await;
+                    stands[gone] = false;
+                    assert_eq!(read(&w, &of).await, expected(stands), "{why}, after {gone}");
+                }
+            }
+        }
+    }
+}
+
+/// Whether `year` lies in a period that ends at `to`, or has no end.
+fn within(year: i16, from: i16, to: Option<i16>) -> bool {
+    year >= from && to.is_none_or(|to| year < to)
+}
+
+/// A Retraction and a later supplier of one of its bounds. E0, which stands
+/// throughout, states 2015 to 2022 and 2027 to 2030, and E1 states 2019 to
+/// 2025, so one Version runs from 2015 to 2025. E2 retracts it and borrows its
+/// start from E0 and its end from E1. E3, older than E2, then states another
+/// period from 2025, and so supplies the Retraction's end. The Retraction
+/// stands for E0, ends at 2025 while E1 or E3 stands, and has no end after.
+fn retracted_with_a_later_supplier(years: &[i16], [e1, e2, e3]: [bool; 3]) -> Vec<i16> {
+    let end = (e1 || e3).then_some(2025);
+    let held = years.iter().copied().filter(|&y| {
+        let stated = within(y, 2015, Some(2022))
+            || within(y, 2027, Some(2030))
+            || e1 && within(y, 2019, Some(2025))
+            || e3 && within(y, 2025, Some(2026));
+        stated && !(e2 && within(y, 2015, end))
+    });
+    held.collect()
+}
+
+#[tokio::test]
+async fn a_retraction_of_an_edge_keeps_a_bound_a_later_episode_states_in_every_order() {
+    const AT: [i16; 6] = [2014, 2016, 2020, 2023, 2025, 2028];
+    in_every_order(
+        async |w, kind, _| {
+            let e0 = w.episode(2010, 0).await;
+            let e1 = w.episode(2019, 5).await;
+            let e2 = w.episode(2021, 5).await;
+            let e3 = w.episode(2012, 0).await;
+            let edge = w.edge_of(kind, e0, span(Some(2015), Some(2022))).await;
+            w.stint(edge, e0, 2027, Some(2030)).await;
+            w.stint(edge, e1, 2019, Some(2025)).await;
+            w.retract_edge(edge, e2, 2020).await;
+            w.stint(edge, e3, 2025, Some(2026)).await;
+            ([e1, e2, e3], edge)
+        },
+        async |w, &edge| w.holds(edge, &AT).await,
+        |stands| retracted_with_a_later_supplier(&AT, stands),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_retraction_of_a_node_keeps_a_bound_a_later_episode_states_in_every_order() {
+    const AT: [i16; 6] = [2014, 2016, 2020, 2023, 2025, 2028];
+    in_every_order(
+        async |w, _, kind| {
+            let e0 = w.episode(2010, 0).await;
+            let e1 = w.episode(2019, 5).await;
+            let e2 = w.episode(2021, 5).await;
+            let e3 = w.episode(2012, 0).await;
+            let node = w
+                .named_of(kind, e0, span(Some(2015), Some(2022)), "one")
+                .await;
+            for (episode, from, to) in [(e0, 2027, 2030), (e1, 2019, 2025)] {
+                w.write_name(node, episode, span(Some(from), Some(to)), "one")
+                    .await;
+            }
+            w.retract_node(node, e2, 2020).await;
+            w.write_name(node, e3, span(Some(2025), Some(2026)), "one")
+                .await;
+            ([e1, e2, e3], node)
+        },
+        async |w, &node| w.node_holds(node, &AT).await,
+        |stands| retracted_with_a_later_supplier(&AT, stands),
+    )
+    .await;
+}
+
+/// A Correction clipped to a bound an End of validity borrowed. E1 states 2012
+/// to 2030 and E2 ends it at 2015, so E2's ending borrows 2030. E0, older than
+/// both and never undone, states 2012 to 2040, which shows from 2030. E3
+/// corrects that Version from 2028 to 2035 and is clipped to its start, so it
+/// borrows 2030 from E1 too. Without E1 the ending has no end, and the
+/// Correction starts at 2028, where E3 stated.
+#[tokio::test]
+async fn a_correction_clipped_to_a_bound_an_ending_borrowed_holds_in_every_order() {
+    const AT: [i16; 6] = [2011, 2013, 2020, 2029, 2032, 2037];
+    in_every_order(
+        async |w, kind, _| {
+            let e0 = w.episode(2005, 0).await;
+            let e1 = w.episode(2010, 5).await;
+            let e2 = w.episode(2015, 5).await;
+            let e3 = w.episode(2020, 5).await;
+            let edge = w.edge_of(kind, e1, span(Some(2012), Some(2030))).await;
+            w.end_edge(edge, e2, 2015).await;
+            w.stint(edge, e0, 2012, Some(2040)).await;
+            let v = w.version(edge, 2032).await;
+            w.correcting(
+                edge,
+                e3,
+                (Some(2028), Some(2035)),
+                json!({ "from": side(v, "from") }),
+            )
+            .await
+            .unwrap();
+            ([e1, e2, e3], edge)
+        },
+        async |w, &edge| w.holds(edge, &AT).await,
+        |[e1, e2, e3]| {
+            let ending = e1.then_some(2030);
+            let correction = if e1 { 2030 } else { 2028 };
+            let held = AT.into_iter().filter(|&y| {
+                within(y, 2012, Some(2040))
+                    && !(e2 && within(y, 2015, ending))
+                    && !(e3 && within(y, correction, Some(2035)))
+            });
+            held.collect()
+        },
+    )
+    .await;
+}
+
+/// A Correction and a later supplier of one of the bounds it borrowed. E1
+/// states 2015 to 2025, and E0, which stands throughout, 2010 to 2012 and 2027
+/// to 2030. E2 corrects E1's Version from 2011 to 2028 and borrows both its
+/// bounds. E3, older than E2, then states a period from 2025, and so supplies
+/// the Correction's end. The Correction ends at 2025 while E1 or E3 stands and
+/// at 2028, which E2 stated, after. Its start has only E1 to supply it.
+#[tokio::test]
+async fn a_correction_keeps_a_bound_a_later_episode_states_in_every_order() {
+    const AT: [i16; 5] = [2010, 2011, 2020, 2025, 2027];
+    in_every_order(
+        async |w, kind, _| {
+            let e0 = w.episode(2005, 0).await;
+            let e1 = w.episode(2010, 5).await;
+            let e2 = w.episode(2021, 5).await;
+            let e3 = w.episode(2012, 0).await;
+            let edge = w.edge_of(kind, e0, span(Some(2010), Some(2012))).await;
+            w.stint(edge, e0, 2027, Some(2030)).await;
+            w.stint(edge, e1, 2015, Some(2025)).await;
+            let v = w.version(edge, 2020).await;
+            w.correcting(
+                edge,
+                e2,
+                (Some(2011), Some(2028)),
+                json!({ "from": side(v, "from"), "to": side(v, "to") }),
+            )
+            .await
+            .unwrap();
+            w.stint(edge, e3, 2025, Some(2026)).await;
+            ([e1, e2, e3], edge)
+        },
+        async |w, &edge| w.holds(edge, &AT).await,
+        |[e1, e2, e3]| {
+            let from = if e1 { 2015 } else { 2011 };
+            let to = if e1 || e3 { 2025 } else { 2028 };
+            let held = AT.into_iter().filter(|&y| {
+                let stated = within(y, 2010, Some(2012))
+                    || within(y, 2027, Some(2030))
+                    || e1 && within(y, 2015, Some(2025))
+                    || e3 && within(y, 2025, Some(2026));
+                stated && !(e2 && within(y, from, Some(to)))
+            });
+            held.collect()
+        },
+    )
+    .await;
+}
+
+/// Edge A from 2024, as `e1` states, and Edge B from 2016, as `e2` states,
+/// which is older than A and borrows its end from A's start.
+async fn an_older_edge(w: &World, kind: &str, e1: EpisodeId, e2: EpisodeId) -> (EdgeId, EdgeId) {
+    let e0 = w.episode(2000, 0).await;
+    let a = w.edge_of(kind, e1, span(Some(2024), None)).await;
+    let b = w.edge_of(kind, e0, span(Some(1990), Some(1991))).await;
+    let v = w.version(a, 2025).await;
+    w.borrowing(b, e2, (Some(2016), None), json!({ "to": side(v, "from") }))
+        .await
+        .unwrap();
+    (a, b)
+}
+
+/// A repeat of an Edge that is older than another, which borrowed its end
+/// there. E3 repeats Edge B and states no bound, so it borrows the start from
+/// E2, and the end from E1 through E2's borrowed bound. E3's part keeps the
+/// end after E2 is gone, and loses it with E1.
+#[tokio::test]
+async fn a_repeat_of_an_edge_that_ends_at_anothers_start_holds_in_every_order() {
+    const AT: [i16; 3] = [2012, 2020, 2026];
+    in_every_order(
+        async |w, kind, _| {
+            let e1 = w.episode(2019, 0).await;
+            let e2 = w.episode(2020, 0).await;
+            let e3 = w.episode(2021, 0).await;
+            let (_, b) = an_older_edge(w, kind, e1, e2).await;
+            w.repeat(b, e3, 2020).await;
+            ([e1, e2, e3], b)
+        },
+        async |w, &b| w.holds(b, &AT).await,
+        |[e1, e2, e3]| {
+            let end = e1.then_some(2024);
+            let start = if e2 { 2016 } else { i16::MIN };
+            let held = AT
+                .into_iter()
+                .filter(|&y| e2 && within(y, 2016, end) || e3 && within(y, start, end));
+            held.collect()
+        },
+    )
+    .await;
+}
+
+/// A repeat of the Edge whose start another Edge borrowed. E3 repeats Edge A,
+/// and states the start 2024 itself or borrows it from E1. A keeps its start
+/// while an Episode that stated it stands. Edge B has its end while E1 does:
+/// E3's later statement about A does not supply it (ADR-0058).
+#[tokio::test]
+async fn a_repeat_of_the_edge_another_ends_at_holds_in_every_order() {
+    const AT: [i16; 3] = [2012, 2020, 2026];
+    for states in [false, true] {
+        in_every_order(
+            async |w, kind, _| {
+                let e1 = w.episode(2019, 0).await;
+                let e2 = w.episode(2020, 0).await;
+                let e3 = w.episode(2021, 0).await;
+                let edges = an_older_edge(w, kind, e1, e2).await;
+                if states {
+                    w.stint(edges.0, e3, 2024, None).await;
+                } else {
+                    w.repeat(edges.0, e3, 2025).await;
+                }
+                ([e1, e2, e3], edges)
+            },
+            async |w, &(a, b)| (w.holds(a, &AT).await, w.holds(b, &AT).await),
+            |[e1, e2, e3]| {
+                let start = if e1 || states { 2024 } else { i16::MIN };
+                let end = e1.then_some(2024);
+                let a = |&y: &i16| e1 && y >= 2024 || e3 && y >= start;
+                let b = |&y: &i16| e2 && within(y, 2016, end);
+                (
+                    AT.into_iter().filter(a).collect::<Vec<_>>(),
+                    AT.into_iter().filter(b).collect::<Vec<_>>(),
+                )
+            },
+        )
+        .await;
+    }
+}
+
+/// A Retraction of an Edge that is older than another. E3 retracts Edge B's
+/// Version, and borrows its start from E2 and its end from E1, which stated it
+/// for Edge A. E0, older than all, states 2026 to 2030 for B. Without E1 the
+/// Retraction has no end and hides that period too, and without E2 it has
+/// nothing left to retract and counts for nothing, whether or not E1 stands.
+#[tokio::test]
+async fn a_retraction_of_an_edge_that_ends_at_anothers_start_holds_in_every_order() {
+    const AT: [i16; 4] = [2012, 2020, 2025, 2027];
+    in_every_order(
+        async |w, kind, _| {
+            let e0 = w.episode(2005, 0).await;
+            let e1 = w.episode(2019, 0).await;
+            let e2 = w.episode(2020, 0).await;
+            let e3 = w.episode(2021, 0).await;
+            let (_, b) = an_older_edge(w, kind, e1, e2).await;
+            w.stint(b, e0, 2026, Some(2030)).await;
+            w.retract_edge(b, e3, 2020).await;
+            ([e1, e2, e3], b)
+        },
+        async |w, &b| w.holds(b, &AT).await,
+        |[e1, e2, e3]| {
+            let end = e1.then_some(2024);
+            let held = AT.into_iter().filter(|&y| {
+                let stated = e2 && within(y, 2016, end) || within(y, 2026, Some(2030));
+                stated && !(e2 && e3 && within(y, 2016, end))
+            });
+            held.collect()
+        },
+    )
+    .await;
 }
