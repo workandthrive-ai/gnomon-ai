@@ -68,6 +68,26 @@ struct World {
     raw: tokio_postgres::Client,
 }
 
+/// A connection as a caller of the Scope, for calls through SQL.
+async fn caller_connection(db: &TestDb, tenant: TenantId) -> tokio_postgres::Client {
+    let raw = db.admin().await;
+    let claims = json!({
+        "role": "authenticated",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] }
+    })
+    .to_string();
+    raw.batch_execute("set role authenticated; set timezone = 'UTC'")
+        .await
+        .unwrap();
+    raw.query_typed(
+        "select set_config('request.jwt.claims', $1, false)",
+        &[(&claims, Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    raw
+}
+
 impl World {
     async fn new() -> World {
         let db = TestDb::migrated().await;
@@ -77,21 +97,7 @@ impl World {
             .await
             .unwrap();
         let tenant = support::tenant();
-        let raw = db.admin().await;
-        let claims = json!({
-            "role": "authenticated",
-            "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] }
-        })
-        .to_string();
-        raw.batch_execute("set role authenticated; set timezone = 'UTC'")
-            .await
-            .unwrap();
-        raw.query_typed(
-            "select set_config('request.jwt.claims', $1, false)",
-            &[(&claims, Type::TEXT)],
-        )
-        .await
-        .unwrap();
+        let raw = caller_connection(&db, tenant).await;
         World {
             db,
             store,
@@ -1721,6 +1727,153 @@ async fn a_new_edge_cannot_borrow_from_a_version_of_another_scope() {
         .await
         .unwrap_err();
     assert!(matches!(err, gnomon::Error::InvalidWrite(_)), "{err:?}");
+    assert!(w.borrowed().await.is_empty());
+}
+
+/// The error code a call got.
+fn code(result: Result<(), tokio_postgres::Error>) -> String {
+    let err = result.unwrap_err();
+    err.code().expect("a database error").code().to_owned()
+}
+
+/// Edge A from 2019, which `e1` and `e3` both state, and Edge B from 2016,
+/// which `e2` states.
+async fn two_edges(w: &World) -> (EdgeId, EdgeId, [EpisodeId; 3]) {
+    let e1 = w.episode(2019, 0).await;
+    let e2 = w.episode(2020, 0).await;
+    let e3 = w.episode(2018, 0).await;
+    let a = w.edge(e1, span(Some(2019), None)).await;
+    w.caller()
+        .write_edge(
+            w.tenant,
+            a,
+            &Patch::new(e3, span(Some(2019), None), verb("works at")),
+        )
+        .await
+        .unwrap();
+    let b = w.edge(e2, span(Some(2016), None)).await;
+    (a, b, [e1, e2, e3])
+}
+
+/// A transaction borrows from Edge A's Version for a write to Edge B, and
+/// another transaction that started later wrote A first. The borrow judges
+/// A by what it held when the transaction started, so it is refused as a
+/// write to A would be: with a serialization failure, which the caller runs
+/// again, and not as an invalid write, which it would drop (#266).
+#[tokio::test]
+async fn a_borrow_from_another_edge_a_later_transaction_wrote_is_run_again() {
+    for retract in [false, true] {
+        let w = World::new().await;
+        let (a, b, [e1, e2, e3]) = two_edges(&w).await;
+        w.raw.batch_execute("begin").await.unwrap();
+        if retract {
+            // A keeps its start: `e3` states it too.
+            w.undo(e1, false).await;
+        } else {
+            w.state(a, e3, BoundSide::Start, Bound::At(at(2018))).await;
+        }
+        let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
+
+        let refused = w.borrowing(b, e2, (Some(2016), None), borrow.clone()).await;
+
+        assert_eq!(code(refused), "40001", "retract: {retract}");
+        w.raw.batch_execute("rollback").await.unwrap();
+
+        // Run again, the call sees the other write and succeeds.
+        w.borrowing(b, e2, (Some(2016), None), borrow)
+            .await
+            .unwrap();
+        let supplier = [e3];
+        assert_eq!(
+            w.borrowed().await,
+            supplier.map(|e| (e, "to".to_owned())),
+            "retract: {retract}"
+        );
+    }
+}
+
+/// How many sessions of the test's database wait for an advisory lock.
+async fn waiting(w: &World) -> i64 {
+    w.db.admin()
+        .await
+        .query_typed(
+            "select count(*) from pg_locks l join pg_database d on d.oid = l.database
+             where l.locktype = 'advisory' and not l.granted and d.datname = current_database()",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0)
+}
+
+/// Waits until a session waits for an advisory lock.
+async fn until_one_waits(w: &World) {
+    for _ in 0..200 {
+        if waiting(w).await > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no session waits for an advisory lock");
+}
+
+/// A Retract Episode of the supplier that arrives while the borrow is not yet
+/// committed waits for it, and then recomputes the Edge that borrowed too. So
+/// neither is refused, and the borrowed end does not outlast its supplier.
+#[tokio::test]
+async fn a_retract_episode_of_the_supplier_waits_for_a_borrow_from_its_edge() {
+    let w = World::new().await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let a = w.edge(e1, span(Some(2019), None)).await;
+    let b = w.edge(e2, span(Some(2016), Some(2017))).await;
+    let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
+    w.raw.batch_execute("begin").await.unwrap();
+    w.borrowing(b, e2, (Some(2016), None), borrow)
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    let retract = caller.retract_episode(w.tenant, e1);
+    let commit = async {
+        until_one_waits(&w).await;
+        w.raw.batch_execute("commit").await.unwrap();
+    };
+    let (retracted, ()) = tokio::join!(retract, commit);
+    retracted.unwrap();
+
+    assert_eq!(w.holds(a, &YEARS).await, Vec::<i16>::new());
+    assert_eq!(w.holds(b, &YEARS).await, YEARS);
+}
+
+/// An Erasure that holds the source Edge's lock deletes the Version while the
+/// borrow waits for it. The Version was there when the call looked, so the
+/// caller runs the transaction again and reads the Edge as it is then.
+#[tokio::test]
+async fn a_borrow_whose_source_an_erasure_deletes_while_it_waits_is_run_again() {
+    let w = World::new().await;
+    w.db.grant_erasure("authenticated").await;
+    let (e1, e2) = (w.episode(2019, 0).await, w.episode(2020, 0).await);
+    let a = w.edge(e1, span(Some(2019), None)).await;
+    let b = w.edge(e2, span(Some(2016), None)).await;
+    let borrow = json!({ "to": side(w.version(a, 2020).await, "from") });
+    let eraser = caller_connection(&w.db, w.tenant).await;
+    eraser.batch_execute("begin").await.unwrap();
+    eraser
+        .query_typed(
+            "select from gnomon.erase_episode($1, $2)",
+            &[(&w.tenant.0, Type::UUID), (&e1.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+
+    let write = w.borrowing(b, e2, (Some(2016), None), borrow);
+    let commit = async {
+        until_one_waits(&w).await;
+        eraser.batch_execute("commit").await.unwrap();
+    };
+    let (refused, ()) = tokio::join!(write, commit);
+
+    assert_eq!(code(refused), "40001");
     assert!(w.borrowed().await.is_empty());
 }
 

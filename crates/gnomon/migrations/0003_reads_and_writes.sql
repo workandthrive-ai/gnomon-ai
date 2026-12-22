@@ -2522,6 +2522,37 @@ create function gnomon.write_patch_as(
         raise exception using errcode = '9GW01',
           message = 'a borrowed bound is {"from" or "to": {"version": id, "side": "from" or "to"}}';
       end if;
+      -- A Version of another Node or Edge is read under that one's lock, and
+      -- the write is refused as a write to it would be when another transaction
+      -- wrote it since this one started (`gnomon.refuse_overtaken_write`): the
+      -- suppliers are judged by what this transaction can count, so without
+      -- the refusal the call would refuse an overtaken write as invalid, or
+      -- name an Episode retracted since (#266). Holding the lock, a Retract
+      -- Episode or an Erasure of a supplier waits for this write, and then
+      -- finds what it borrowed. A Version that was current before the wait and
+      -- is not after it is one an Erasure deleted or closed meanwhile, which
+      -- that refusal does not see.
+      for step in
+        select x.versioned_id as id, x.edge_id is not null as is_edge,
+               array_agg(x.id) filter (where x.recorded_to = 'infinity') as current_versions
+        from gnomon.version x
+        where x.tenant_id = p_tenant_id and x.scope = v_scope and x.versioned_id <> p_id
+          and x.id in ((p_borrow -> 'from' ->> 'version')::uuid,
+                       (p_borrow -> 'to' ->> 'version')::uuid)
+        group by 1, 2
+        order by 1
+      loop
+        perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, step.id));
+        perform gnomon.refuse_overtaken_write(p_tenant_id, v_scope, step.id, step.is_edge);
+        if (select count(*) from gnomon.version x
+            where x.tenant_id = p_tenant_id and x.id = any (step.current_versions)
+              and x.recorded_to = 'infinity') < cardinality(step.current_versions)
+        then
+          raise exception using errcode = 'serialization_failure',
+            message = format('an Erasure replaced a Version of %s %s first; retry the write',
+                             case when step.is_edge then 'Edge' else 'Node' end, step.id);
+        end if;
+      end loop;
       select case p_borrow -> 'from' ->> 'side' when 'from' then x.valid_from else x.valid_to end,
              x.versioned_id
         into v_from_at, v_from_source
@@ -2689,9 +2720,12 @@ create function gnomon.write_edge(
 -- borrowed bound for each, so erasing or retracting every one of them leaves
 -- the bound unstated. A side the patch states itself is its own, stored on
 -- the write's Contributions, and is not borrowed. A Version side that is
--- unknown leaves nothing to borrow, whichever side takes it. It refuses a side that is neither "from"
--- nor "to", a Version that is not a current Version of the Scope, a bound
--- that no Episode states and a Valid time that is empty.
+-- unknown leaves nothing to borrow, whichever side takes it. It refuses a side
+-- that is neither "from" nor "to", a Version that is not a current Version of
+-- the Scope, a bound that no Episode states and a Valid time that is empty. A
+-- Version of another Edge or Node is read under that one's lock, and the call
+-- fails with a serialization failure, to run again, when a later transaction
+-- wrote that one first.
 create function gnomon.write_edge_borrowing(
   p_tenant_id uuid,
   p_edge_id uuid,
