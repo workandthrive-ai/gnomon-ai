@@ -753,9 +753,9 @@ async fn load_other_episodes(w: &World, n: i32) {
 /// in two groups, of three Episodes, among thousands of bound statements,
 /// Contributions, Episodes and retractions of other Nodes. The bound
 /// statements come through the index on the Node's ID, three entries of it,
-/// and each statement's Contribution, Episodes and retractions by key, one
-/// probe for each row it names, so the cost grows with the Node's own bound
-/// statements and no table is scanned, though the planner is pushed off
+/// and each statement's Contribution, Episodes and retractions by key, at most
+/// one probe for each row it names, so the cost grows with the Node's own
+/// bound statements and no table is scanned, though the planner is pushed off
 /// nested loops. No timing is asserted.
 #[tokio::test]
 async fn the_held_groups_of_a_node_read_its_bound_statements_and_what_they_name_by_key() {
@@ -806,14 +806,15 @@ async fn the_held_groups_of_a_node_read_its_bound_statements_and_what_they_name_
 
     // The table, the index scans the call makes of it and the entries they
     // read. The statements are 3 rows. Each names a Contribution (3 probes),
-    // its own Episode and its Contribution's (6), and the retraction of each
-    // of those (6 probes, which find none: no Episode of the Node is
-    // retracted).
+    // its own Episode and its Contribution's, and the retraction of each of
+    // those (which find none: no Episode of the Node is retracted). Two of the
+    // Contributions are of one Episode, whose Authority and retraction the
+    // plan looks up once (`Memoize`), so each takes 5 probes and not 6.
     let expected = [
         ("gnomon.bound_statement", 1, 3),
         ("gnomon.contribution", 3, 3),
-        ("gnomon.episode", 6, 6),
-        ("gnomon.episode_retraction", 6, 0),
+        ("gnomon.episode", 5, 5),
+        ("gnomon.episode_retraction", 5, 0),
     ];
     // As the role the write functions run as, under the caller's claims.
     let mut client = w.db.admin().await;

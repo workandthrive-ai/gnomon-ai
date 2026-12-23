@@ -272,8 +272,8 @@ fn group_lacks_authority(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize)
 /// Authority. Under the ranked merge it records, a statement is held for
 /// Authority when its Episode's Authority is below that of the Contribution's
 /// Episode, or its group is. A statement held for Authority chooses no rule
-/// (ADR-0055), and one held for a lost bound ([`groups_held_for_a_bound`])
-/// still does.
+/// (ADR-0055), and one held for what would become of its bounds
+/// ([`groups_held_for_a_bound`]) still does.
 fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundStatement> {
     s.bounds
         .iter()
@@ -292,23 +292,77 @@ fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundS
 }
 
 /// The groups of bound statements, by the transaction that stored them, that
-/// a read after `k` transactions holds whole because a row of the group is
-/// not the statement taken for the bound it names (ADR-0008, #576).
-///
-/// Groups are resolved from the top of the merge order down: a group counts
-/// only if each of its rows is taken once the groups above it that count are
-/// in place. That is the same as holding the highest group that has a row not
-/// taken, and again, until no group does, so a group that loses a bound to a
-/// higher group does not hold the lower group that shares another bound with
-/// it. A group recorded under latest-wins is never held.
+/// a read after `k` transactions holds whole for what would become of their
+/// bounds (ADR-0008, #576, #577): a ranked group of which a row is not the
+/// statement taken for the bound it names, and a group of either rule that
+/// would leave a Contribution with no Valid time.
 pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<usize> {
+    resolve(c, s, er, k).0
+}
+
+/// Those of [`groups_held_for_a_bound`] held so that no Contribution is left
+/// with no Valid time (#577).
+pub fn groups_held_for_an_empty_valid_time(
+    c: &Case,
+    s: &Stored,
+    er: &Erased,
+    k: usize,
+) -> Vec<usize> {
+    resolve(c, s, er, k).1
+}
+
+/// A group to hold so that a Contribution is not left with no Valid time.
+enum Skip {
+    /// The lower of the two statements taken for its bounds.
+    Lower(usize),
+    /// The one statement taken, which lies at or past the Contribution's own
+    /// other bound.
+    Alone(usize),
+}
+
+/// The groups held for what would become of their bounds, and those of them
+/// held for an empty Valid time.
+///
+/// Lost bounds are resolved first ([`lost_bounds`]). While a Contribution is
+/// then left with no Valid time, one more group is held and the lost bounds
+/// are resolved again without the groups held so far. A group held because no
+/// other statement can save it stays held, and those skipped as the lower of
+/// two are judged again, since they may have lost only to it.
+fn resolve(c: &Case, s: &Stored, er: &Erased, k: usize) -> (Vec<usize>, Vec<usize>) {
     let rows = ranking_statements(c, s, er, k);
-    let mut held: Vec<usize> = vec![];
+    let mut outranked: Vec<usize> = vec![];
+    let mut alone: Vec<usize> = vec![];
+    loop {
+        let empty = [alone.as_slice(), outranked.as_slice()].concat();
+        let held = lost_bounds(c, &rows, &empty);
+        match next_to_skip(c, s, &rows, &held) {
+            None => return (held, empty),
+            Some(Skip::Lower(tx)) => outranked.push(tx),
+            Some(Skip::Alone(tx)) => {
+                alone.push(tx);
+                outranked.clear();
+            }
+        }
+    }
+}
+
+/// The groups held once lost bounds are resolved, the `skipped` ones among
+/// them.
+///
+/// Groups are resolved from the top of the merge order down: a ranked group
+/// counts only if each of its rows is taken once the groups above it that
+/// count are in place. That is the same as holding the highest group that has
+/// a row not taken, and again, until no group does, so a group that loses a
+/// bound to a higher group does not hold the lower group that shares another
+/// bound with it. A group recorded under latest-wins is never held for a lost
+/// bound.
+fn lost_bounds(c: &Case, rows: &[BoundStatement], skipped: &[usize]) -> Vec<usize> {
+    let mut held = skipped.to_vec();
     loop {
         let highest = rows
             .iter()
             .filter(|b| b.rule == Rule::Ranked && !held.contains(&b.tx))
-            .filter(|b| taken_among(c, &rows, &held, b.contribution, b.side) != Some(**b))
+            .filter(|b| taken_among(c, rows, &held, b.contribution, b.side) != Some(**b))
             .max_by_key(|b| statement_key(c, Rule::Ranked, b));
         match highest {
             Some(b) => held.push(b.tx),
@@ -317,9 +371,64 @@ pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> V
     }
 }
 
+/// The place of a statement's group in the merge order across two bounds: the
+/// greater is the higher. Ranked merge orders a group where it orders one of
+/// the bounds the group names, by Authority, Reference time and Recorded time.
+/// Otherwise latest-wins orders it, by Recorded time alone, below every group
+/// ranked merge orders at Authority 0.
+fn place(c: &Case, rows: &[BoundStatement], b: &BoundStatement) -> (i64, Option<i64>, Key) {
+    let ranked = rows.iter().filter(|g| g.tx == b.tx).any(|g| {
+        rows.iter()
+            .filter(|x| x.contribution == g.contribution && x.side == g.side)
+            .max_by_key(|x| (x.tx, x.ord))
+            .is_some_and(|x| x.rule == Rule::Ranked)
+    });
+    let ep = c.ep(b.episode);
+    let (authority, reference) = if ranked {
+        (ep.authority, Some(ep.reference))
+    } else {
+        (0, None)
+    };
+    (authority, reference, (0, 0, b.tx, b.ord))
+}
+
+/// The next group to hold, once the groups `held` are left out: of the
+/// Contributions whose taken statements leave no Valid time, the highest of
+/// the lower statements of two, and else the highest that stands alone.
+fn next_to_skip(c: &Case, s: &Stored, rows: &[BoundStatement], held: &[usize]) -> Option<Skip> {
+    let mut lower: Vec<BoundStatement> = vec![];
+    let mut alone: Vec<BoundStatement> = vec![];
+    for i in rows.iter().map(|b| b.contribution) {
+        let own = s.contributions[i].valid;
+        let from = taken_among(c, rows, held, i, Side::From);
+        let to = taken_among(c, rows, held, i, Side::To);
+        let start = from.map(|b| b.at).or(own.start);
+        let stop = to.map(|b| b.at).or(own.stop);
+        if !matches!((start, stop), (Some(start), Some(stop)) if start >= stop) {
+            continue;
+        }
+        match (from, to) {
+            (Some(a), Some(b)) => lower.push(if place(c, rows, &a) < place(c, rows, &b) {
+                a
+            } else {
+                b
+            }),
+            (a, b) => alone.extend(a.or(b)),
+        }
+    }
+    let highest = |xs: Vec<BoundStatement>| {
+        xs.into_iter()
+            .max_by_key(|b| place(c, rows, b))
+            .map(|b| b.tx)
+    };
+    highest(lower)
+        .map(Skip::Lower)
+        .or_else(|| highest(alone).map(Skip::Alone))
+}
+
 /// Whether the group of bound statements stored at `tx` is held whole in a
-/// read after `k` transactions (ADR-0008, #182, #576): for Authority, or
-/// because a row of it is not the statement taken for its bound.
+/// read after `k` transactions (ADR-0008, #182, #576, #577): for Authority, or
+/// for what would become of its bounds ([`groups_held_for_a_bound`]).
 pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
     group_lacks_authority(c, s, er, k, tx) || groups_held_for_a_bound(c, s, er, k).contains(&tx)
 }
@@ -352,10 +461,9 @@ fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> Key {
 }
 
 /// The statement taken for one bound of Contribution `i` among `rows`, the
-/// statements that rank, leaving out the groups `held` for a lost bound. The
-/// rule of the latest recorded of all of `rows` orders them, so a group held
-/// for a lost bound still chooses it, and the resolution cannot flip it
-/// (ADR-0055).
+/// statements that rank, leaving out the groups `held`. The rule of the latest
+/// recorded of all of `rows` orders them, so a held group still chooses it,
+/// and the resolution cannot flip it (ADR-0055).
 fn taken_among(
     c: &Case,
     rows: &[BoundStatement],
@@ -376,7 +484,7 @@ fn taken_among(
 
 /// The bound statement taken for one bound of Contribution `i`, if any: of
 /// those that rank, the rule of the latest recorded orders them, and the
-/// groups held for a lost bound take no part.
+/// groups held for what would become of their bounds take no part.
 pub fn taken(
     c: &Case,
     s: &Stored,

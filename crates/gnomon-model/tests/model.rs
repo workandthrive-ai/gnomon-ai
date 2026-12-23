@@ -1208,3 +1208,153 @@ fn a_version_cites_each_episode_that_states_its_value_and_no_other() {
         ]
     );
 }
+
+// A statement that would leave a Contribution with no Valid time, given the
+// statements taken above it, is skipped and its group is held whole
+// (ADR-0008, #577).
+
+fn state_start(episode: usize, day: Day, at: Day) -> Tx {
+    Tx::StateBound {
+        node: 0,
+        episode,
+        day,
+        side: Side::From,
+        at,
+    }
+}
+
+fn gold(from: Day, to: Day) -> Tx {
+    Tx::Writes(vec![write(
+        0,
+        0,
+        Some(from),
+        Some(to),
+        &[(Name, Some("gold"))],
+    )])
+}
+
+/// The days of `0..24` on which Node 0 reads a value after the whole sequence.
+fn held_days(c: &Case, er: &Erased) -> Vec<Day> {
+    let s = stored(c);
+    (0..24)
+        .filter(|&d| !read_at(c, &s, er, c.sequence.len(), 0, d).is_empty())
+        .collect()
+}
+
+/// The first sequence of #577. M (Authority 2) ends the Version at day 3, held
+/// because H's Alias outranks it, and N (Authority 3) starts it at day 4.
+/// Retracting or erasing H releases M's statement, which would end gold before
+/// it starts. N outranks M, so M's group stays held.
+#[test]
+fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
+    let mut c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 3), // H
+            episode(0, 1, 2), // M
+            episode(0, 1, 3), // N
+        ],
+        vec![
+            gold(1, 7),
+            Tx::Writes(vec![write(0, 1, Some(1), Some(7), &[(Aliases, Some("x"))])]),
+            state_end(2, 2, 3),
+            state_start(3, 2, 4),
+        ],
+    );
+    assert_eq!(
+        held_days(&c, &Erased::default().erase_episode(1)),
+        [4, 5, 6]
+    );
+    c.sequence.push(Tx::RetractEpisode(1));
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    assert_eq!(held_days(&c, &Erased::default()), [4, 5, 6]);
+    let s = stored(&c);
+    assert!(group_held(&c, &s, &Erased::default(), 5, 2), "M is held");
+}
+
+/// The second sequence of #577, of bound statements alone. H (Authority 5)
+/// ends gold at day 8 under ranked merge. Under latest-wins X moves the end to
+/// 15 and Y states a start of 10. Z's ranked statement then orders the end by
+/// Authority, so H's day 8 comes back. H outranks Y, so Y's group is held,
+/// though Y recorded latest-wins.
+#[test]
+fn a_statement_that_would_leave_no_valid_time_is_skipped_under_the_rule_it_recorded() {
+    let c = case(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 5), // H
+            episode(0, 1, 0), // X
+            episode(0, 1, 0), // Y
+            episode(0, 1, 0), // Z
+        ],
+        vec![
+            gold(1, 20),
+            Tx::SetRule(Rule::Ranked),
+            state_end(1, 5, 8),
+            Tx::SetRule(Rule::LatestWins),
+            state_end(2, 5, 15),
+            state_start(3, 5, 10),
+            Tx::SetRule(Rule::Ranked),
+            state_end(4, 12, 14),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 8]);
+    assert_eq!(held_days(&c, &Erased::default()), [1, 2, 3, 4, 5, 6, 7]);
+    let s = stored(&c);
+    assert!(group_held(&c, &s, &Erased::default(), 8, 5), "Y is held");
+}
+
+/// Latest-wins ignores Authority when it orders two statements across bounds.
+/// A (Authority 9) ends gold at day 8, B moves the end to 15 and C states a
+/// start of 10. Retracting B leaves A's end before C's start: C was recorded
+/// later, so A is skipped.
+#[test]
+fn between_latest_wins_statements_the_later_one_is_kept() {
+    let c = case(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 9), // A
+            episode(0, 1, 0), // B
+            episode(0, 1, 0), // C
+        ],
+        vec![
+            gold(1, 20),
+            state_end(1, 5, 8),
+            state_end(2, 5, 15),
+            state_start(3, 12, 10),
+            Tx::RetractEpisode(2),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    let days: Vec<Day> = (10..20).collect();
+    assert_eq!(held_days(&c, &Erased::default()), days);
+}
+
+/// S (Authority 3) starts gold at day 16, past its own end of 14, which only
+/// A's end of 20 allows. Retracting A leaves T's end of 6, which S outranks.
+/// Skipping T does not save S: no statement is left that could, so S is the
+/// one held and T is taken.
+#[test]
+fn a_statement_no_other_can_save_is_held_and_the_one_it_outranked_is_taken() {
+    let c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 1), // T
+            episode(0, 1, 2), // A
+            episode(0, 1, 3), // S
+        ],
+        vec![
+            gold(1, 14),
+            state_end(1, 5, 6),
+            state_end(2, 5, 20),
+            state_start(3, 5, 16),
+            Tx::RetractEpisode(2),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    assert_eq!(held_days(&c, &Erased::default()), [1, 2, 3, 4, 5]);
+    let s = stored(&c);
+    let none = Erased::default();
+    assert!(group_held(&c, &s, &none, 5, 3), "S is held");
+    assert!(!group_held(&c, &s, &none, 5, 1), "T is taken");
+}

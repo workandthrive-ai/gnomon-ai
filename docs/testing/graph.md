@@ -61,7 +61,13 @@
   still chooses the rule that orders its bound, so the result is the same whenever it is computed,
   including after an Erasure replays the Node. A group held for Authority holds no group below it, and a
   held group's bound is not the bound the Contribution has, so a higher statement can state it again. A latest-wins group that loses one of its bounds is
-  not held and takes effect on the others. A bound statement inserted past the write functions, which
+  not held and takes effect on the others. No Contribution is left with no Valid time (#577):
+  where a Retraction or an Erasure releases a held end that lies before a later start of higher
+  merge order, or a ranked statement brings an older end back before such a start, the statement
+  lower in the merge order is skipped and its group held whole, even one recorded under
+  latest-wins, and a rule change and a later write leave it so. Between two latest-wins statements
+  the later one is kept. A statement that no other can save is the one skipped, and what it
+  outranked is taken. A bound statement inserted past the write functions, which
   waits for the Node's lock, is judged against what the holder of the lock committed, and is refused
   where the two together leave no Valid time.
 - `crates/gnomon/tests/merge_candidates.rs` is seam 1 for the merge's compute step,

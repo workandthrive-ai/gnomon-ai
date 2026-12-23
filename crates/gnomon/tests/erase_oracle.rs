@@ -31,10 +31,10 @@
 //!
 //! A third property compares the merge's compute step on the extended cases,
 //! before any Erasure, with the Versions the model groups from the days of the
-//! same window (#584). The generator reaches the state of #576 in about 3 cases
-//! of 10, and a test of its own runs that sequence, and another that sequence
-//! under a rule change. A test runs the sequence of #577, which the generator
-//! does not reach.
+//! same window (#584). The generator appends the sequence of #576 to about 3
+//! cases of 10 and each of the two sequences of #577 to about 2, and tests of
+//! their own run those sequences. After each transaction and each Erasure, no
+//! Contribution of a case may be left with no Valid time (#577).
 
 #![allow(clippy::unwrap_used)]
 
@@ -429,10 +429,10 @@ fn extended_case() -> impl Strategy<Value = Case> {
             (
                 Just(case),
                 proptest::collection::vec(statement, 1..5),
-                proptest::option::weighted(SHAPE_576, shape_576()),
+                proptest::option::weighted(APPENDED, appended()),
             )
         })
-        .prop_map(|(mut case, mut statements, shape)| {
+        .prop_map(|(mut case, mut statements, appended)| {
             // In the order of their places, so that each End of validity and
             // statement of a bound is aimed at the sequence before it,
             // statements included.
@@ -492,19 +492,48 @@ fn extended_case() -> impl Strategy<Value = Case> {
                 };
                 case.sequence.insert(place, tx);
             }
-            if let Some(shape) = shape {
-                add_the_shape_of_576(&mut case, shape);
+            match appended {
+                Some(Appended::Of576(shape)) => add_the_shape_of_576(&mut case, shape),
+                Some(Appended::Released577(shape)) => add_the_release_of_577(&mut case, shape),
+                Some(Appended::Restated577(shape)) => add_the_restatement_of_577(&mut case, shape),
+                None => {}
             }
             case
         })
 }
 
-/// The share of extended cases that end with the sequence of #576, so that
-/// the generator reaches the state `Shapes::state_576` counts. Left to chance
-/// it did not, in none of 2,048 cases, because the state needs two
-/// Contributions that meet, a statement of that bound that outranks another,
-/// and the other one stated after it.
-const SHAPE_576: f64 = 0.3;
+/// The share of extended cases that end with a sequence that builds a state
+/// the generator does not reach by chance, in none of 2,048 cases. Of them,
+/// 3 in 7 take the sequence of #576, and 2 in 7 each of the two of #577.
+const APPENDED: f64 = 0.7;
+
+/// The sequence added to the end of an extended case.
+#[derive(Debug, Clone, Copy)]
+enum Appended {
+    /// So that the generator reaches the state `Shapes::state_576` counts. It
+    /// needs two Contributions that meet, a statement of that bound that
+    /// outranks another, and the other one stated after it.
+    Of576(Shape),
+    /// So that it reaches `Shapes::released_577`, a Retraction that releases a
+    /// statement which would leave no Valid time.
+    Released577(Shape577),
+    /// So that it reaches `Shapes::restated_577`, bound statements alone that
+    /// reorder a bound until a statement would leave no Valid time.
+    Restated577(Shape577),
+}
+
+fn appended() -> impl Strategy<Value = Appended> {
+    let shape_577 = || (0..NODE_SCOPES.len(), 1..10u32);
+    prop_oneof![
+        3 => shape_576().prop_map(Appended::Of576),
+        2 => shape_577().prop_map(Appended::Released577),
+        2 => shape_577().prop_map(Appended::Restated577),
+    ]
+}
+
+/// What picks a sequence of #577 added to a case: its Node and the start of its
+/// first value.
+type Shape577 = (usize, u32);
 
 /// What picks the sequence of #576 added to a case: its Node, the start of the
 /// first value, the days from there to where the two values meet, the days the
@@ -578,6 +607,84 @@ fn add_the_shape_of_576(case: &mut Case, (node, start, gap, tail, earlier): Shap
     // sequence adds, because each reads every table and three of them took
     // the property past its time limit in a full run.
     case.erasures.push(Erasure::Episode(high));
+}
+
+/// A statement of a bound of the Version of `node` that holds at `day`, placed
+/// at the end of the case and aimed at the model's reads there ([`changing`]).
+fn aimed_statement(case: &Case, node: usize, episode: usize, day: u32, side: Side, at: u32) -> Tx {
+    let reads = reads_after(case, case.sequence.len());
+    Tx::StateBound {
+        node,
+        episode,
+        day,
+        side,
+        at: changing(&reads, node, day, side, at),
+    }
+}
+
+/// A write to Node `node` over `[from, to)`, of a name or an Alias.
+fn appended_write(
+    node: usize,
+    episode: usize,
+    from: u32,
+    to: u32,
+    name: Option<&'static str>,
+    alias: Option<&'static str>,
+) -> Tx {
+    Tx::Writes(vec![Write {
+        node,
+        ..write_of(episode, from, Some(to), name, alias)
+    }])
+}
+
+/// Adds the first sequence of #577 to the end of a case, under ranked merge,
+/// with values no generated write states. L writes a name and H an Alias over
+/// the same days. M, of lower Authority than H, ends the Version early, and is
+/// held. N, above both, starts it after that end. Retracting H releases M's
+/// statement, which would end L's name before it starts.
+fn add_the_release_of_577(case: &mut Case, (node, start): Shape577) {
+    let scope = NODE_SCOPES[node];
+    let l = case.episodes.len();
+    case.episodes
+        .extend([3, 5, 4, 5].map(|authority| traits(scope, 1, authority)));
+    let (h, m, n) = (l + 1, l + 2, l + 3);
+    case.sequence.extend([
+        Tx::SetRule(Rule::Ranked),
+        appended_write(node, l, start, start + 12, Some("d"), None),
+        appended_write(node, h, start, start + 12, None, Some("z")),
+    ]);
+    let stated = aimed_statement(case, node, m, start + 1, Side::To, start + 4);
+    case.sequence.push(stated);
+    let stated = aimed_statement(case, node, n, start + 6, Side::From, start + 8);
+    case.sequence.extend([stated, Tx::EpisodeRetraction(h)]);
+}
+
+/// Adds the second sequence of #577 to the end of a case. L writes a name
+/// under latest-wins. H, of the higher Authority, ends it early under ranked
+/// merge, X moves the end later under latest-wins and Y states a start after
+/// H's end. Z's ranked statement of the end then brings H's end back, before
+/// Y's start. The Episodes' Reference time is after every generated one, so
+/// that the name wins under latest-wins too.
+fn add_the_restatement_of_577(case: &mut Case, (node, start): Shape577) {
+    let scope = NODE_SCOPES[node];
+    let l = case.episodes.len();
+    case.episodes
+        .extend([3, 5, 3, 3, 3].map(|authority| traits(scope, LAST_DAY, authority)));
+    let (h, x, y, z) = (l + 1, l + 2, l + 3, l + 4);
+    case.sequence.extend([
+        Tx::SetRule(Rule::LatestWins),
+        appended_write(node, l, start, start + 14, Some("d"), Some("z")),
+        Tx::SetRule(Rule::Ranked),
+    ]);
+    let stated = aimed_statement(case, node, h, start + 1, Side::To, start + 4);
+    case.sequence
+        .extend([stated, Tx::SetRule(Rule::LatestWins)]);
+    let stated = aimed_statement(case, node, x, start + 1, Side::To, start + 10);
+    case.sequence.push(stated);
+    let stated = aimed_statement(case, node, y, start + 1, Side::From, start + 6);
+    case.sequence.extend([stated, Tx::SetRule(Rule::Ranked)]);
+    let stated = aimed_statement(case, node, z, start + 7, Side::To, start + 12);
+    case.sequence.push(stated);
 }
 
 /// A statement the extended generator puts among the transactions: an End of
@@ -818,11 +925,15 @@ struct Shapes {
     /// A rule change in the sequence, and a bound statement stored.
     rule_change: usize,
     bound: usize,
-    /// The state of #576, a group of two or more bound statements held for a
-    /// bound one of its rows loses (it was taken in part before the fix), and
-    /// of #577, a Contribution with an empty Valid time.
+    /// The state of #576, a group that states both sides of a boundary held
+    /// for a bound one of its rows loses (it was taken in part before the
+    /// fix).
     state_576: usize,
-    state_577: usize,
+    /// The states of #577, a group held so that no Contribution is left with
+    /// no Valid time (one was before the fix): first held after a Retraction,
+    /// which released a statement, and after a statement of a bound.
+    released_577: usize,
+    restated_577: usize,
 }
 
 impl Shapes {
@@ -830,10 +941,11 @@ impl Shapes {
     /// property is there for in a smaller share of them than its floor, so that
     /// a change to the generator cannot leave the property vacuous. A run of
     /// 2,048 cases measured the shares 0.74, 0.54, 0.61, 0.12, 0.45 and 0.37
-    /// of the first six below. A run of 640 measured `state_576` at 0.30 (189
-    /// cases), which the generator aims at in 30 of 100 cases. A run of 128
-    /// falls below any one floor by chance less than once in ten million runs,
-    /// and below that of `corroborated` only when no case at all reaches it.
+    /// of the first six below, before any sequence was appended. The generator
+    /// aims at `state_576` in 30 of 100 cases and at each of the last two in
+    /// 20. A run of 128 falls below any one floor by chance less than about
+    /// once in a million runs, and below that of `corroborated` only when no
+    /// case at all reaches it.
     fn assert_reached(&self) {
         if self.cases < VERSION_CASES as usize {
             return;
@@ -846,6 +958,8 @@ impl Shapes {
             ("rule_change", self.rule_change, 0.2),
             ("bound", self.bound, 0.12),
             ("state_576", self.state_576, 0.05),
+            ("released_577", self.released_577, 0.05),
+            ("restated_577", self.restated_577, 0.05),
         ];
         for (shape, count, floor) in floors {
             #[allow(clippy::cast_precision_loss)]
@@ -917,7 +1031,16 @@ async fn compare_versions(
             "the model takes the group of transaction {group} in part, which ADR-0008 forbids"
         ));
     }
-    shapes.state_577 += usize::from(model.leaves_a_valid_time_empty());
+    let (released, restated) = model.holds_for_an_empty_valid_time();
+    shapes.released_577 += usize::from(released);
+    shapes.restated_577 += usize::from(restated);
+    if let Some(k) = model.leaves_a_valid_time_empty() {
+        wrong.push(format!(
+            "the model leaves a Contribution with no Valid time after transaction {k}, which \
+             ADR-0008 forbids"
+        ));
+    }
+    wrong.extend(written.emptied);
     wrong
 }
 
@@ -1099,13 +1222,13 @@ async fn compute_and_the_model_agree_on_the_sequence_of_576_under_mixed_rules() 
     );
 }
 
-/// The sequence of #577, under ranked merge. Episode 2 (Authority 2) ends the
-/// Version of Episode 0's name and Episode 1's Alias at day 6, held because
-/// Episode 1 (Authority 3) outranks it. Episode 3 (Authority 3) starts it at
-/// day 8. Retracting Episode 1 releases the end, and the name's Contribution
-/// runs from day 8 to day 6, so no Version holds. ADR-0008 refuses an empty
-/// interval. Compute and the model both leave none: the property holds what
-/// the Store does here, and a fix of #577 changes the model too.
+/// The first sequence of #577, under ranked merge. Episode 2 (Authority 2)
+/// ends the Version of Episode 0's name and Episode 1's Alias at day 6, held
+/// because Episode 1 (Authority 3) outranks it. Episode 3 (Authority 3) starts
+/// it at day 8. Retracting Episode 1 releases the end, which would leave the
+/// name's Contribution running from day 8 to day 6. Episode 3 outranks
+/// Episode 2, so the end stays held (ADR-0008) and the name holds from day 8.
+/// Compute and the model both give that.
 #[tokio::test]
 async fn compute_and_the_model_agree_on_the_sequence_of_577() {
     let (db, store, tenant) = setup().await;
@@ -1116,6 +1239,7 @@ async fn compute_and_the_model_agree_on_the_sequence_of_577() {
             traits(0, 1, 3),
             traits(0, 1, 2),
             traits(0, 1, 3),
+            // The Scope of Node 2 and its Edges needs an Episode.
             traits(1, 1, 0),
         ],
         sequence: vec![
@@ -1143,10 +1267,69 @@ async fn compute_and_the_model_agree_on_the_sequence_of_577() {
     let windows = [(Some(1), Some(20)), (Some(7), None)];
     let wrong = compare_versions(&db, &store, tenant, &case, &windows, &mut shapes).await;
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(shapes.state_577, 1);
+    assert_eq!((shapes.released_577, shapes.restated_577), (1, 0));
     let model = oracle::Versions::of(&case);
     assert_eq!(model.accepted, [true; 5]);
-    assert!(model.over(5, 0, (None, None)).is_empty());
+    let versions: Vec<_> = model
+        .over(5, 0, (None, None))
+        .into_iter()
+        .map(|v| (v.from, v.to))
+        .collect();
+    assert_eq!(versions, [(day_text(8), day_text(14))]);
+}
+
+/// The second sequence of #577, of bound statements alone. Episode 1
+/// (Authority 5) ends "gold" at day 8 under ranked merge. Under latest-wins,
+/// Episode 2 moves the end to day 15 and Episode 3 states a start of day 10.
+/// Episode 4's ranked statement then orders the end by Authority, so day 8
+/// comes back. Episode 1 outranks Episode 3, so the start is skipped and
+/// "gold" holds from day 2 to day 8. Compute and the model both give that.
+#[tokio::test]
+async fn compute_and_the_model_agree_on_the_sequence_of_577_of_bound_statements_alone() {
+    let (db, store, tenant) = setup().await;
+    let state = |episode, day, side, at| Tx::StateBound {
+        node: 0,
+        episode,
+        day,
+        side,
+        at,
+    };
+    let case = Case {
+        rule: Rule::LatestWins,
+        episodes: vec![
+            traits(0, 1, 0),
+            traits(0, 1, 5),
+            traits(0, 1, 0),
+            traits(0, 1, 0),
+            traits(0, 1, 0),
+            // The Scope of Node 2 and its Edges needs an Episode.
+            traits(1, 1, 0),
+        ],
+        sequence: vec![
+            Tx::Writes(vec![write_of(0, 2, Some(20), Some("gold"), None)]),
+            Tx::SetRule(Rule::Ranked),
+            state(1, 5, Side::To, 8),
+            Tx::SetRule(Rule::LatestWins),
+            state(2, 5, Side::To, 15),
+            state(3, 5, Side::From, 10),
+            Tx::SetRule(Rule::Ranked),
+            state(4, 12, Side::To, 14),
+        ],
+        erasures: vec![],
+    };
+    let mut shapes = Shapes::default();
+    let windows = [(Some(1), Some(30)), (Some(9), None)];
+    let wrong = compare_versions(&db, &store, tenant, &case, &windows, &mut shapes).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!((shapes.released_577, shapes.restated_577), (0, 1));
+    let model = oracle::Versions::of(&case);
+    assert_eq!(model.accepted, [true; 8]);
+    let versions: Vec<_> = model
+        .over(8, 0, (None, None))
+        .into_iter()
+        .map(|v| (v.from, v.to))
+        .collect();
+    assert_eq!(versions, [(day_text(2), day_text(8))]);
 }
 
 /// The reproduction of #335. Episode 0 states a name and Episode 1 an Alias
@@ -1381,6 +1564,42 @@ struct Written {
     edges: Vec<EdgeId>,
     accepted: Vec<bool>,
     instants: Vec<Option<jiff::Timestamp>>,
+    /// Each Contribution a transaction left with no Valid time.
+    emptied: Vec<String>,
+}
+
+/// The Contributions of the case's Nodes that the Store leaves with no Valid
+/// time, which is none (ADR-0008, #577), each as the merge reads its bounds
+/// now, and `after` what. Only one that a bound statement names can be, since
+/// a Contribution's own Valid time is not empty.
+async fn emptied(
+    admin: &tokio_postgres::Client,
+    tenant: TenantId,
+    nodes: &[NodeId],
+    after: &str,
+) -> Vec<String> {
+    let nodes: Vec<Uuid> = nodes.iter().map(|n| n.0).collect();
+    admin
+        .query_typed(
+            "select c.id, f.bound_at::text, t.bound_at::text
+             from gnomon.contribution c
+             cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, 'from') f
+             cross join lateral gnomon.contribution_bound(c.tenant_id, c.id, 'to') t
+             where c.tenant_id = $1 and c.versioned_id = any($2) and f.bound_at >= t.bound_at
+               and exists (select from gnomon.bound_statement b
+                           where b.tenant_id = c.tenant_id and b.contribution_id = c.id)
+               and not exists (select from gnomon.episode_retraction r
+                               where r.tenant_id = c.tenant_id and r.episode_id = c.episode_id)",
+            &[(&tenant.0, Type::UUID), (&nodes, Type::UUID_ARRAY)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let (id, from, to): (i64, String, String) = (r.get(0), r.get(1), r.get(2));
+            format!("after {after}: Contribution {id} is left [{from}, {to})")
+        })
+        .collect()
 }
 
 /// Writes the case's Episodes, its Nodes and Edges, and its transactions.
@@ -1479,7 +1698,9 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
     // each it accepted that has one. A refusal is `InvalidWrite`.
     let mut accepted: Vec<bool> = Vec::new();
     let mut instants = Vec::new();
-    for tx in &case.sequence {
+    let mut left_empty = Vec::new();
+    let admin = db.admin().await;
+    for (t, tx) in case.sequence.iter().enumerate() {
         let outcome = match tx {
             Tx::SetRule(rule) => {
                 set_rule(*rule).await.unwrap();
@@ -1564,6 +1785,12 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
             Err(e) => panic!("{tx:?}: {e:?}"),
         }
         accepted.push(outcome.is_ok());
+        // Only a bound statement or a Retraction releases or reorders one, so
+        // only those can leave a Contribution with no Valid time.
+        if matches!(tx, Tx::StateBound { .. } | Tx::EpisodeRetraction(_)) {
+            let after = format!("transaction {}", t + 1);
+            left_empty.extend(emptied(&admin, tenant, &nodes, &after).await);
+        }
     }
 
     Written {
@@ -1572,6 +1799,7 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
         edges,
         accepted,
         instants,
+        emptied: left_empty,
     }
 }
 
@@ -1593,9 +1821,10 @@ async fn check(
         edges,
         accepted,
         instants,
+        emptied: mut wrong,
     } = write_case(db, store, tenant, case).await;
+    let admin = db.admin().await;
 
-    let mut wrong = Vec::new();
     // Precision is outside the model, and the precision check knows writes
     // alone.
     let writes_alone = case.sequence.iter().all(|tx| matches!(tx, Tx::Writes(_)));
@@ -1671,6 +1900,7 @@ async fn check(
                     ran[3] += 1;
                 }
             }
+            wrong.extend(emptied(&admin, tenant, &nodes, &format!("{erasure:?}")).await);
             assert_erasure_left_no_residue(db, tenant, &before, &recomputed_of).await;
             assert_search_counts_match_the_token_rows(&db.admin().await).await;
         }
@@ -1922,15 +2152,22 @@ mod oracle {
             !self.stored.bounds.is_empty()
         }
 
-        /// Whether a group of two or more bound statements is held at the end
-        /// of the sequence because a row of it is not the statement taken for
-        /// its bound (#576).
+        /// Whether a group that states both sides of a boundary, an end and a
+        /// start, is held at the end of the sequence because a row of it is
+        /// not the statement taken for its bound (#576), and not so that no
+        /// Contribution is left with no Valid time (#577).
         pub fn holds_a_group_for_a_lost_bound(&self) -> bool {
             let (c, s) = (&self.case, &self.stored);
             let (none, k) = (model::Erased::default(), c.sequence.len());
+            let empty = model::groups_held_for_an_empty_valid_time(c, s, &none, k);
             model::groups_held_for_a_bound(c, s, &none, k)
                 .into_iter()
-                .any(|tx| s.bounds.iter().filter(|b| b.tx == tx).count() >= 2)
+                .filter(|tx| !empty.contains(tx))
+                .any(|tx| {
+                    [model::Side::From, model::Side::To]
+                        .iter()
+                        .all(|&side| s.bounds.iter().any(|b| b.tx == tx && b.side == side))
+                })
         }
 
         /// The transaction of a group recorded under ranked merge of which
@@ -1957,16 +2194,41 @@ mod oracle {
             })
         }
 
-        /// Whether a Contribution that counts at the end of the sequence is
-        /// left a Valid time that holds no day (#577).
-        pub fn leaves_a_valid_time_empty(&self) -> bool {
+        /// The first number of transactions after which a Contribution that
+        /// counts is left a Valid time that holds no day, which none is
+        /// (#577).
+        pub fn leaves_a_valid_time_empty(&self) -> Option<usize> {
             let (c, s) = (&self.case, &self.stored);
-            let (none, k) = (model::Erased::default(), c.sequence.len());
-            (0..s.contributions.len()).any(|i| {
-                let v = model::valid(c, s, &none, k, i);
-                model::counts(c, s, &none, k, &s.contributions[i])
-                    && matches!((v.start, v.stop), (Some(from), Some(to)) if from >= to)
+            let none = model::Erased::default();
+            (1..=c.sequence.len()).find(|&k| {
+                (0..s.contributions.len()).any(|i| {
+                    let v = model::valid(c, s, &none, k, i);
+                    model::counts(c, s, &none, k, &s.contributions[i])
+                        && matches!((v.start, v.stop), (Some(from), Some(to)) if from >= to)
+                })
             })
+        }
+
+        /// Whether a group is first held for an empty Valid time after an
+        /// Episode Retraction, and whether one is after a statement of a bound
+        /// (#577).
+        pub fn holds_for_an_empty_valid_time(&self) -> (bool, bool) {
+            let (c, s) = (&self.case, &self.stored);
+            let none = model::Erased::default();
+            let (mut released, mut restated) = (false, false);
+            let mut before: Vec<usize> = vec![];
+            for k in 1..=c.sequence.len() {
+                let held = model::groups_held_for_an_empty_valid_time(c, s, &none, k);
+                if held.iter().any(|tx| !before.contains(tx)) {
+                    match c.sequence[k - 1] {
+                        model::Tx::RetractEpisode(_) => released = true,
+                        model::Tx::StateBound { .. } => restated = true,
+                        _ => {}
+                    }
+                }
+                before = held;
+            }
+            (released, restated)
         }
     }
 

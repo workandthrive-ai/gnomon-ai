@@ -2342,3 +2342,288 @@ async fn a_group_held_for_authority_leaves_another_held_for_a_lost_bound() {
         assert_gold_then_platinum_at(&w, on, s, at(2024, 5, 1)).await;
     }
 }
+
+// A statement that would leave a Contribution with no Valid time, given the
+// statements taken above it, is skipped and its group is held whole
+// (ADR-0008, #577).
+
+/// Asserts that the subject holds gold over [`from`, `to`), read just inside
+/// each bound.
+async fn assert_gold_from_to(w: &World, on: On, s: Subject, from: Timestamp, to: Timestamp) {
+    let last = to.checked_sub(jiff::SignedDuration::from_secs(1)).unwrap();
+    for day in [from, last] {
+        let gold = w.read_at(s, day).await;
+        let gold = gold.unwrap_or_else(|| panic!("{on:?}: no Version on {day}"));
+        assert_eq!(gold.values["plan"], "gold", "{on:?}");
+        assert_eq!(gold.valid_time.from, Bound::At(from), "{on:?}");
+        assert_eq!(gold.valid_time.to, Bound::At(to), "{on:?}");
+    }
+}
+
+/// The first sequence of #577. L states gold over [Jan, Jul) and H (Authority
+/// 3) five seats over the same days. M (Authority 2) states an end of March,
+/// held while H's seats outrank it. N (Authority 3) states a start of April,
+/// judged against the end of July. Retracting or erasing H releases M's
+/// statement, which would end gold before it starts: N outranks M, so M's
+/// group stays held and gold runs from April to July.
+#[tokio::test]
+async fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
+    for on in [On::Node, On::Edge] {
+        for retract in [true, false] {
+            let w = World::meeting().await;
+            let l = w.episode(at(2024, 1, 1), Some(0)).await;
+            let h = w.episode(at(2024, 2, 1), Some(3)).await;
+            let m = w.episode(at(2024, 3, 1), Some(2)).await;
+            let n = w.episode(at(2024, 4, 1), Some(3)).await;
+            let first_half = ValidTime::between(at(2024, 1, 1), at(2024, 7, 1));
+            let s = w
+                .subject(on, l, first_half, json!({ "plan": "gold" }))
+                .await;
+            w.write_to(s, h, first_half, json!({ "seats": 5 })).await;
+            let version = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+            let held = w
+                .state_on(s, version, m, BoundSide::End, at(2024, 3, 1))
+                .await;
+            assert!(held.opened.is_empty(), "{on:?}: M is held for Authority");
+            w.state_on(s, version, n, BoundSide::Start, at(2024, 4, 1))
+                .await;
+            let both = w.read_at(s, at(2024, 5, 1)).await.unwrap();
+            assert_eq!(both.values["seats"], 5, "{on:?}");
+
+            if retract {
+                w.caller().retract_episode(w.tenant, h).await.unwrap();
+            } else {
+                w.caller().erase_episode(w.tenant, h).await.unwrap();
+            }
+            assert_gold_from_to(&w, on, s, at(2024, 4, 1), at(2024, 7, 1)).await;
+            let gold = w.read_at(s, at(2024, 5, 1)).await.unwrap();
+            assert!(!gold.values.contains_key("seats"), "{on:?} {retract}");
+            assert!(w.read_at(s, at(2024, 3, 15)).await.is_none(), "{on:?}");
+        }
+    }
+}
+
+/// Steps 1 to 4 of the second sequence of #577, of bound statements alone,
+/// with the Kind latest-wins at the end. L states gold over [Jan, Jul) under
+/// latest-wins. H (Authority 5) ends it in March under ranked merge. Under
+/// latest-wins again, X moves the end to July and Y states a start of May.
+/// Returns the subject, then holding [May, Jul).
+async fn gold_from_may_to_july(w: &World, on: On) -> Subject {
+    let l = w.episode(at(2024, 1, 1), Some(0)).await;
+    let h = w.episode(at(2024, 2, 1), Some(5)).await;
+    let x = w.episode(at(2024, 3, 1), Some(0)).await;
+    let y = w.episode(at(2024, 4, 1), Some(0)).await;
+    w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+    let s = w
+        .subject(
+            on,
+            l,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    for (rule, episode, side, bound) in [
+        (MergeRule::Ranked, h, BoundSide::End, at(2024, 3, 1)),
+        (MergeRule::Recency, x, BoundSide::End, at(2024, 7, 1)),
+        (MergeRule::Recency, y, BoundSide::Start, at(2024, 5, 1)),
+    ] {
+        w.set_rule(on.kind(), rule).await.unwrap();
+        let gold = w.read_at(s, at(2024, 2, 15)).await.unwrap();
+        w.state_on(s, gold.id, episode, side, bound).await;
+    }
+    assert_gold_from_to(w, on, s, at(2024, 5, 1), at(2024, 7, 1)).await;
+    s
+}
+
+/// The second sequence of #577. Z's ranked statement of the end orders the end
+/// by Authority, so H's March comes back, before the May that Y stated. H
+/// outranks Y, so Y's group is skipped though it recorded latest-wins, and gold
+/// runs from January to March. A later write under either rule leaves it so.
+#[tokio::test]
+async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_start() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let s = gold_from_may_to_july(&w, on).await;
+        let z = w.episode(at(2024, 5, 1), Some(0)).await;
+        w.set_rule(on.kind(), MergeRule::Ranked).await.unwrap();
+        let gold = w.read_at(s, at(2024, 5, 15)).await.unwrap().id;
+        let outcome = w
+            .state_on(s, gold, z, BoundSide::End, at(2024, 6, 15))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
+
+        for rule in [MergeRule::Ranked, MergeRule::Recency] {
+            w.set_rule(on.kind(), rule).await.unwrap();
+            let later = w.episode(at(2024, 6, 1), Some(0)).await;
+            w.write_to(
+                s,
+                later,
+                ValidTime::between(at(2030, 1, 1), at(2030, 2, 1)),
+                json!({ "seats": 1 }),
+            )
+            .await;
+            assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 3, 1)).await;
+            assert!(w.read_at(s, at(2024, 5, 15)).await.is_none(), "{on:?}");
+        }
+    }
+}
+
+/// A change of the Kind's rule and then a write leave no empty Valid time
+/// (ADR-0055): each statement keeps the rule it recorded, so H's March does not
+/// come back, and gold still runs from May to July.
+#[tokio::test]
+async fn a_rule_change_and_a_write_leave_gold_where_the_statements_put_it() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let s = gold_from_may_to_july(&w, on).await;
+        w.set_rule(on.kind(), MergeRule::Ranked).await.unwrap();
+        let z = w.episode(at(2024, 5, 1), Some(0)).await;
+        w.write_to(
+            s,
+            z,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            json!({ "seats": 1 }),
+        )
+        .await;
+        let gold = w.read_at(s, at(2024, 5, 15)).await.unwrap();
+        assert_eq!(gold.values["plan"], "gold", "{on:?}");
+        assert_eq!(gold.valid_time.from, Bound::At(at(2024, 5, 1)), "{on:?}");
+        assert_eq!(gold.valid_time.to, Bound::At(at(2024, 7, 1)), "{on:?}");
+    }
+}
+
+/// The skipped group is held whole. M (Authority 1) moves the boundary of gold
+/// and platinum to March, and A (Authority 2) to September. N (Authority 3)
+/// starts gold in April. Erasing A leaves M's March before that start, so M's
+/// group is skipped: gold ends in July, and platinum starts there too, not in
+/// March. Erasing N then releases M's group, and both sides move.
+#[tokio::test]
+async fn a_group_skipped_for_one_bound_moves_neither_side() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let l = w.episode(at(2024, 1, 1), Some(0)).await;
+        let m = w.episode(at(2024, 2, 1), Some(1)).await;
+        let a = w.episode(at(2024, 3, 1), Some(2)).await;
+        let n = w.episode(at(2024, 4, 1), Some(3)).await;
+        let s = w
+            .subject(
+                on,
+                l,
+                ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        w.write_to(
+            s,
+            l,
+            ValidTime::since(at(2024, 7, 1)),
+            json!({ "plan": "platinum" }),
+        )
+        .await;
+        for (episode, side, bound) in [
+            (m, BoundSide::End, at(2024, 3, 1)),
+            (a, BoundSide::End, at(2024, 9, 1)),
+            (n, BoundSide::Start, at(2024, 4, 1)),
+        ] {
+            let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+            w.state_on(s, gold, episode, side, bound).await;
+        }
+        assert_gold_from_to(&w, on, s, at(2024, 4, 1), at(2024, 9, 1)).await;
+
+        w.caller().erase_episode(w.tenant, a).await.unwrap();
+        assert_gold_from_to(&w, on, s, at(2024, 4, 1), at(2024, 7, 1)).await;
+        let platinum = w.read_at(s, at(2024, 7, 1)).await.unwrap();
+        assert_eq!(platinum.values["plan"], "platinum", "{on:?}");
+        assert_eq!(
+            platinum.valid_time.from,
+            Bound::At(at(2024, 7, 1)),
+            "{on:?}: M's start for platinum is held with its end of gold"
+        );
+        assert!(w.read_at(s, at(2024, 3, 15)).await.is_none(), "{on:?}");
+
+        w.caller().erase_episode(w.tenant, n).await.unwrap();
+        assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 3, 1)).await;
+        let platinum = w.read_at(s, at(2024, 3, 1)).await.unwrap();
+        assert_eq!(platinum.values["plan"], "platinum", "{on:?}");
+        assert_eq!(
+            platinum.valid_time.from,
+            Bound::At(at(2024, 3, 1)),
+            "{on:?}"
+        );
+    }
+}
+
+/// A statement that no other can save is the one skipped, and what it outranked
+/// is taken. T (Authority 1) ends gold in March, A (Authority 2) in October and
+/// S (Authority 3) starts it in August. Retracting A leaves T's March before
+/// S's start, and gold's own end of June is too: S is skipped, and gold runs
+/// from January to March.
+#[tokio::test]
+async fn a_statement_no_other_can_save_is_the_one_skipped() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let l = w.episode(at(2024, 1, 1), Some(0)).await;
+        let t = w.episode(at(2024, 2, 1), Some(1)).await;
+        let a = w.episode(at(2024, 3, 1), Some(2)).await;
+        let late = w.episode(at(2024, 4, 1), Some(3)).await;
+        let s = w
+            .subject(
+                on,
+                l,
+                ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        for (episode, side, bound) in [
+            (t, BoundSide::End, at(2024, 3, 1)),
+            (a, BoundSide::End, at(2024, 10, 1)),
+            (late, BoundSide::Start, at(2024, 8, 1)),
+        ] {
+            let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+            w.state_on(s, gold, episode, side, bound).await;
+        }
+        assert_gold_from_to(&w, on, s, at(2024, 8, 1), at(2024, 10, 1)).await;
+
+        w.caller().retract_episode(w.tenant, a).await.unwrap();
+        assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 3, 1)).await;
+    }
+}
+
+/// Between two latest-wins statements the later one is kept, whatever the
+/// Authority. A1 and A2 (Authority 9) end gold in March and April. B moves the
+/// end to September and C starts gold in June. Retracting B leaves A2's April,
+/// and then A1's March, before that start: both are skipped, and gold runs from
+/// June to its own end.
+#[tokio::test]
+async fn latest_wins_keeps_the_later_statement_whatever_the_authority() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+        let l = w.episode(at(2024, 1, 1), Some(0)).await;
+        let a1 = w.episode(at(2024, 2, 1), Some(9)).await;
+        let a2 = w.episode(at(2024, 3, 1), Some(9)).await;
+        let b = w.episode(at(2024, 4, 1), Some(0)).await;
+        let c = w.episode(at(2024, 5, 1), Some(0)).await;
+        let s = w
+            .subject(
+                on,
+                l,
+                ValidTime::between(at(2024, 1, 1), at(2024, 12, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        for (episode, side, bound, day) in [
+            (a1, BoundSide::End, at(2024, 3, 1), at(2024, 2, 1)),
+            (a2, BoundSide::End, at(2024, 4, 1), at(2024, 2, 1)),
+            (b, BoundSide::End, at(2024, 9, 1), at(2024, 2, 1)),
+            (c, BoundSide::Start, at(2024, 6, 1), at(2024, 8, 1)),
+        ] {
+            let gold = w.read_at(s, day).await.unwrap().id;
+            w.state_on(s, gold, episode, side, bound).await;
+        }
+        assert_gold_from_to(&w, on, s, at(2024, 6, 1), at(2024, 9, 1)).await;
+
+        w.caller().retract_episode(w.tenant, b).await.unwrap();
+        assert_gold_from_to(&w, on, s, at(2024, 6, 1), at(2024, 12, 1)).await;
+    }
+}

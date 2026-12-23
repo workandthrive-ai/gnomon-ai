@@ -42,8 +42,9 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   write's merge calls (#576), reads a Node's bound statements by the index on the Node's ID and what
   each names by key, among 5,000 rows of other Nodes and 5,000 Episodes and retractions of others.
   A Node with the three bound statements of #576 costs one index scan of the bound statements that
-  reads 3 entries, 3 probes of Contributions, 6 of Episodes and 6 of retractions, and no sequential
-  scan of any of them, with the planner pushed off nested loops too. No timing is asserted.
+  reads 3 entries, 3 probes of Contributions, 5 of Episodes and 5 of retractions, the plan looking
+  up a repeated Episode once, and no sequential scan of any of them, with the planner pushed off
+  nested loops too. No timing is asserted.
 
 ## Exploring query plans
 
