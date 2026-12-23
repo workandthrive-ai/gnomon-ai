@@ -239,6 +239,8 @@ def run_groups(root, out, groups, extra, env):
     results = results_of(out)
     results.mkdir(parents=True)
     (results / "plan.json").write_text(json.dumps([len(g.mutants) for g in groups]))
+    if not groups:
+        print("mutants: no mutant to test", file=sys.stderr)
     codes = [0]
     for n, group in enumerate(groups):
         print(f"mutants: {described(n, groups)}", file=sys.stderr, flush=True)
