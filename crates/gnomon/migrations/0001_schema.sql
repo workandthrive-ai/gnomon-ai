@@ -839,12 +839,14 @@ create index citation_tenant_scope on gnomon.citation (tenant_id, scope, version
 -- The Episodes behind the Version a Retraction retracted: one row for each
 -- Episode with a Citation of that Version when Retract Version wrote the
 -- Retraction, whatever the property or place, the retracting Episode and a
--- retracted Episode among them. An Erasure decides whether another Episode's
+-- retracted Episode among them, and for each Episode the Version should have
+-- cited and did not (#587). An Erasure decides whether another Episode's
 -- Retraction goes from these rows and not from that Version's Citations,
--- which an earlier Erasure's replay may have deleted (see 0005, #346). Rows
--- are modelled on Citation's. No write deletes them, so they carry no
--- transaction mark: they go with their statement, or when an Erasure erases
--- their Episode.
+-- which an earlier Erasure's replay may have deleted (see 0005, #346), and
+-- the merge decides from them whether a Retraction counts for nothing
+-- (`gnomon.retractions_with_nothing_left`, ADR-0058). Rows are modelled on
+-- Citation's. No write deletes them, so they carry no transaction mark: they
+-- go with their statement, or when an Erasure erases their Episode.
 create table gnomon.retracted_version_episode (
   tenant_id uuid not null,
   scope text not null,
@@ -906,6 +908,13 @@ create table gnomon.bound_statement (
   -- on every row of one call (ADR-0055). The merge judges the statement
   -- under it. Set as a Contribution's is.
   merge_rule gnomon.merge_rule not null,
+  -- Whether the bound is borrowed (ADR-0058): the write that made the
+  -- Contribution did not state this instant and took it from the Episodes
+  -- that did. This row's Episode is one of them, or stated the instant later,
+  -- and the row holds only while that Episode stands. The merge ranks it
+  -- below every bound an Episode states for the Contribution, and a ranked
+  -- merge never holds it.
+  borrowed boolean not null default false,
   primary key (tenant_id, id),
   foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id),
   foreign key (tenant_id, scope, contribution_id)

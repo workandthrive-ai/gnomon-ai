@@ -15,6 +15,20 @@
 //! transaction stored it, and the merge reads only those recorded rules
 //! (ADR-0055).
 //!
+//! A repeat of a Version borrows the bounds it needs from the Episodes that
+//! stated them (ADR-0058). It stores only the bounds its own Episode stated.
+//! An End of validity does the same for the end of the Version it ends, and a
+//! Retraction for both bounds of the Version it retracts. A Retraction counts
+//! for nothing once every Episode that cited that Version is erased or
+//! retracted. A borrowed bound is a bound statement owned by each Episode that
+//! supplied the instant, so it goes when every one of them does. An Episode
+//! that states a borrowed instant later becomes one of those suppliers.
+//!
+//! The model's places are Nodes and, where a case asks for them, Edges: a
+//! place is anything whose Versions the merge computes, and the merge is the
+//! same for both. A repeat borrows only for an Edge: an End of validity and a
+//! Retraction borrow for a Node too.
+//!
 //! The database is compared with [`run`], its As-of reads, and with [`runs`],
 //! the Versions its merge computes. The rest is public for the property tests
 //! of the model, `tests/properties.rs`.
@@ -59,11 +73,21 @@ pub enum Side {
 pub enum Property {
     Name,
     Aliases,
+    /// The built-in property that says an Edge holds (ADR-0007): an Edge has
+    /// no Version on a day where no Contribution of it wins with a value. An
+    /// Edge place starts with the one that creates it ([`elaborate`]), each
+    /// write and repeat of it states another, and an End of validity or a
+    /// Retraction of it states a null. A Node has none. No read returns it.
+    Holds,
 }
 
 impl Property {
+    /// The properties a read returns.
     pub const ALL: [Property; 2] = [Property::Name, Property::Aliases];
 }
+
+/// What a statement that an Edge holds states.
+const HOLDS: (Property, Value) = (Property::Holds, Some("true"));
 
 /// A stated value, or `None` for a JSON null, which ends the property over its
 /// Valid time. Values are opaque tokens.
@@ -91,6 +115,13 @@ pub struct Write {
 pub enum Tx {
     /// A batch of writes to Nodes, in one transaction.
     Writes(Vec<Write>),
+    /// A Retraction of the Version of a place that holds at `day`, citing an
+    /// Episode (ADR-0007).
+    Retract {
+        node: usize,
+        episode: usize,
+        day: Day,
+    },
     /// An End of validity of a Node at a day, citing an Episode.
     EndValidity {
         node: usize,
@@ -109,6 +140,22 @@ pub enum Tx {
         day: Day,
         side: Side,
         at: Day,
+    },
+    /// A repeat of the Version of a place that holds at `day`, citing an
+    /// Episode, that states `from` and `to` as its Valid time (ADR-0058). It
+    /// states the Version's values. A bound the Version has, and the Episode
+    /// states as it is, is the Episode's own. Any other bound of the Version
+    /// is borrowed, and a bound the Episode states that differs, and that the
+    /// Version can take, is then stated over the Version as `StateBound` does.
+    /// A bound the Version leaves unknown is left unknown and borrows nothing.
+    /// The Store refuses the whole transaction where one of the statements is
+    /// refused.
+    Restate {
+        node: usize,
+        episode: usize,
+        day: Day,
+        from: Option<Day>,
+        to: Option<Day>,
     },
 }
 
@@ -130,10 +177,19 @@ pub struct Case {
     /// The Scope of each Node.
     pub node_scopes: Vec<usize>,
     pub edges: Vec<EdgeAt>,
+    /// The Edges, by index, whose Versions the case writes. Place
+    /// `node_scopes.len() + i` is Edge `edge_places[i]`: its Contributions
+    /// go with it when it is erased, and with its Scope and its endpoints.
+    pub edge_places: Vec<usize>,
     pub sequence: Vec<Tx>,
 }
 
 impl Case {
+    /// The number of places: the Nodes, then the Edges of `edge_places`.
+    pub fn places(&self) -> usize {
+        self.node_scopes.len() + self.edge_places.len()
+    }
+
     /// Episode `e`, or one of Scope 0 at time 0 where there is none.
     pub fn ep(&self, e: usize) -> Episode {
         self.episodes.get(e).copied().unwrap_or_default()
@@ -166,8 +222,13 @@ pub struct Contribution {
 
 /// A bound statement as stored: one Episode says that one bound of the
 /// Contribution `contribution` (its index in [`Stored::contributions`]) is
-/// `at`. The statements one transaction stores form one group and record
-/// one rule. `ord` is the order of the statement within its transaction.
+/// `at`. The statements one call of a transaction stores form one group and
+/// record one rule. `ord` is the order of the statement within its call.
+/// A borrowed bound is not a statement about the Contribution: the Episode
+/// stated the instant for the same place, or for the one it was borrowed from,
+/// and supplies it to a Contribution whose write did not state it (ADR-0058).
+/// It ranks below every other statement and is never held. Each is a group of its
+/// own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundStatement {
     pub contribution: usize,
@@ -175,8 +236,11 @@ pub struct BoundStatement {
     pub side: Side,
     pub at: Day,
     pub tx: usize,
+    /// The call within the transaction that stored it.
+    pub call: usize,
     pub ord: usize,
     pub rule: Rule,
+    pub borrowed: bool,
 }
 
 /// What the sequence stored.
@@ -186,6 +250,10 @@ pub struct Stored {
     pub bounds: Vec<BoundStatement>,
     /// Each Episode Retraction, as (Episode, Recorded time).
     pub retractions: Vec<(usize, usize)>,
+    /// Each Retraction of a Version, as the transaction that stored it and the
+    /// Episodes that cited the Version then. Every Contribution of that
+    /// transaction is the Retraction's.
+    pub retracted_versions: Vec<(usize, BTreeSet<usize>)>,
     /// The Kind's rule after the transactions stored so far.
     pub rule: Rule,
 }
@@ -195,6 +263,19 @@ impl Stored {
     pub fn retracted_by(&self, e: usize, k: usize) -> bool {
         self.retractions.iter().any(|&(x, t)| x == e && t < k)
     }
+}
+
+/// Whether the Retraction that transaction `tx` stored has nothing left to
+/// retract in a read after `k` transactions: every Episode that cited the
+/// Version it retracts is erased, or retracted by then. It then counts for
+/// nothing (ADR-0058). False for a transaction that stored no Retraction.
+pub fn nothing_left(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
+    s.retracted_versions.iter().any(|(t, cited)| {
+        *t == tx
+            && cited
+                .iter()
+                .all(|&e| er.episode_gone(c, e) || s.retracted_by(e, k))
+    })
 }
 
 /// One Erasure, of the Episode, Node, Edge or Scope of that index.
@@ -245,55 +326,77 @@ impl Erased {
 }
 
 /// Whether a Contribution counts in a read after `k` transactions: it was
-/// recorded by then, and its Episode remains and is not retracted by then.
-/// Where it counts is its Valid time as its bound statements leave it
-/// ([`valid`]).
+/// recorded by then, and it stands ([`stands`]). Where it counts is its Valid
+/// time as its bound statements leave it ([`valid`]).
 pub fn counts(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> bool {
-    x.tx < k && !er.episode_gone(c, x.episode) && !s.retracted_by(x.episode, k)
+    x.tx < k && stands(c, s, er, k, x)
 }
 
-/// Whether the group of bound statements stored at `tx` is held for
-/// Authority in a read after `k` transactions (ADR-0008, #182): it records
-/// ranked merge, and a Contribution it names whose Episode remains and is not
-/// retracted outranks the group's Episode.
-fn group_lacks_authority(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
-    s.bounds.iter().filter(|b| b.tx == tx).any(|b| {
+/// Whether a Contribution's Episode remains and is not retracted after `k`
+/// transactions, and it is no Contribution of a Retraction with nothing left
+/// to retract ([`nothing_left`]).
+pub fn stands(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> bool {
+    !er.episode_gone(c, x.episode)
+        && !s.retracted_by(x.episode, k)
+        && !nothing_left(c, s, er, k, x.tx)
+}
+
+/// A group of bound statements: the transaction that stored it and the call
+/// within that transaction. A borrowed bound is in no group (ADR-0058).
+pub type Group = (usize, usize);
+
+fn group_of(b: &BoundStatement) -> Group {
+    (b.tx, b.call)
+}
+
+/// Whether a group of bound statements is held for Authority in a read after
+/// `k` transactions (ADR-0008, #182): it records ranked merge, and a
+/// Contribution it names that stands ([`stands`]) outranks the group's Episode.
+fn group_lacks_authority(c: &Case, s: &Stored, er: &Erased, k: usize, group: Group) -> bool {
+    let of_group = |b: &&BoundStatement| group_of(b) == group && !b.borrowed;
+    s.bounds.iter().filter(of_group).any(|b| {
         let x = &s.contributions[b.contribution];
         b.rule == Rule::Ranked
-            && !er.episode_gone(c, x.episode)
-            && !s.retracted_by(x.episode, k)
+            && stands(c, s, er, k, x)
             && c.ep(x.episode).authority > c.ep(b.episode).authority
     })
 }
 
+/// Whether a bound statement's Episode states it in a read after `k`
+/// transactions: it was recorded by then, and its Episode remains and is not
+/// retracted by then.
+fn stated(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
+    b.tx < k && !er.episode_gone(c, b.episode) && !s.retracted_by(b.episode, k)
+}
+
 /// The bound statements that rank for their bounds in a read after `k`
-/// transactions: recorded by then, of an Episode that remains and is not
-/// retracted by then, naming a Contribution that counts, and not held for
-/// Authority. Under the ranked merge it records, a statement is held for
-/// Authority when its Episode's Authority is below that of the Contribution's
-/// Episode, or its group is. A statement held for Authority chooses no rule
-/// (ADR-0055), and one held for a lost bound ([`groups_held_for_a_bound`])
-/// still does.
+/// transactions: stated by then, naming a Contribution that counts, and not
+/// held for Authority. Under the ranked merge it records, a statement is held
+/// for Authority when its Episode's Authority is below that of the
+/// Contribution's Episode, or its group is. A statement held for Authority
+/// chooses no rule (ADR-0055), and one held for a lost bound
+/// ([`groups_held_for_a_bound`]) still does. A borrowed bound does not rank
+/// with them: it is never held and every one of them is taken before it
+/// (ADR-0058).
 fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundStatement> {
     s.bounds
         .iter()
         .filter(|b| {
             let x = &s.contributions[b.contribution];
-            b.tx < k
-                && !er.episode_gone(c, b.episode)
-                && !s.retracted_by(b.episode, k)
+            !b.borrowed
+                && stated(c, s, er, k, b)
                 && counts(c, s, er, k, x)
                 && !(b.rule == Rule::Ranked
                     && (c.ep(b.episode).authority < c.ep(x.episode).authority
-                        || group_lacks_authority(c, s, er, k, b.tx)))
+                        || group_lacks_authority(c, s, er, k, group_of(b))))
         })
         .copied()
         .collect()
 }
 
-/// The groups of bound statements, by the transaction that stored them, that
-/// a read after `k` transactions holds whole because a row of the group is
-/// not the statement taken for the bound it names (ADR-0008, #576).
+/// The groups of bound statements that a read after `k` transactions holds
+/// whole because a row of the group is not the statement taken for the bound
+/// it names (ADR-0008, #576).
 ///
 /// Groups are resolved from the top of the merge order down: a group counts
 /// only if each of its rows is taken once the groups above it that count are
@@ -301,27 +404,45 @@ fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundS
 /// taken, and again, until no group does, so a group that loses a bound to a
 /// higher group does not hold the lower group that shares another bound with
 /// it. A group recorded under latest-wins is never held.
-pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<usize> {
-    let rows = ranking_statements(c, s, er, k);
-    let mut held: Vec<usize> = vec![];
+pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<Group> {
+    held_among(c, &ranking_statements(c, s, er, k))
+}
+
+/// [`groups_held_for_a_bound`], of the statements that rank.
+fn held_among(c: &Case, rows: &[BoundStatement]) -> Vec<Group> {
+    let mut held: Vec<Group> = vec![];
     loop {
         let highest = rows
             .iter()
-            .filter(|b| b.rule == Rule::Ranked && !held.contains(&b.tx))
-            .filter(|b| taken_among(c, &rows, &held, b.contribution, b.side) != Some(**b))
+            .filter(|b| b.rule == Rule::Ranked && !held.contains(&group_of(b)))
+            .filter(|b| taken_among(c, rows, &held, b.contribution, b.side) != Some(**b))
             .max_by_key(|b| statement_key(c, Rule::Ranked, b));
         match highest {
-            Some(b) => held.push(b.tx),
+            Some(b) => held.push(group_of(b)),
             None => return held,
         }
     }
 }
 
-/// Whether the group of bound statements stored at `tx` is held whole in a
-/// read after `k` transactions (ADR-0008, #182, #576): for Authority, or
-/// because a row of it is not the statement taken for its bound.
-pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize) -> bool {
-    group_lacks_authority(c, s, er, k, tx) || groups_held_for_a_bound(c, s, er, k).contains(&tx)
+/// Whether the group of bound statements that call `call` of transaction `tx`
+/// stored is held whole in a read after `k` transactions (ADR-0008, #182,
+/// #576): for Authority, or because a row of it is not the statement taken for
+/// its bound. A borrowed bound is in no group (ADR-0058).
+pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: usize) -> bool {
+    group_lacks_authority(c, s, er, k, (tx, call))
+        || groups_held_for_a_bound(c, s, er, k).contains(&(tx, call))
+}
+
+/// Whether a bound statement counts for its Contribution in a read after `k`
+/// transactions: it is stated by then, the Contribution counts, and it is not
+/// held, for Authority or for a lost bound. A borrowed bound is never held,
+/// whatever the Authority of the Episode that supplied it (ADR-0058).
+pub fn statement_counts(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
+    if b.borrowed {
+        return stated(c, s, er, k, b);
+    }
+    let rows = ranking_statements(c, s, er, k);
+    rows.contains(b) && !held_among(c, &rows).contains(&group_of(b))
 }
 
 /// A merge key. Tuples order lexicographically.
@@ -341,13 +462,13 @@ pub fn key(c: &Case, rule: Rule, x: &Contribution) -> Key {
 
 /// The order of the bound statements about one bound of a Contribution under
 /// `rule`: under ranked merge Authority first, then Reference time, then
-/// Recorded time, then order within the transaction; under latest-wins the
+/// Recorded time, then the call and the order within it; under latest-wins the
 /// latest recorded. The greatest is taken.
-fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> Key {
+fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> (i64, i64, usize, usize, usize) {
     let ep = c.ep(b.episode);
     match rule {
-        Rule::Ranked => (ep.authority, ep.reference, b.tx, b.ord),
-        Rule::LatestWins => (0, 0, b.tx, b.ord),
+        Rule::Ranked => (ep.authority, ep.reference, b.tx, b.call, b.ord),
+        Rule::LatestWins => (0, 0, b.tx, b.call, b.ord),
     }
 }
 
@@ -359,7 +480,7 @@ fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> Key {
 fn taken_among(
     c: &Case,
     rows: &[BoundStatement],
-    held: &[usize],
+    held: &[Group],
     i: usize,
     side: Side,
 ) -> Option<BoundStatement> {
@@ -367,16 +488,18 @@ fn taken_among(
         rows.iter()
             .filter(|b| b.contribution == i && b.side == side)
     };
-    let rule = here().max_by_key(|b| (b.tx, b.ord))?.rule;
+    let rule = here().max_by_key(|b| (b.tx, b.call, b.ord))?.rule;
     here()
-        .filter(|b| !held.contains(&b.tx))
+        .filter(|b| !held.contains(&group_of(b)))
         .max_by_key(|b| statement_key(c, rule, b))
         .copied()
 }
 
 /// The bound statement taken for one bound of Contribution `i`, if any: of
 /// those that rank, the rule of the latest recorded orders them, and the
-/// groups held for a lost bound take no part.
+/// groups held for a lost bound take no part. A borrowed bound is taken only
+/// where no other statement counts, and its Episodes all supply one instant,
+/// so any is as good as another (ADR-0058).
 pub fn taken(
     c: &Case,
     s: &Stored,
@@ -385,8 +508,13 @@ pub fn taken(
     i: usize,
     side: Side,
 ) -> Option<BoundStatement> {
-    let held = groups_held_for_a_bound(c, s, er, k);
-    taken_among(c, &ranking_statements(c, s, er, k), &held, i, side)
+    let rows = ranking_statements(c, s, er, k);
+    taken_among(c, &rows, &held_among(c, &rows), i, side).or_else(|| {
+        s.bounds
+            .iter()
+            .find(|b| b.borrowed && b.contribution == i && b.side == side && stated(c, s, er, k, b))
+            .copied()
+    })
 }
 
 /// The Valid time of Contribution `i` in a read after `k` transactions: each
@@ -472,12 +600,18 @@ pub fn value_at(
     winner(c, s, er, k, node, p, d).and_then(|w| w.value)
 }
 
+/// Whether a place can hold values at a day: a Node always can, and an Edge
+/// where it holds.
+fn holds(c: &Case, s: &Stored, er: &Erased, k: usize, node: usize, d: Day) -> bool {
+    node < c.node_scopes.len() || value_at(c, s, er, k, node, Property::Holds, d).is_some()
+}
+
 /// An As-of read of a Node: the values of the Version at the day, empty where
 /// there is none.
 pub type Read = Vec<(Property, &'static str)>;
 
 pub fn read_at(c: &Case, s: &Stored, er: &Erased, k: usize, node: usize, d: Day) -> Read {
-    if er.node_gone(c, node) {
+    if place_gone(c, s, er, node) || !holds(c, s, er, k, node, d) {
         return vec![];
     }
     Property::ALL
@@ -539,28 +673,63 @@ pub fn runs(
     runs
 }
 
-/// Whether Edge `i` remains: not erased, nor its Scope, an endpoint, or the
-/// Episode that wrote it.
-pub fn edge_remains(c: &Case, er: &Erased, i: usize) -> bool {
+/// The Episode that wrote the Edges of Scope `scope`: its first.
+fn writer(c: &Case, scope: usize) -> usize {
+    c.episodes
+        .iter()
+        .position(|e| e.scope == scope)
+        .unwrap_or(0)
+}
+
+/// Whether Edge `i` remains: not erased, nor its Scope or an endpoint, and a
+/// row still names it. The Episode that wrote it keeps it, and so does any
+/// Episode with a Contribution to it that remains: the Store deletes an Edge
+/// only once nothing names it. An Erasure deletes a Retraction once every
+/// Episode that cited its Version is erased, so it names nothing then.
+pub fn edge_remains(c: &Case, s: &Stored, er: &Erased, i: usize) -> bool {
     let Some(edge) = c.edges.get(i) else {
         return false;
     };
-    let writer = c
-        .episodes
+    let writer = writer(c, edge.scope);
+    let place = c
+        .edge_places
         .iter()
-        .position(|e| e.scope == edge.scope)
-        .unwrap_or(0);
+        .position(|&k| k == i)
+        .map(|p| c.node_scopes.len() + p);
+    let named = !er.episode_gone(c, writer)
+        || s.contributions.iter().any(|x| {
+            Some(x.node) == place
+                && !er.episode_gone(c, x.episode)
+                && !nothing_left(c, s, er, 0, x.tx)
+        });
     !(er.edges.contains(&i)
         || er.scopes.contains(&edge.scope)
         || er.node_gone(c, edge.source)
-        || er.node_gone(c, edge.target)
-        || er.episode_gone(c, writer))
+        || er.node_gone(c, edge.target))
+        && named
+}
+
+/// Whether place `n` is gone: a Node erased or in an erased Scope, or an Edge
+/// that does not remain ([`edge_remains`]).
+pub fn place_gone(c: &Case, s: &Stored, er: &Erased, n: usize) -> bool {
+    match n
+        .checked_sub(c.node_scopes.len())
+        .and_then(|p| c.edge_places.get(p))
+    {
+        Some(&edge) => !edge_remains(c, s, er, edge),
+        None => er.node_gone(c, n),
+    }
 }
 
 /// The values of a Node at a day after the first `t` transactions, nothing
-/// erased, in the order of [`Property::ALL`].
+/// erased, in the order of [`Property::ALL`]. An Edge that does not hold there
+/// has none.
 fn values_at(c: &Case, s: &Stored, t: usize, node: usize, d: Day) -> [Value; 2] {
-    Property::ALL.map(|p| value_at(c, s, &Erased::default(), t, node, p, d))
+    let none = Erased::default();
+    if !holds(c, s, &none, t, node, d) {
+        return [None; 2];
+    }
+    Property::ALL.map(|p| value_at(c, s, &none, t, node, p, d))
 }
 
 /// The bounds of the Contributions of Node `node` that count after `t`
@@ -612,24 +781,74 @@ fn instant(side: Side, bound: Option<Day>) -> (i8, Day) {
     }
 }
 
-/// The Contributions of a batch of writes recorded at `t` under `rule`.
+/// The Contributions of a batch of writes recorded at `t` under `rule`. A
+/// write of values to a place of `edges_from` on, an Edge, states `holds` too.
 fn write_contributions(
     t: usize,
     rule: Rule,
+    edges_from: usize,
     ws: &[Write],
 ) -> impl Iterator<Item = Contribution> + '_ {
     ws.iter().enumerate().flat_map(move |(ord, w)| {
-        w.values.iter().map(move |&(property, value)| Contribution {
-            node: w.node,
-            episode: w.episode,
-            property,
-            value,
-            valid: w.valid,
-            tx: t,
-            ord,
-            rule,
-        })
+        let holds = (w.node >= edges_from && !w.values.is_empty()).then_some(HOLDS);
+        w.values
+            .iter()
+            .copied()
+            .chain(holds)
+            .map(move |(property, value)| Contribution {
+                node: w.node,
+                episode: w.episode,
+                property,
+                value,
+                valid: w.valid,
+                tx: t,
+                ord,
+                rule,
+            })
     })
+}
+
+/// The Episodes that cite the Version of a place that holds at `day` after
+/// `t` transactions, whose days are `start` to `end`: each with a Contribution
+/// in effect on one of those days that states the value the place holds there,
+/// `holds` among them ([`runs`]).
+fn citing(
+    c: &Case,
+    s: &Stored,
+    t: usize,
+    node: usize,
+    day: Day,
+    (start, end): (Option<Day>, Option<Day>),
+) -> BTreeSet<usize> {
+    let none = Erased::default();
+    // The values change only at a bound, so one day of each segment will do.
+    let bounds = bounds_of(c, s, t, node);
+    let before = bounds
+        .iter()
+        .min()
+        .filter(|_| start.is_none())
+        .map(|&b| b - 1);
+    let days = bounds
+        .iter()
+        .copied()
+        .filter(|&b| start.is_none_or(|x| x <= b) && end.is_none_or(|x| b < x))
+        .chain(before)
+        .chain([day]);
+    let mut out = BTreeSet::new();
+    for d in days {
+        for p in [Property::Name, Property::Aliases, Property::Holds] {
+            let Some(v) = value_at(c, s, &none, t, node, p, d) else {
+                continue;
+            };
+            out.extend(
+                candidates(c, s, &none, t, node, p, d)
+                    .into_iter()
+                    .filter(|x| x.value == Some(v))
+                    .map(|x| x.episode),
+            );
+        }
+    }
+    out
 }
 
 /// Stores a statement of a bound of the Version of Node `node` that holds at
@@ -637,10 +856,11 @@ fn write_contributions(
 /// (`gnomon.state_bound_of`). It states that bound of every Contribution of
 /// the Node that counts and has it, as its bound statements leave it, on
 /// either side: so the Version and its neighbour move together. Stating the
-/// bound the Version has stores nothing. It is refused where no Version holds
-/// at `day`, where the Version or one of those Contributions would be left
-/// empty, where no Contribution has the bound, and where the Episode is
-/// retracted (ADR-0028).
+/// bound the Version has moves nothing. Either way the Episode supplies what
+/// is already borrowed at the instant it states ([`supply`]). It is refused
+/// where no Version holds at `day`, where the Version or one of those
+/// Contributions would be left empty, where no Contribution has the bound, and
+/// where the Episode is retracted (ADR-0028).
 fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     let Tx::StateBound {
         node,
@@ -652,18 +872,32 @@ fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     else {
         return false;
     };
-    if !values_at(c, s, t, node, day).iter().any(Option::is_some) {
+    state_bound_in(c, s, (t, t, 0), (node, episode, day), (side, at))
+}
+
+/// One statement of a bound, as [`state_bound`] says, made by call `call` of
+/// transaction `t` and reading what is stored after `k` transactions. A call of
+/// a transaction that already stored rows reads them with `k = t + 1`.
+fn state_bound_in(
+    c: &Case,
+    s: &mut Stored,
+    (k, t, call): (usize, usize, usize),
+    (node, episode, day): (usize, usize, Day),
+    (side, at): (Side, Day),
+) -> bool {
+    if !values_at(c, s, k, node, day).iter().any(Option::is_some) {
         return false;
     }
     let (start, end) = (
-        version_start(c, s, t, node, day),
-        version_end(c, s, t, node, day),
+        version_start(c, s, k, node, day),
+        version_end(c, s, k, node, day),
     );
     let old = match side {
         Side::From => start,
         Side::To => end,
     };
     if old == Some(at) {
+        supply(s, t, node, episode, at);
         return true;
     }
     // A Valid time is non-empty when its start is before its end.
@@ -682,9 +916,9 @@ fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
         .contributions
         .iter()
         .enumerate()
-        .filter(|&(_, x)| x.node == node && counts(c, s, &none, t, x))
+        .filter(|&(_, x)| x.node == node && counts(c, s, &none, k, x))
         .flat_map(|(i, _)| {
-            let v = valid(c, s, &none, t, i);
+            let v = valid(c, s, &none, k, i);
             [(i, Side::From, v), (i, Side::To, v)]
         })
         .filter(|&(_, side, v)| {
@@ -697,7 +931,7 @@ fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
         .collect();
     if stated.is_empty()
         || stated.iter().any(|&(_, side, v)| moved(v, side))
-        || s.retracted_by(episode, t)
+        || s.retracted_by(episode, k)
     {
         return false;
     }
@@ -712,10 +946,251 @@ fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
                 side,
                 at,
                 tx: t,
+                call,
                 ord,
                 rule,
+                borrowed: false,
             }),
     );
+    supply(s, t, node, episode, at);
+    true
+}
+
+/// The Episodes that state the instant `at` for place `node` after `t`
+/// transactions: of a Contribution whose bound it is, on either side, its own
+/// Episode where the Contribution states it, and the Episode of each counting
+/// statement that does, a borrowed bound among them (ADR-0058).
+fn suppliers(c: &Case, s: &Stored, t: usize, node: usize, at: Day) -> BTreeSet<usize> {
+    let none = Erased::default();
+    let mut out = BTreeSet::new();
+    for (i, x) in s.contributions.iter().enumerate() {
+        if x.node != node || !counts(c, s, &none, t, x) {
+            continue;
+        }
+        let v = valid(c, s, &none, t, i);
+        for (side, bound, own) in [
+            (Side::From, v.start, x.valid.start),
+            (Side::To, v.stop, x.valid.stop),
+        ] {
+            if bound != Some(at) {
+                continue;
+            }
+            if own == Some(at) {
+                out.insert(x.episode);
+            }
+            out.extend(
+                s.bounds
+                    .iter()
+                    .filter(|b| {
+                        b.contribution == i
+                            && b.side == side
+                            && b.at == at
+                            && statement_counts(c, s, &none, t, b)
+                    })
+                    .map(|b| b.episode),
+            );
+        }
+    }
+    out
+}
+
+/// Records, for each Contribution of transaction `t` from index `first` on, a
+/// borrowed bound statement of `side` at `at` for each Episode in `from`: the
+/// Episodes that supplied the instant (ADR-0058). None is in a group, since a
+/// ranked merge never holds a borrowed bound.
+fn borrow(s: &mut Stored, t: usize, first: usize, side: Side, at: Day, from: &BTreeSet<usize>) {
+    let rule = s.rule;
+    for contribution in first..s.contributions.len() {
+        for &episode in from {
+            s.bounds.push(BoundStatement {
+                contribution,
+                episode,
+                side,
+                at,
+                tx: t,
+                call: 0,
+                ord: 0,
+                rule,
+                borrowed: true,
+            });
+        }
+    }
+}
+
+/// Makes Episode `episode`, which states the instant `at` for place `node` in
+/// transaction `t`, a supplier of each bound borrowed at that instant there
+/// (ADR-0058): one borrowed bound statement for each Contribution and side
+/// with one from a supplier that is not retracted, which is what an Erasure of
+/// the supplier would leave. A retracted Episode states nothing.
+fn supply(s: &mut Stored, t: usize, node: usize, episode: usize, at: Day) {
+    if s.retracted_by(episode, t) {
+        return;
+    }
+    let borrowed: Vec<(usize, Side)> = s
+        .bounds
+        .iter()
+        .filter(|b| {
+            b.borrowed
+                && b.at == at
+                && !s.retracted_by(b.episode, t)
+                && s.contributions[b.contribution].node == node
+        })
+        .map(|b| (b.contribution, b.side))
+        .collect();
+    let rule = s.rule;
+    for (contribution, side) in borrowed {
+        let supplies = s.bounds.iter().any(|b| {
+            b.borrowed && b.contribution == contribution && b.side == side && b.episode == episode
+        });
+        if !supplies {
+            s.bounds.push(BoundStatement {
+                contribution,
+                episode,
+                side,
+                at,
+                tx: t,
+                call: 0,
+                ord: 0,
+                rule,
+                borrowed: true,
+            });
+        }
+    }
+}
+
+/// Stores a repeat of the Version of a place that holds at `day` at
+/// transaction `t`, and returns whether the Store accepts it (`restate` of the
+/// Pipeline over `gnomon.write_edge_borrowing`). It is refused where the
+/// Episode is retracted (ADR-0028) or no Version holds at `day`. Each bound of
+/// the Version it leaves unknown is left unknown. One the Episode states as
+/// the Version has it is the Episode's own, on its Contribution, and the others
+/// are borrowed, with one borrowed bound statement for each Episode that
+/// supplies the instant. Then each bound the Episode states that differs, the
+/// start before the end, is stated over the Version, unless the Version cannot
+/// take it. One of these statements refused refuses the whole transaction.
+/// Where a start leaves no value at `day`, the repeat stops: what it stored so
+/// far stays, and the end is not stated, as `restate` of the Pipeline does
+/// (#630).
+fn restate(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
+    let Tx::Restate {
+        node,
+        episode,
+        day,
+        from,
+        to,
+    } = *tx
+    else {
+        return false;
+    };
+    let here = values_at(c, s, t, node, day);
+    if s.retracted_by(episode, t) || !here.iter().any(Option::is_some) {
+        return false;
+    }
+    let before = s.clone();
+    let held = [
+        (Side::From, version_start(c, s, t, node, day), from),
+        (Side::To, version_end(c, s, t, node, day), to),
+    ];
+    // The bound the Contribution states, and the instant it borrows.
+    let plan = held.map(|(side, held, stated)| match held {
+        None => (side, None, None),
+        Some(h) if stated == Some(h) => (side, Some(h), None),
+        Some(h) => (side, None, Some((h, suppliers(c, s, t, node, h)))),
+    });
+    let first = s.contributions.len();
+    let rule = s.rule;
+    let holds = (node >= c.node_scopes.len()).then_some(HOLDS);
+    for (property, value) in Property::ALL.into_iter().zip(here).chain(holds) {
+        if value.is_some() {
+            s.contributions.push(Contribution {
+                node,
+                episode,
+                property,
+                value,
+                valid: ValidTime {
+                    start: plan[0].1,
+                    stop: plan[1].1,
+                },
+                tx: t,
+                ord: 0,
+                rule,
+            });
+        }
+    }
+    for (side, own, borrowed) in plan {
+        if let Some(at) = own {
+            supply(s, t, node, episode, at);
+        }
+        if let Some((at, from)) = borrowed {
+            borrow(s, t, first, side, at, &from);
+        }
+    }
+    // What the Episode stated over the Version, read as the transaction has
+    // left it. Each statement is a call of its own, and the borrowed bounds
+    // above, which are never in a group, share call 0 with the first.
+    let k = t + 1;
+    for (call, (side, stated)) in [(Side::From, from), (Side::To, to)].into_iter().enumerate() {
+        let Some(at) = stated else { continue };
+        if !values_at(c, s, k, node, day).iter().any(Option::is_some) {
+            break;
+        }
+        let fits = match side {
+            Side::From => version_end(c, s, k, node, day).is_none_or(|end| at < end),
+            Side::To => version_start(c, s, k, node, day).is_none_or(|start| start < at),
+        };
+        if fits && !state_bound_in(c, s, (k, t, call), (node, episode, day), (side, at)) {
+            *s = before;
+            return false;
+        }
+    }
+    true
+}
+
+/// Stores a Retraction of the Version of a place that holds at `day` at
+/// transaction `t`, and returns whether the Store accepts it
+/// (`gnomon.write_ending`). It is refused where the Episode is retracted
+/// (ADR-0028) or no Version with values holds at `day`. It is held as nulls of
+/// each property of that Version, and of `holds` for an Edge, at its Episode's
+/// rank. Neither bound of the Version is its own: each is borrowed from the
+/// Episodes that stated it (ADR-0058).
+fn retract(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
+    let Tx::Retract { node, episode, day } = *tx else {
+        return false;
+    };
+    let here = values_at(c, s, t, node, day);
+    if s.retracted_by(episode, t) || !here.iter().any(Option::is_some) {
+        return false;
+    }
+    let start = version_start(c, s, t, node, day);
+    let end = version_end(c, s, t, node, day);
+    let cited = citing(c, s, t, node, day, (start, end));
+    let held = [(Side::From, start), (Side::To, end)]
+        .map(|(side, bound)| bound.map(|at| (side, at, suppliers(c, s, t, node, at))));
+    let first = s.contributions.len();
+    let holds = (node >= c.node_scopes.len()).then_some(HOLDS);
+    let nulls = Property::ALL
+        .into_iter()
+        .zip(here)
+        .chain(holds)
+        .filter(|(_, v)| v.is_some())
+        .map(|(property, _)| Contribution {
+            node,
+            episode,
+            property,
+            value: None,
+            valid: ValidTime {
+                start: None,
+                stop: None,
+            },
+            tx: t,
+            ord: 0,
+            rule: s.rule,
+        });
+    s.contributions.extend(nulls);
+    s.retracted_versions.push((t, cited));
+    for (side, at, from) in held.into_iter().flatten() {
+        borrow(s, t, first, side, at, &from);
+    }
     true
 }
 
@@ -723,15 +1198,26 @@ fn state_bound(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
 /// retracted Episode takes no new Contribution (ADR-0028), so the Store
 /// refuses a whole batch that cites one. An End of validity needs a current
 /// Version that holds across its day, not one that starts there. It is held as
-/// nulls, from its day to the end of that Version, of each property of that
-/// Version, at its Episode's rank. Every row records the rule in force.
+/// nulls, from its day, of each property of a Node's Version, or of `holds`
+/// alone for an Edge (ADR-0007), at its Episode's rank. The end of that
+/// Version is not the ending's own: it is borrowed from the Episodes that
+/// stated it (ADR-0058). Every row records the rule in force.
 fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
     match *tx {
         Tx::Writes(ref ws) => {
             if ws.iter().any(|w| s.retracted_by(w.episode, t)) {
                 return false;
             }
-            s.contributions.extend(write_contributions(t, s.rule, ws));
+            let edges_from = c.node_scopes.len();
+            s.contributions
+                .extend(write_contributions(t, s.rule, edges_from, ws));
+            // A write of nothing is one of an Episode the case is without
+            // ([`Case::without_episode`]), and states no bound.
+            for w in ws.iter().filter(|w| !w.values.is_empty()) {
+                for at in [w.valid.start, w.valid.stop].into_iter().flatten() {
+                    supply(s, t, w.node, w.episode, at);
+                }
+            }
             true
         }
         Tx::EndValidity { node, episode, at } => {
@@ -742,25 +1228,38 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             {
                 return false;
             }
+            // The ending states only its own instant. The end of the Version
+            // is borrowed from the Episodes that stated it, which the Store
+            // works out before it stores the ending (ADR-0058). Some Episode
+            // always did: a Version ends where a Contribution that counts has
+            // a bound, and that bound is its own or a statement's.
+            let end = version_end(c, s, t, node, at).map(|e| (e, suppliers(c, s, t, node, e)));
+            let first = s.contributions.len();
             let valid = ValidTime {
                 start: Some(at),
-                stop: version_end(c, s, t, node, at),
+                stop: None,
             };
-            let nulls = Property::ALL
-                .into_iter()
-                .zip(here)
-                .filter(|(_, v)| v.is_some())
-                .map(|(property, _)| Contribution {
-                    node,
-                    episode,
-                    property,
-                    value: None,
-                    valid,
-                    tx: t,
-                    ord: 0,
-                    rule: s.rule,
-                });
+            let properties: Vec<Property> = if node < c.node_scopes.len() {
+                let held = Property::ALL.into_iter().zip(here);
+                held.filter(|(_, v)| v.is_some()).map(|(p, _)| p).collect()
+            } else {
+                vec![Property::Holds]
+            };
+            let nulls = properties.into_iter().map(|property| Contribution {
+                node,
+                episode,
+                property,
+                value: None,
+                valid,
+                tx: t,
+                ord: 0,
+                rule: s.rule,
+            });
             s.contributions.extend(nulls);
+            supply(s, t, node, episode, at);
+            if let Some((end, from)) = end {
+                borrow(s, t, first, Side::To, end, &from);
+            }
             true
         }
         Tx::RetractEpisode(e) => {
@@ -773,17 +1272,41 @@ fn step(c: &Case, s: &mut Stored, t: usize, tx: &Tx) -> bool {
             s.rule = rule;
             true
         }
+        Tx::Retract { .. } => retract(c, s, t, tx),
         Tx::StateBound { .. } => state_bound(c, s, t, tx),
+        Tx::Restate { .. } => restate(c, s, t, tx),
     }
 }
 
 /// Whether the Store accepts each transaction, and what the whole sequence
-/// stores.
+/// stores. Each Edge place starts with the Contribution of `holds` that created
+/// it: of the Episode that wrote it, over all time, under the case's first
+/// rule. It states no value a read returns, but a statement of a bound the
+/// Edge leaves unknown names it, so under ranked merge an Episode of lower
+/// Authority than the writer's is held there (#182). It is stored at
+/// transaction 0, which no read of an Edge place before that transaction
+/// needs, since the Edge then holds no value.
 pub fn elaborate(c: &Case) -> (Vec<bool>, Stored) {
     let mut s = Stored {
         rule: c.rule,
         ..Stored::default()
     };
+    for (p, &i) in c.edge_places.iter().enumerate() {
+        let Some(edge) = c.edges.get(i) else { continue };
+        s.contributions.push(Contribution {
+            node: c.node_scopes.len() + p,
+            episode: writer(c, edge.scope),
+            property: Property::Holds,
+            value: HOLDS.1,
+            valid: ValidTime {
+                start: None,
+                stop: None,
+            },
+            tx: 0,
+            ord: 0,
+            rule: c.rule,
+        });
+    }
     let accepted = c
         .sequence
         .iter()
@@ -817,12 +1340,19 @@ impl Tx {
                     })
                     .collect(),
             ),
-            Tx::EndValidity { episode, .. } | Tx::StateBound { episode, .. } if episode == e => {
+            Tx::EndValidity { episode, .. }
+            | Tx::Retract { episode, .. }
+            | Tx::StateBound { episode, .. }
+            | Tx::Restate { episode, .. }
+                if episode == e =>
+            {
                 Tx::Writes(vec![])
             }
             Tx::RetractEpisode(x) if x == e => Tx::Writes(vec![]),
             Tx::EndValidity { .. }
+            | Tx::Retract { .. }
             | Tx::StateBound { .. }
+            | Tx::Restate { .. }
             | Tx::RetractEpisode(_)
             | Tx::SetRule(_) => self.clone(),
         }
@@ -853,10 +1383,12 @@ pub struct Outcome {
 pub fn run(c: &Case, erasures: &[Erasure], last_day: u32) -> Outcome {
     let (accepted, s) = elaborate(c);
     let step = |er: &Erased| Step {
-        edges: (0..c.edges.len()).map(|i| edge_remains(c, er, i)).collect(),
+        edges: (0..c.edges.len())
+            .map(|i| edge_remains(c, &s, er, i))
+            .collect(),
         reads: (1..=c.sequence.len())
             .map(|k| {
-                (0..c.node_scopes.len())
+                (0..c.places())
                     .map(|node| {
                         (0..=last_day)
                             .map(|d| read_at(c, &s, er, k, node, Day::from(d)))

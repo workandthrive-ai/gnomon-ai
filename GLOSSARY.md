@@ -103,7 +103,7 @@ One Episode's statement of where the Valid time of an existing Contribution begi
 _Avoid_: bound, date fix, date statement
 
 **Borrowed bound**:
-A bound of Valid time that gnomon takes from one Episode's statement and applies to another Episode's. It holds only while an Episode that supplied it remains. Unlike a Bound statement, the Episode it applies to never said it.
+A bound of Valid time that gnomon takes from one Episode's statement and applies to another Episode's. It holds only while an Episode that supplied it remains. Unlike a Bound statement, it was not said by the Episode it applies to when it was borrowed. An Episode that says it later supplies it too.
 _Avoid_: copied bound, inherited bound
 
 **Held statement**:

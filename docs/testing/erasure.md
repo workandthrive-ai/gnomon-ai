@@ -122,21 +122,34 @@
   token rows give. A failing sequence shrinks to a short one; `PROPTEST_RNG_SEED` fixes the
   sequences. A second test runs the extended cases, 32 by default or `GNOMON_ORACLE_CASES`, against
   the model with the same no-residue checks after each Erasure. They add Ends of validity, Episode
-  Retractions, merge rule changes and bound statements to the sequence, and the test recomputes the
-  whole timeline of each Node and Edge to show that this changes nothing. Its generator runs the
-  model on the sequence before each End of validity and aims four in five at a Node and day where a
-  Version holds across the day before. The rest go where none does, so the Store refuses them, and
-  where there is no such Node and day they fall back to one where a Version holds. An aimed
-  statement cites an Episode not yet retracted, where there is one, and an unaimed one may cite a
-  retracted Episode. With `GNOMON_ORACLE_CASES` set to 32 or more, the test fails unless at least
-  half of its Ends of validity were accepted and some were refused. A default run only prints the
-  tally. Two tests replay cases the sequences once shrank to: one where Erase Episode left a current
-  Version it never closed without its token and name rows, and one in which an Erasure adds texts to
-  a Scope's totals and removes words from them. The reproduction of #335 erases an Episode that
-  supplied part of a Version another Episode's End of validity names, and the no-residue checks find
-  no statement row still naming the deleted Version. A further property, which runs no Erasure,
-  compares the merge's compute step with the Versions the model gives ([The reference
-  model](reference-model.md#the-compute-step-against-the-model), #584).
+  Retractions, merge rule changes, bound statements, writes to the Edges, repeats of an Edge's
+  Version and Retractions of a Version to the sequence, and the test recomputes the whole timeline
+  of each Node and Edge to show that this changes nothing. A repeat borrows the bounds it needs from
+  the Episodes that stated them (ADR-0058, #630), so an Erasure of every Episode that supplied one
+  leaves it unstated, as it would have been had the Episode never existed. An End of validity
+  borrows the end of the Version it ends the same way (#622), so an Erasure of every Episode that
+  stated that end leaves the ending open-ended, which is not the history without the Episode and is
+  why T1b assumes none. A Retraction borrows both bounds of its Version (#623): it goes once every
+  Episode behind the Version is erased, and Retract Episode of them leaves it counting for nothing.
+  A statement or a write of an instant that a bound is borrowed at makes its Episode a supplier too
+  (#626), so the bound stays while that Episode does.
+  The model reads each Edge as a place beside the Nodes, and an Edge another Episode wrote to
+  survives the erasure of the Episode that created it. The model starts each Edge with the `holds`
+  Contribution its creation wrote, so under ranked merge a statement over a bound the Edge leaves
+  unknown is held until the Episode that created it is erased, as the Store holds it. Repeats state
+  bounds under either rule. Its generator runs the model on the sequence before each End of validity
+  and aims four in five at a Node and day where a Version holds across the day before. The rest go
+  where none does, so the Store refuses them, and where there is no such Node and day they fall back
+  to one where a Version holds. An aimed statement cites an Episode not yet retracted, where there
+  is one, and an unaimed one may cite a retracted Episode. With `GNOMON_ORACLE_CASES` set to 32 or
+  more, the test fails unless at least half of its Ends of validity were accepted and some were
+  refused. A default run only prints the tally. Two tests replay cases the sequences once shrank to:
+  one where Erase Episode left a current Version it never closed without its token and name rows,
+  and one in which an Erasure adds texts to a Scope's totals and removes words from them. The
+  reproduction of #335 erases an Episode that supplied part of a Version another Episode's End of
+  validity names, and the no-residue checks find no statement row still naming the deleted Version.
+  A further property, which runs no Erasure, compares the merge's compute step with the Versions the
+  model gives ([The reference model](reference-model.md#the-compute-step-against-the-model), #584).
   `.config/nextest.toml` gives each test of this binary eight minutes instead of three.
 
 ## Erasure's locks and `max_locks_per_transaction`

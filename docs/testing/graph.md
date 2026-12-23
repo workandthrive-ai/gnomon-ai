@@ -10,7 +10,79 @@
   The verb is recomputed on Erasure, only an Edge of the Episode's Scope can match, no other Edge
   Kind takes a verb, and `context` returns it. A restatement is kept when the same Episode ends the
   Edge it restates, two statements of one held Edge list it once, and a blank verb keeps the Edge
-  without one.
+  without one. A repeat whose stated start leaves the Edge with no verb at its Reference time stops
+  there: it keeps its write and that start, and states no end (#630).
+- `crates/gnomon/tests/add_episode_contradiction.rs` is seam 1 for the Pipeline's handling of an
+  Edge that an Episode states again, and of contradiction between Edges (#33), through `add_episode`
+  with a scripted model. A repeat writes only the bounds its Episode stated and borrows the bounds
+  of the held Version (#629, ADR-0058). A repeat that states no start leaves the Edge with an
+  unknown start after an Erasure or a Retract Episode of the Episode that stated it. A bound the
+  repeat stated and the Version already had is its own and outlasts the Episode it matches. A bound
+  two Episodes stated stays while either remains. A start the repeat states over the borrowed one
+  outlasts the Episode it borrowed from. Each bound the Version can hold is stated and the rest are
+  left. A new Edge that is older than the Edge it contradicts ends where that Edge's Version starts,
+  and borrows that end: an Erasure or a Retract Episode of the Episode that stated the start leaves
+  the older Edge with no end, the end stays while another Episode states the same start, and an end
+  the older Edge stated itself is its own and stays (#625). A Correction clipped to the held Version
+  borrows the start or the end it was clipped to, or both: an Erasure or a Retract Episode of the
+  Episode that stated it leaves the Correction with the bounds its own Episode stated, so it does
+  not reach the Edge's other periods outside them, and is open where that Episode stated none. A
+  bound the new Edge's Episode stated is the Correction's own, also where it equals the Version's or
+  is wider. A Version bound that is unknown is not borrowed. A bound that two Episodes stated stays
+  while either remains. A Correction clipped to the end the new Edge borrowed from another Edge's
+  Version borrows that end from that other Version too (#624).
+  A repeat of an Edge the graph already holds, given an end where another Edge's Version starts,
+  keeps that end after the Episode that stated it is gone: a test pins that gap (ADR-0058).
+- `crates/gnomon/tests/borrowed_bound.rs` is seam 1 for `gnomon.write_edge_borrowing` and the
+  borrowed bound it records (#628, #629): the suppliers of each instant, the merge ranking a
+  borrowed bound below every real statement, the refusals, Erasure and Retract Episode in every
+  order, `Transaction::write_edge_borrowing`, the Rust call the Pipeline's repeat makes,
+  `gnomon.correct_edge_borrowing` and `Transaction::correct_edge_borrowing`, the calls that record a
+  Correction over borrowed bounds (#624), and `Transaction::create_edge_borrowing`, the call that
+  creates the older Edge with an end borrowed from a Version of another Edge (#625). A Version of
+  another Scope is refused for a new Edge as for an existing one. A borrow from another Edge that a
+  later transaction wrote, or an Erasure replaced while the borrow waited, is refused as a
+  serialization failure, and a Retract Episode or an Erasure of the supplier waits for an open
+  borrow. The tests after those are for the
+  End of validity (#622), which borrows the end of the Version it ends from the Episodes that stated
+  it: erasing or retracting the Episode that stated the end, or the one that wrote the Version,
+  leaves the ending open-ended and no row keeps the instant, a ranked merge never holds the borrowed
+  end, a Node's ending borrows the same way, and `list_statements` shows the borrowed end only while
+  a supplier remains. An ending of two properties borrows from each of two suppliers, and keeps its
+  end until the second goes. An ending whose end another Episode moved keeps that move once its
+  supplier is erased, in either order of the two Erasures. The Correction's tests come next: a
+  Correction reads and lists as one that states the Version's Valid time itself while every Episode
+  stands, under latest-wins and under ranked merge, whichever Authority is higher. It stores no
+  bound its Episode did not state, it needs a current Version over the borrowed instants and not
+  over the open bounds it stores, and an Erasure or a Retract Episode of the supplier leaves it with
+  the bounds its Episode stated, whether the supplier or the Correction's own Episode goes first. A
+  wider bound its Episode stated is stored under the borrowed one and is left without the suppliers,
+  each side apart and under ranked merge too, and no other write borrows on a side it states. Its
+  open stored bounds change no read while a supplier stands and no newer statement after, and once
+  every supplier is gone it replaces what an older Episode stated about another period, as an End of
+  validity does. The Retraction's tests follow (#623): it borrows each bound of its Version from the
+  Episode that stated it, of a Node or an Edge, and borrows nothing where the Version has none. It
+  stands while either of two Episodes that cited the Version remains, and counts for nothing once
+  both are erased or retracted: its Contributions then count in no merge, hold no group of bound
+  statements, take no new one and supply no borrowed bound, so that Retract Episode reads as Erasure
+  does. A ranked merge never holds its borrowed bounds, and `list_statements` shows them only while
+  a supplier remains. A Version can lack the Citation of an Episode that states its value (#587),
+  and its Retraction stands while that Episode does, also where the Version cites only a retracted
+  Episode. It also stands for an Episode the Version cites that no longer states the value. A
+  Retraction that stands only for the Episode that wrote an Edge or a Node with no dates has lost
+  its bounds and covers all time, which two tests pin. The tests of a later supplier follow
+  (#626): an Episode that states a borrowed instant after the borrow, by a statement that changes
+  no bound, a write, a Correction, a repeat or an End of validity, supplies it too, so erasing or
+  retracting the first supplier leaves the bound and erasing or retracting both leaves it unstated.
+  Adding one changes no read, also at another precision or a lower Authority. Two tests take an Edge
+  and a Node through every order of undoing the three Episodes, by Erasure, by Retract Episode and
+  by both in turn, under each merge rule, with the later supplier the lowest in Authority. A
+  statement of another instant, one of another Edge and one of a retracted Episode supply nothing.
+  Seven tests of two of these writes at once end the file. Each takes three Episodes through every
+  order of undoing them, as those two do: a Retraction of an Edge and of a Node and a Correction,
+  each with a later supplier of one of its bounds, a Correction clipped to a bound an End of validity
+  borrowed, a repeat and a Retraction of an Edge that ends at another's start, and a repeat of that
+  other Edge.
 - `crates/gnomon/tests/kinds.rs` is seam 1 for Kind registration: registering and reading Kinds, and
   evaluating their compiled rules with `jsonb_path_match`.
 - `crates/gnomon/tests/nodes.rs` is seam 1 for Nodes: writing a patch of property values citing an
@@ -156,8 +228,10 @@
   the retracted Episode alone, and one that repeats a value a standing Episode states, are both
   refused at commit and leave no row of it. A transaction that writes a value citing an Episode and
   retracts it is refused, in either order. A bound statement takes the same commit-time check: one
-  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the Episode
-  Retraction in its own transaction, while a call that changes no bound stores nothing and succeeds.
+  that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the
+  Episode Retraction in its own transaction. A call that changes no bound and cites a retracted
+  Episode stores nothing and succeeds. One that states a borrowed instant stores a borrowed bound
+  (#626), so it is refused where the Episode Retraction follows in its transaction.
   Before that commit, the Retract Episode's recompute already leaves out the bound its own
   transaction stated, which is recorded at the same instant as the Episode Retraction.
   A catalog test lists every table with an `episode_id` column and whether it takes the check, so a

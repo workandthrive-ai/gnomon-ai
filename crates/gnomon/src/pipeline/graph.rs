@@ -27,9 +27,9 @@ use crate::embed::{EmbedError, Embedder};
 use crate::model::http::spend_cap;
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
-    AsOf, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf, NewEdge, NewNode, NodeId,
-    Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, StageError, StageOutcome, StageRecord,
-    StageUsage, StageWrite, TenantId, ValidTime, WriteStatus,
+    AsOf, BorrowedBounds, Bound, Caller, DIFFERENT_FROM_KIND, EpisodeId, Error, Kind, KindOf,
+    NewEdge, NewNode, NodeId, Patch, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, StageError,
+    StageOutcome, StageRecord, StageUsage, StageWrite, TenantId, ValidTime, WriteStatus,
 };
 
 pub(super) struct Context<'a> {
@@ -932,7 +932,9 @@ async fn write(
         let Some(matched) = plan.same.filter(|_| joins(e)) else {
             continue;
         };
-        let valid_time = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row).await?;
+        let valid_time = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row)
+            .await?
+            .valid_time;
         match restated.iter_mut().find(|(edge, _)| *edge == matched) {
             Some((_, stated)) => stated.push(valid_time),
             None => restated.push((matched, vec![valid_time])),
@@ -946,30 +948,43 @@ async fn write(
         if !joins(e) {
             continue;
         }
-        let valid_time = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row).await?;
-        contradict::apply(
-            &mut tx,
-            plan,
-            valid_time,
-            episode_row,
-            allow_source_retractions,
-        )
-        .await?;
+        let ended = contradict::sooner_end(&mut tx, plan, e.valid_time, episode_row).await?;
+        let valid_time = ended.valid_time;
+        contradict::apply(&mut tx, plan, &ended, episode_row, allow_source_retractions).await?;
         if plan.same.is_some() {
             continue;
         }
-        let (id, outcome) = tx
-            .create_edge(
-                &NewEdge {
-                    tenant: Some(tenant),
-                    scope: scope.clone(),
-                    kind: e.kind.clone(),
-                    source: ids[e.source],
-                    target: ids[e.target],
-                },
-                &Patch::new(episode, valid_time, verb_values(e.named_verb())),
-            )
-            .await?;
+        let new = NewEdge {
+            tenant: Some(tenant),
+            scope: scope.clone(),
+            kind: e.kind.clone(),
+            source: ids[e.source],
+            target: ids[e.target],
+        };
+        let values = verb_values(e.named_verb());
+        let (id, outcome) = match ended.borrowed_end {
+            // An end taken from another Edge's Version is not the Episode's
+            // own: the write leaves it unstated and borrows it (ADR-0058).
+            Some(end) => {
+                let own = ValidTime {
+                    from: valid_time.from,
+                    to: Bound::Unknown,
+                };
+                tx.create_edge_borrowing(
+                    &new,
+                    &Patch::new(episode, own, values),
+                    &BorrowedBounds {
+                        start: None,
+                        end: Some(end),
+                    },
+                )
+                .await?
+            }
+            None => {
+                tx.create_edge(&new, &Patch::new(episode, valid_time, values))
+                    .await?
+            }
+        };
         out.edges.push((id, outcome.status));
     }
     hold.mark(|h| &mut h.edges);
