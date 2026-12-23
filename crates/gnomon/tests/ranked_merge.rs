@@ -2343,6 +2343,80 @@ async fn a_group_held_for_authority_leaves_another_held_for_a_lost_bound() {
     }
 }
 
+/// A group is held only by what was recorded by the instant the merge computes.
+/// G (Authority 1) moves the end of gold and the start of platinum to June. A
+/// (Authority 5) later moves both to August, so from then on G is held. An
+/// Erasure of an Episode that wrote to the subject before G replays G's step,
+/// and a read As-of a known-at before A still returns June (ADR-0007).
+#[tokio::test]
+async fn a_replay_does_not_hold_a_group_for_a_statement_recorded_after_it() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let e1 = w.episode(at(2024, 1, 1), Some(0)).await;
+        let unrelated = w.episode(at(2024, 1, 2), Some(0)).await;
+        let g = w.episode(at(2024, 2, 1), Some(1)).await;
+        let a = w.episode(at(2024, 3, 1), Some(5)).await;
+        let s = w
+            .subject(
+                on,
+                e1,
+                ValidTime::between(at(2024, 1, 1), at(2024, 5, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        w.write_to(
+            s,
+            unrelated,
+            ValidTime::between(at(2030, 1, 1), at(2030, 2, 1)),
+            json!({ "seats": 1 }),
+        )
+        .await;
+        w.write_to(
+            s,
+            e1,
+            ValidTime::since(at(2024, 5, 1)),
+            json!({ "plan": "platinum" }),
+        )
+        .await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        let moved = w.state_on(s, gold, g, BoundSide::End, at(2024, 6, 1)).await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        w.state_on(s, gold, a, BoundSide::End, at(2024, 8, 1)).await;
+
+        for erased in [false, true] {
+            if erased {
+                w.caller().erase_episode(w.tenant, unrelated).await.unwrap();
+            }
+            let mut then = vec![];
+            for day in [at(2024, 5, 15), at(2024, 6, 15)] {
+                let as_of = AsOf::at(day, moved.recorded_at);
+                let values = match s {
+                    Subject::Node(n) => w
+                        .caller()
+                        .read_node(w.tenant, n, as_of)
+                        .await
+                        .unwrap()
+                        .map(|v| (v.values, v.valid_time)),
+                    Subject::Edge(e) => w
+                        .caller()
+                        .read_edge(w.tenant, e, as_of)
+                        .await
+                        .unwrap()
+                        .map(|v| (v.values, v.valid_time)),
+                };
+                then.push(values.unwrap());
+            }
+            assert_eq!(then[0].0["plan"], "gold", "{on:?} {erased}");
+            assert_eq!(then[0].1.to, Bound::At(at(2024, 6, 1)), "{on:?} {erased}");
+            assert_eq!(then[1].0["plan"], "platinum", "{on:?} {erased}");
+            assert_eq!(then[1].1.from, Bound::At(at(2024, 6, 1)), "{on:?} {erased}");
+            let now = w.read_at(s, at(2024, 7, 1)).await.unwrap();
+            assert_eq!(now.values["plan"], "gold", "{on:?} {erased}: A counts now");
+            assert_eq!(now.valid_time.to, Bound::At(at(2024, 8, 1)), "{on:?}");
+        }
+    }
+}
+
 // A statement that would leave a Contribution with no Valid time, given the
 // statements taken above it, is skipped and its group is held whole
 // (ADR-0008, #577).

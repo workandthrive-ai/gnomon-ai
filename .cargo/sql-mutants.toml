@@ -1597,6 +1597,13 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 [[accepted]]
 function = "gnomon.held_bound_groups"
 operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
 original = "r.tenant_id = c.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
