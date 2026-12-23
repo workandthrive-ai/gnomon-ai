@@ -1450,10 +1450,12 @@ async fn a_correction_clipped_to_a_bound_two_episodes_stated_keeps_it_while_eith
 /// Jo owns Acme from 2024, as Episode `m` stated, and Kim owns Acme from 2022,
 /// as `c` stated. Sam owned Acme from June 2023: older than Jo's Edge, so it
 /// ends where that Version starts, and it contradicts Kim's Edge as wrong,
-/// over the time they share. `to` is the end Sam's Episode states.
+/// over the time they share. `to` is the end Sam's Episode states, and
+/// `kims_end` the end of Kim's Edge.
 async fn an_older_edge_that_corrects_another(
     w: &World,
     to: Stated,
+    kims_end: Bound,
 ) -> (EpisodeId, EdgeId, gnomon::pipeline::AddEpisodeResult) {
     let nodes = w.episode(at(2022, 1, 1), None).await;
     let account = |name| {
@@ -1478,7 +1480,16 @@ async fn an_older_edge_that_corrects_another(
     w.edge(jo, acme, m, ValidTime::since_bound(year(2024)), json!({}))
         .await;
     let kims = w
-        .edge(kim, acme, c, ValidTime::since(at(2022, 1, 1)), json!({}))
+        .edge(
+            kim,
+            acme,
+            c,
+            ValidTime {
+                from: instant(2022, 1, 1),
+                to: kims_end,
+            },
+            json!({}),
+        )
         .await;
     let mut script = Script::new("unrelated");
     script.valid_from = ("2023-06", "month");
@@ -1501,16 +1512,20 @@ async fn an_older_edge_that_corrects_another(
 /// Edge ends at the start of another Edge's Version, the Correction ends
 /// there too, and that end is borrowed from the Episode that stated it. A
 /// later end the new Edge's Episode stated is the Correction's own under it.
+/// The same holds when the corrected Version has an end of its own, which is
+/// always later than the borrowed one.
 #[tokio::test]
 async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
-    for (erase, to, own_end) in [
-        (true, UNSTATED, Bound::Unknown),
-        (false, UNSTATED, Bound::Unknown),
-        (true, ("2025-01", "month"), month(2025, 1)),
-        (false, ("2025-01", "month"), month(2025, 1)),
+    for (erase, to, own_end, kims_end) in [
+        (true, UNSTATED, Bound::Unknown, Bound::Unknown),
+        (false, UNSTATED, Bound::Unknown, Bound::Unknown),
+        (true, ("2025-01", "month"), month(2025, 1), Bound::Unknown),
+        (false, ("2025-01", "month"), month(2025, 1), Bound::Unknown),
+        (true, UNSTATED, Bound::Unknown, instant(2024, 9, 1)),
+        (false, UNSTATED, Bound::Unknown, instant(2024, 9, 1)),
     ] {
         let w = World::new().await;
-        let (m, kims, result) = an_older_edge_that_corrects_another(&w, to).await;
+        let (m, kims, result) = an_older_edge_that_corrects_another(&w, to, kims_end).await;
         let older = written(&result).edges[0].0;
         assert_eq!(
             stated_times(&w, kims).await,
@@ -1521,7 +1536,7 @@ async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
                     to: year(2024)
                 }
             )],
-            "erase: {erase}"
+            "erase: {erase}, Kim's Edge ends at {kims_end:?}"
         );
 
         undo(&w, m, erase).await;
@@ -1531,7 +1546,7 @@ async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
         assert_eq!(
             valid_time_at(&w, older, at(2023, 7, 1)).await.to,
             Bound::Unknown,
-            "erase: {erase}"
+            "erase: {erase}, Kim's Edge ends at {kims_end:?}"
         );
         assert_eq!(
             stated_times(&w, kims).await,
@@ -1542,7 +1557,7 @@ async fn a_correction_clipped_to_an_end_the_new_edge_borrowed_borrows_it_too() {
                     to: own_end
                 }
             )],
-            "erase: {erase}"
+            "erase: {erase}, Kim's Edge ends at {kims_end:?}"
         );
     }
 }
