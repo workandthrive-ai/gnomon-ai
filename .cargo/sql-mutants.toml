@@ -1569,20 +1569,6 @@ reason = "Equivalent: the Store's write functions pass the Tenant lock_for_write
 [[accepted]]
 function = "gnomon.held_bound_groups"
 operator = "drop term"
-original = "b.versioned_id = p_id"
-replacement = "true"
-reason = "Equivalent: one call writes every statement of a group, all about one Node or Edge, so groups of other Nodes' or Edges' statements never match a statement its callers test."
-
-[[accepted]]
-function = "gnomon.held_bound_groups"
-operator = "drop term"
-original = "b.recorded_at <= p_at"
-replacement = "true"
-reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_candidates, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
-
-[[accepted]]
-function = "gnomon.held_bound_groups"
-operator = "drop term"
 original = "c.tenant_id = b.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
@@ -1958,6 +1944,117 @@ operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+# The Version a borrow names, which `write_patch_as` reads as `source`. The
+# caller gives its ID, so its Scope check is not equivalent and is no entry
+# here.
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "source.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: lock_for_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.write_patch_as"
+operator = "drop term"
+original = "source.versioned_id <> p_id"
+replacement = "true"
+reason = "Equivalent: the write holds the lock of its own Node or Edge already, has passed the same refusal for it, and has changed none of its Versions yet. Taking the lock again does nothing."
+
+# gnomon.borrow_bound (0003_reads_and_writes.sql, #628) runs only inside a write
+# of a Node or an Edge, after `gnomon.admit_write`, in the caller's Tenant.
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks one Node or Edge, and a Contribution names the Tenant of its Node or Edge by its foreign key. Row-level security repeats the predicate."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of one Node or Edge, and a Contribution names the Scope of its Node or Edge by its foreign key."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.id <> all (p_contributions)"
+replacement = "true"
+reason = "Equivalent: a Contribution of this write has no bound at the instant it borrows. On a side it borrows it states no bound, or a Correction's wider one, and a bound it states on the other side lies beyond that instant, or the Valid time would be empty."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "r.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, and the policy of gnomon_writer, the role the write runs as, repeats the Tenant term on episode_retraction. An Episode ID is unique only within a Tenant, because record_episode_with_id takes one from the caller."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, and the policy of gnomon_writer, the role the write runs as, repeats the Tenant term on episode_retraction. An Episode ID is unique only within a Tenant, because record_episode_with_id takes one from the caller."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "b.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key."
+
+# gnomon.write_patch_as runs gnomon.refuse_overtaken_write for the Node or Edge
+# a borrow reads its suppliers from, under that one's lock (#598), before it
+# calls gnomon.borrow_bound. So the Recorded-time filters see no row another
+# transaction recorded after this one started.
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "c.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded a Contribution of the source after this one started, and the lock keeps any from being recorded since."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "b.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded a bound statement of the source after this one started, and the lock keeps any from being recorded since."
+
+[[accepted]]
+function = "gnomon.borrow_bound"
+operator = "drop term"
+original = "r.recorded_at <= t"
+replacement = "true"
+reason = "Equivalent: refuse_overtaken_write has refused the write if another transaction recorded an Episode Retraction of an Episode with a Contribution or a bound statement here after this one started, and the lock keeps any from being recorded since."
+
+# gnomon.list_statements (0003_reads_and_writes.sql, #622) is called with the
+# caller's Tenant, and the caller reads the tables it joins under row-level
+# security. Its lookups of the borrowed bounds are keyed by a statement and a
+# Contribution, and their IDs are unique.
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "b.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Contribution's ID, which is unique, and a bound statement names the Tenant of its Contribution by its foreign key. Row-level security repeats the predicate."
+
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "c.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the statement's ID, which is unique, and a Contribution names the Tenant of its statement by its foreign key. Row-level security repeats the predicate."
+
+[[accepted]]
+function = "gnomon.list_statements"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
+replacement = "true"
+reason = "Equivalent: the join also matches the Episode's ID, and the policy of each role that reads episode_retraction repeats the Tenant term. An Episode ID is unique only within a Tenant, because record_episode_with_id takes one from the caller."
 
 # The Erasure migration (0005_erasure.sql, #219). Its helpers run only as
 # gnomon_eraser, called by Erase Episode, Erase Node, Erase Edge and Erase
@@ -3923,3 +4020,78 @@ operator = "drop term"
 original = "v.valid_to >= p_from"
 replacement = "true"
 reason = "Equivalent: the term only narrows which open Versions are read. The check compares a new Version only with those that overlap it, and every new Version lies in the merge's window, which these terms bound, so the extra Versions are never compared."
+
+# gnomon.retractions_with_nothing_left (0003_reads_and_writes.sql) is
+# `security invoker` and only `gnomon_writer` and `gnomon_eraser` run it, and
+# the policies of both hold statement, retracted_version_episode and
+# episode_retraction to the caller's Tenant.
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "r.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode_retraction repeats the Tenant predicate for every role that runs the function."
+
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "v.tenant_id = s.tenant_id"
+replacement = "true"
+reason = "Equivalent: the statement's ID, an identity, picks its rows, and row-level security on retracted_version_episode repeats the Tenant predicate."
+
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on statement repeats the Tenant predicate for every role that runs the function."
+
+[[accepted]]
+function = "gnomon.retractions_with_nothing_left"
+operator = "drop term"
+original = "s.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID of the Node or Edge picks rows of its one Scope only, because the foreign key that joins them includes the Scope."
+
+# A later supplier of a borrowed bound (#626), and the insert check of its rows.
+[[accepted]]
+function = "gnomon.bound_statement_check_insert"
+operator = "drop term"
+original = "b.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds the new row's Tenant to the caller's, and row-level security on the table this reads repeats the predicate."
+
+[[accepted]]
+function = "gnomon.bound_statement_check_insert"
+operator = "drop term"
+original = "b.borrowed"
+replacement = "true"
+reason = "Equivalent: a borrowed row goes to a Contribution of the same write, which has no bound statement yet, or to one the bound is borrowed on already, so wherever a statement of that side at that instant is found a borrowed one is too."
+
+[[accepted]]
+function = "gnomon.bound_statement_check_insert"
+operator = "drop term"
+original = "b.bound_at = new.bound_at"
+replacement = "true"
+reason = "Equivalent: a side of a Contribution is borrowed at one instant only. The write that makes it borrows one, and a later supplier adds rows at that instant and no other."
+
+[[accepted]]
+function = "gnomon.supply_borrowed_bound"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: gnomon.admit_write has refused a Tenant other than the caller's before this, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.supply_borrowed_bound"
+operator = "drop term"
+original = "s.scope = p_scope"
+replacement = "true"
+reason = "Equivalent: the ID beside it picks rows of one Scope only, because the foreign keys of bound_statement include the Scope, as every key and foreign key does."
+
+[[accepted]]
+function = "gnomon.supply_borrowed_bound"
+operator = "drop term"
+original = "r.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."

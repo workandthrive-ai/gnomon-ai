@@ -186,6 +186,15 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             patch("write_node", a, r#"{"plan": "gold"}"#),
         ),
         (
+            "write_edge_borrowing",
+            None,
+            format!(
+                "select gnomon.write_edge_borrowing('{t}', '{edge}', '{e}', null, null, null, \
+                 null, '{{\"share\": 1}}', '{{}}', \
+                 '{{\"from\": {{\"version\": \"{edge_version}\", \"side\": \"from\"}}}}')"
+            ),
+        ),
+        (
             "write_edge",
             None,
             patch("write_edge", edge, r#"{"share": 2}"#),
@@ -199,6 +208,15 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             "correct_edge",
             None,
             patch("correct_edge", edge, r#"{"share": 3}"#),
+        ),
+        (
+            "correct_edge_borrowing",
+            None,
+            format!(
+                "select gnomon.correct_edge_borrowing('{t}', '{edge}', '{e}', null, null, null, \
+                 null, '{{\"share\": 4}}', '{{}}', \
+                 '{{\"from\": {{\"version\": \"{edge_version}\", \"side\": \"from\"}}}}')"
+            ),
         ),
         (
             "retract_version",

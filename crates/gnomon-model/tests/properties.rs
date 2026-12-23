@@ -75,8 +75,8 @@ impl Generated {
 fn case() -> impl Strategy<Value = Generated> {
     (
         any::<bool>(),
-        proptest::collection::vec((1..4i64, 0..3i64), 1..3),
-        proptest::collection::vec((1..4i64, 0..3i64), 1..3),
+        proptest::collection::vec((1..4i64, 0..3i64), 1..4),
+        proptest::collection::vec((1..4i64, 0..3i64), 1..4),
     )
         .prop_flat_map(|(ranked, support, billing)| {
             let episodes: Vec<Episode> = support
@@ -164,6 +164,7 @@ fn case() -> impl Strategy<Value = Generated> {
                 episodes,
                 node_scopes: NODE_SCOPES.to_vec(),
                 edges: EDGES.to_vec(),
+                edge_places: vec![],
                 sequence: sequence.into_iter().map(Tx::Writes).collect(),
             },
             erasures,
@@ -174,7 +175,8 @@ fn case() -> impl Strategy<Value = Generated> {
 /// validity, aimed or not, with the picks that choose its Node and day and
 /// Episode, an Episode Retraction, a change of the Kind's rule, or a statement
 /// of a bound of a Version, with the picks that choose its Version and
-/// Episode, its side and the day it states.
+/// Episode, its side and the day it states, a repeat of a Version, or a
+/// Retraction of one, with the picks that choose its Version and Episode.
 #[derive(Debug, Clone)]
 enum Statement {
     EndOfValidity {
@@ -190,11 +192,32 @@ enum Statement {
         side: Side,
         at: Day,
     },
+    Restate {
+        pick: usize,
+        episode: usize,
+        from: Stated,
+        to: Stated,
+    },
+    Retract {
+        pick: usize,
+        episode: usize,
+    },
+}
+
+/// What a repeat states of one bound of its Valid time.
+#[derive(Debug, Clone, Copy)]
+enum Stated {
+    /// Nothing, so the bound is borrowed.
+    Nothing,
+    /// The bound the Version has, so the repeat's own bound is that.
+    Held,
+    /// A day, which the repeat states over the Version where it can.
+    At(Day),
 }
 
 /// The cases of [`case`] with one to four Ends of validity, Episode
-/// Retractions, rule changes and statements of a bound put among the
-/// transactions.
+/// Retractions, rule changes, statements of a bound, repeats and Retractions
+/// of a Version put among the transactions.
 fn extended_case() -> impl Strategy<Value = Generated> {
     case()
         .prop_flat_map(|generated| {
@@ -215,6 +238,12 @@ fn extended_case() -> impl Strategy<Value = Generated> {
                         let side = if from { Side::From } else { Side::To };
                         (i, Statement::StateBound { pick, episode, side, at })
                     }),
+                4 => (1..=len, any::<(usize, usize)>(), stated(), stated())
+                    .prop_map(|(i, (pick, episode), from, to)| {
+                        (i, Statement::Restate { pick, episode, from, to })
+                    }),
+                3 => (1..=len, any::<(usize, usize)>())
+                    .prop_map(|(i, (pick, episode))| (i, Statement::Retract { pick, episode })),
             ];
             (Just(generated), proptest::collection::vec(statement, 1..5))
         })
@@ -271,6 +300,35 @@ fn extended_case() -> impl Strategy<Value = Generated> {
                             at,
                         }
                     }
+                    Statement::Restate {
+                        pick,
+                        episode,
+                        from,
+                        to,
+                    } => {
+                        let (node, day, _) = aim_bound(c, place, pick, Side::From, 0);
+                        let (start, end) = held_bounds(c, place, node, day);
+                        let day_of = |s: Stated, held: Option<Day>| match s {
+                            Stated::Nothing => None,
+                            Stated::Held => held,
+                            Stated::At(d) => Some(d),
+                        };
+                        Tx::Restate {
+                            node,
+                            episode: cite(c, node, true, episode),
+                            day,
+                            from: day_of(from, start),
+                            to: day_of(to, end),
+                        }
+                    }
+                    Statement::Retract { pick, episode } => {
+                        let (node, day, _) = aim_bound(c, place, pick, Side::From, 0);
+                        Tx::Retract {
+                            node,
+                            episode: cite(c, node, true, episode),
+                            day,
+                        }
+                    }
                 };
                 c.sequence.insert(place, tx);
             }
@@ -301,6 +359,33 @@ fn aim(c: &Case, place: usize, aimed: bool, pick: usize) -> (usize, Day) {
         _ => miss,
     };
     candidates[pick % candidates.len()]
+}
+
+/// What a repeat states of a bound, by weight: most often nothing, the bound
+/// the Version has, or a day.
+fn stated() -> impl Strategy<Value = Stated> {
+    prop_oneof![
+        3 => Just(Stated::Nothing),
+        3 => Just(Stated::Held),
+        2 => (1..Day::from(LAST_DAY)).prop_map(Stated::At),
+    ]
+}
+
+/// The start and the end of the Version of Node `node` that holds at `day`
+/// after the first `place` transactions, `None` where unknown or open.
+fn held_bounds(c: &Case, place: usize, node: usize, day: Day) -> (Option<Day>, Option<Day>) {
+    let so_far = Case {
+        sequence: c.sequence[..place].to_vec(),
+        ..c.clone()
+    };
+    let s = stored(&so_far);
+    let none = Erased::default();
+    let read = |d: Day| read_at(&so_far, &s, &none, place, node, d);
+    let here = read(day);
+    (
+        (1..=day).rev().find(|&d| read(d - 1) != here),
+        (day + 1..=Day::from(LAST_DAY)).find(|&d| read(d) != here),
+    )
 }
 
 /// The Node, day and stated day of a statement of a bound placed after the
@@ -369,8 +454,9 @@ fn ends_of_validity(c: &Case) -> impl Iterator<Item = (usize, usize, usize)> {
 ///
 /// Every read after the Retraction of `e`, under any step of Erasures, equals
 /// the read with `e` erased as well. Erasure deletes `e`'s rows and merges
-/// again from what remains, and another Episode's End of validity keeps the
-/// end it was stored with.
+/// again from what remains, and another Episode's End of validity borrows the
+/// end of its Version from the Episodes that stated it, so it loses the end
+/// the Episode supplied (ADR-0058).
 fn t1(g: &Generated) -> Result<(), TestCaseError> {
     let c = &g.case;
     let s = stored(c);
@@ -542,6 +628,15 @@ struct Hypotheses {
     /// Before `r`, no other Episode ended a Version, or stated a bound of
     /// one, of a Node that `e` contributed to or stated a bound of.
     ends: bool,
+    /// Before `r`, no other Episode repeated a Version of such a Node. A repeat
+    /// borrows from the Episodes that stated its bounds, so without `e` it has
+    /// no Version to repeat, or borrows a different one (ADR-0058).
+    repeats: bool,
+    /// Before `r`, no other Episode retracted a Version of such a Node. A
+    /// Retraction borrows both bounds of its Version and stands while any
+    /// Episode that cited it does, so without `e` it has no Version to
+    /// retract, or retracts a different one (ADR-0058).
+    retracts: bool,
 }
 
 fn hypotheses(c: &Case, s: &Stored, r: usize, e: usize) -> Hypotheses {
@@ -564,6 +659,14 @@ fn hypotheses(c: &Case, s: &Stored, r: usize, e: usize) -> Hypotheses {
             {
                 !touched(node)
             }
+            _ => true,
+        }),
+        repeats: c.sequence[..r].iter().all(|tx| match *tx {
+            Tx::Restate { node, episode, .. } if episode != e => !touched(node),
+            _ => true,
+        }),
+        retracts: c.sequence[..r].iter().all(|tx| match *tx {
+            Tx::Retract { node, episode, .. } if episode != e => !touched(node),
             _ => true,
         }),
     }
@@ -610,11 +713,13 @@ fn never_existed(
 /// T1b. T1 under the other reading of Erasure: from its Recorded time on,
 /// Retract Episode gives the Versions the sequence would give if the Episode
 /// never existed, provided that it is the first Retraction of the Episode, no
-/// later batch cites it, and no other Episode ended a Version, or stated a
-/// bound of one, of a Node it contributed to or stated a bound of before the
-/// Retraction.
+/// later batch cites it, and no other Episode ended a Version, repeated one,
+/// retracted one, or stated a bound of one, of a Node it contributed to or
+/// stated a bound of before the Retraction.
 fn t1b(g: &Generated) -> Result<(), TestCaseError> {
-    never_existed(g, |h| h.first && h.later && h.ends)
+    never_existed(g, |h| {
+        h.first && h.later && h.ends && h.repeats && h.retracts
+    })
 }
 
 /// T5. ADR-0055: "A change of merge rule reaches a property at an instant
@@ -787,6 +892,68 @@ fn t7(g: &Generated) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// T8. ADR-0058: "Erasing or retracting every supplier leaves that bound
+/// unstated", and "A real bound statement beats a borrowed bound."
+///
+/// Take a bound of a Contribution of a repeat, of an End of validity or of a
+/// Retraction that has borrowed bound statements. Where none of their Episodes
+/// remains, the Contribution's Valid time is what it is with its borrowed bound
+/// statements left out, so the borrowed bound is unstated. Where one remains
+/// and no other statement counts for the bound, the bound is the instant
+/// borrowed. Where one counts, the bound is what it gives, whatever the
+/// Authority of the Episode that supplied the borrowed one.
+fn t8(g: &Generated) -> Result<(), TestCaseError> {
+    let c = &g.case;
+    let s = stored(c);
+    let stripped = Stored {
+        bounds: s.bounds.iter().filter(|b| !b.borrowed).copied().collect(),
+        ..s.clone()
+    };
+    for er in g.steps() {
+        for k in 1..=c.sequence.len() {
+            for (i, x) in s.contributions.iter().enumerate() {
+                if !counts(c, &s, &er, k, x) {
+                    continue;
+                }
+                let (with, without) = (valid(c, &s, &er, k, i), valid(c, &stripped, &er, k, i));
+                for side in [Side::From, Side::To] {
+                    let (got, left) = match side {
+                        Side::From => (with.start, without.start),
+                        Side::To => (with.stop, without.stop),
+                    };
+                    let borrowed: Vec<&BoundStatement> = s
+                        .bounds
+                        .iter()
+                        .filter(|b| b.borrowed && b.contribution == i && b.side == side)
+                        .filter(|b| statement_counts(c, &s, &er, k, b))
+                        .collect();
+                    let real = stripped.bounds.iter().any(|b| {
+                        b.contribution == i
+                            && b.side == side
+                            && statement_counts(c, &stripped, &er, k, b)
+                    });
+                    let wanted = match borrowed.first() {
+                        // No supplier remains, or a real statement beats them.
+                        None => left,
+                        Some(_) if real => left,
+                        Some(b) => Some(b.at),
+                    };
+                    prop_assert_eq!(
+                        got,
+                        wanted,
+                        "contribution {} {:?}: k={} {:?}",
+                        i,
+                        side,
+                        k,
+                        er
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Running.
 
@@ -814,17 +981,23 @@ fn holds(property: fn(&Generated) -> Result<(), TestCaseError>) {
 
 /// The fixed seeds of the naive statements, each a generator's seed with all
 /// its bytes alike. Without the hypothesis on Ends of validity, seeds 0 to 7
-/// took at most 3,291 cases to fail, and of seeds 0 to 19 one took 6,474.
+/// took at most 13,683 cases to fail, and without the one on repeats at most
+/// 1,111. A generator that draws more kinds of statement makes each rarer.
 const SEEDS: u8 = 8;
 
+/// The cases [`is_found_false`] tries under each seed before it gives up. A
+/// run stops at its first failure, so a statement that is false costs far
+/// fewer.
+const FOUND_FALSE_CASES: u32 = 50_000;
+
 /// Asserts that proptest finds a counter-example to `property`, a false one,
-/// within [`CASES`] cases under each fixed seed.
+/// within [`FOUND_FALSE_CASES`] cases under each fixed seed.
 fn is_found_false(property: fn(&Generated) -> Result<(), TestCaseError>) {
     for seed in 0..SEEDS {
         let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]);
         let config = Config {
             max_shrink_iters: 0,
-            ..config(CASES)
+            ..config(FOUND_FALSE_CASES)
         };
         let result = TestRunner::new_with_rng(config, rng).run(&extended_case(), |g| property(&g));
         // The reason is checked, since proptest reports a panic as a failure too.
@@ -871,6 +1044,11 @@ fn t7_the_versions_are_the_reads_grouped_and_cite_each_episode_that_states_their
 }
 
 #[test]
+fn t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beats_it() {
+    holds(t8);
+}
+
+#[test]
 fn t1b_retract_episode_reads_as_never_existed() {
     holds(t1b);
 }
@@ -885,5 +1063,130 @@ fn never_existed_without_hypotheses_is_found_false() {
 /// the one about Ends of validity.
 #[test]
 fn never_existed_without_the_end_of_validity_hypothesis_is_found_false() {
-    is_found_false(|g| never_existed(g, |h| h.first && h.later));
+    is_found_false(|g| never_existed(g, |h| h.first && h.later && h.repeats && h.retracts));
+}
+
+/// Without the hypothesis about repeats: another Episode repeated a Version
+/// that the Episode stated, and borrowed a bound from it.
+#[test]
+fn never_existed_without_the_repeat_hypothesis_is_found_false() {
+    is_found_false(|g| never_existed(g, |h| h.first && h.later && h.ends && h.retracts));
+}
+
+/// Without the hypothesis about Retractions: another Episode retracted a
+/// Version that the Episode stated.
+#[test]
+fn never_existed_without_the_retraction_hypothesis_is_found_false() {
+    is_found_false(|g| never_existed(g, |h| h.first && h.later && h.ends && h.repeats));
+}
+
+/// The generator reaches what T1, T1b and T8 are there for, so that none holds
+/// for want of a repeat: a share of cases at least the floor below have a repeat
+/// the model accepts that borrows a bound, one that borrows from two Episodes,
+/// one that states a bound as the Version has it, one whose statement over the
+/// Version the model accepts, and one the model refuses, an End of validity
+/// the model accepts that borrows the end of its Version, a Retraction of a
+/// Version that borrows a bound, one that Retract Episode leaves with
+/// nothing to retract, and a later write or statement that supplies a
+/// borrowed bound. The floors are a third of the shares
+/// measured in a run of 5,000 cases, printed by the test.
+#[test]
+fn the_generator_reaches_repeats_that_borrow_and_repeats_that_do_not() {
+    use std::cell::Cell;
+    // Cases, then the cases with each shape.
+    let counts = Cell::new([0u32; 10]);
+    let result = TestRunner::new(config(CASES)).run(&extended_case(), |g| {
+        let c = &g.case;
+        let (accepted, s) = elaborate(c);
+        let repeats = || {
+            c.sequence
+                .iter()
+                .zip(&accepted)
+                .enumerate()
+                .filter(|(_, (tx, _))| matches!(tx, Tx::Restate { .. }))
+        };
+        let two = s.bounds.iter().any(|b| {
+            b.borrowed
+                && s.bounds.iter().any(|o| {
+                    o.borrowed
+                        && o.contribution == b.contribution
+                        && o.side == b.side
+                        && o.episode != b.episode
+                })
+        });
+        let own = repeats().any(|(t, (_, &ok))| {
+            ok && s
+                .contributions
+                .iter()
+                .any(|x| x.tx == t && (x.valid.start.is_some() || x.valid.stop.is_some()))
+        });
+        let over =
+            repeats().any(|(t, (_, &ok))| ok && s.bounds.iter().any(|b| b.tx == t && !b.borrowed));
+        let refused = repeats().any(|(_, (_, &ok))| !ok);
+        let ending = s
+            .bounds
+            .iter()
+            .any(|b| b.borrowed && matches!(c.sequence[b.tx], Tx::EndValidity { .. }));
+        let retraction = s
+            .bounds
+            .iter()
+            .any(|b| b.borrowed && matches!(c.sequence[b.tx], Tx::Retract { .. }));
+        let idle = s
+            .retracted_versions
+            .iter()
+            .any(|&(tx, _)| nothing_left(c, &s, &Erased::default(), c.sequence.len(), tx));
+        // A write or a statement borrows nothing, so a borrowed bound of one
+        // is its Episode's supply of an instant borrowed before (#626).
+        let later = s.bounds.iter().any(|b| {
+            b.borrowed && matches!(c.sequence[b.tx], Tx::Writes(_) | Tx::StateBound { .. })
+        });
+        let shapes = [
+            true,
+            s.bounds.iter().any(|b| b.borrowed),
+            two,
+            own,
+            over,
+            refused,
+            ending,
+            retraction,
+            idle,
+            later,
+        ];
+        let mut n = counts.get();
+        for (n, shape) in n.iter_mut().zip(shapes) {
+            *n += u32::from(shape);
+        }
+        counts.set(n);
+        Ok(())
+    });
+    result.unwrap();
+    let n = counts.get();
+    let share = |i: usize| f64::from(n[i]) / f64::from(n[0]);
+    eprintln!(
+        "{} cases: borrow {:.2}, two suppliers {:.2}, own bound {:.2}, statement {:.2}, \
+         refused {:.2}, ending {:.2}, retraction {:.2}, nothing left {:.2}, later supplier {:.2}",
+        n[0],
+        share(1),
+        share(2),
+        share(3),
+        share(4),
+        share(5),
+        share(6),
+        share(7),
+        share(8),
+        share(9)
+    );
+    for (i, what, floor) in [
+        (1, "a borrowed bound", 0.14),
+        (2, "two suppliers", 0.015),
+        (3, "a repeat's own bound", 0.1),
+        (4, "a statement over the Version", 0.06),
+        (5, "a refused repeat", 0.015),
+        (6, "an End of validity that borrows", 0.09),
+        (7, "a Retraction that borrows", 0.12),
+        (8, "a Retraction with nothing left", 0.003),
+        (9, "a later supplier", 0.006),
+    ] {
+        assert!(share(i) >= floor, "{what}: {:.3} of {}", share(i), n[0]);
+    }
 }

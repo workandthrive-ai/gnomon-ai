@@ -274,7 +274,7 @@ grant insert (tenant_id, scope, statement_id, episode_id, episode_reference_time
 
 grant select on gnomon.bound_statement to authenticated, gnomon_worker, gnomon_writer;
 grant select, delete on gnomon.bound_statement to gnomon_eraser;
-grant insert (tenant_id, scope, node_id, episode_id, contribution_id, side, bound_at, bound_precision, episode_reference_time, episode_recorded_at, edge_id, statement_group, merge_rule) on gnomon.bound_statement to gnomon_writer;
+grant insert (tenant_id, scope, node_id, episode_id, contribution_id, side, bound_at, bound_precision, episode_reference_time, episode_recorded_at, edge_id, statement_group, merge_rule, borrowed) on gnomon.bound_statement to gnomon_writer;
 
 grant select on gnomon.kind_merge to authenticated, gnomon_worker, gnomon_writer, gnomon_eraser;
 grant select, insert on gnomon.kind_merge to gnomon_definer;
@@ -475,6 +475,8 @@ grant execute on function gnomon.refuse_overtaken_write(uuid, text, uuid, boolea
   to gnomon_writer;
 grant execute on function gnomon.admit_write(uuid, uuid, boolean, uuid)
   to gnomon_writer;
+grant execute on function gnomon.retractions_with_nothing_left(uuid, text, uuid, timestamptz)
+  to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.held_bound_groups(uuid, text, uuid, timestamptz, uuid)
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.contribution_bound(uuid, bigint, text, uuid)
@@ -499,17 +501,25 @@ grant execute on function gnomon.read_nodes(uuid, uuid[], timestamptz, timestamp
   to authenticated, gnomon_worker;
 grant execute on function gnomon.traverse(uuid, uuid, timestamptz, timestamptz, text, text[])
   to authenticated, gnomon_worker;
-grant execute on function gnomon.write_patch_as(uuid, uuid, boolean, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb, text)
+grant execute on function gnomon.write_patch_as(uuid, uuid, boolean, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb, text, jsonb)
+  to gnomon_writer;
+grant execute on function gnomon.borrow_bound(uuid, text, uuid, boolean, bigint[], text, timestamptz, gnomon.merge_rule, uuid)
+  to gnomon_writer;
+grant execute on function gnomon.supply_borrowed_bound(uuid, text, uuid, boolean, uuid, timestamptz, gnomon.time_precision, timestamptz, timestamptz, gnomon.merge_rule)
   to gnomon_writer;
 grant execute on function gnomon.write_patch(uuid, uuid, boolean, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
   to gnomon_writer;
 grant execute on function gnomon.write_edge(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.write_edge_borrowing(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb, jsonb)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.write_node(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.correct_node(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.correct_edge(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.correct_edge_borrowing(uuid, uuid, uuid, timestamptz, text, timestamptz, text, jsonb, jsonb, jsonb)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_statements(uuid, uuid)
   to authenticated, gnomon_worker;
@@ -697,7 +707,8 @@ begin
     where p.pronamespace = 'gnomon'::regnamespace
       and p.proname = any(array[
         'record_episode', 'record_episode_with_id', 'create_node', 'create_edge', 'write_node', 'write_edge',
-        'correct_node', 'correct_edge', 'state_bound', 'state_edge_bound', 'end_validity',
+        'write_edge_borrowing', 'correct_node', 'correct_edge', 'correct_edge_borrowing', 'state_bound',
+        'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'end_community',
         'store_embedding',

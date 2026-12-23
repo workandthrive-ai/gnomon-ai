@@ -37,6 +37,33 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   Scope. Each delete touches at most 24 blocks, where a scan of a table is over 200. An Erase Scope
   of a small Scope may use any index that leads with the Scope, so the test names no index for it.
   Each Erasure runs once, under `auto_explain`, in a transaction that is rolled back.
+- `crates/gnomon/tests/query_plans.rs` also shows that `gnomon.list_statements` finds the bounds a
+  statement borrowed (#622, #624) by keyed probes, for either side: the statement's Contributions
+  through `contribution_statement`, their bound statements through `bound_statement_contribution`
+  and the Episode Retractions of their Episodes through `episode_retraction_pkey`, each touching at
+  most 6 blocks, with nested loops on and off. The tables hold the 10,000 rows of each kind above,
+  analyzed, with each other Contribution naming a statement, because `contribution_statement` holds
+  only those, and an Episode Retraction for each bound statement. A scan of `contribution` there
+  touches over 500 blocks, and one of `episode_retraction` over 90. The call runs once for each
+  setting, under `auto_explain`.
+- `crates/gnomon/tests/query_plans.rs` also shows that a merge finds a Node's Retractions with
+  nothing left to retract (#623) by keyed probes: its statements through `statement_versioned`, the
+  Episodes behind each through `retracted_version_episode_pkey` and their Episode Retractions
+  through `episode_retraction_pkey`, each touching at most 6 blocks, with nested loops on and off,
+  beside the 10,000 Retractions of other Nodes and Edges above, each with a retracted Episode
+  behind it.
+- `crates/gnomon/tests/query_plans.rs` also shows that a write finds the bounds it supplies (#626) by
+  keyed probes: the Node's bound statements through `bound_statement_versioned` and the Episode
+  Retractions of their Episodes through `episode_retraction_pkey`, each touching at most 6 blocks,
+  with nested loops on and off, beside 10,000 borrowed bounds of other Nodes and Edges, each of a
+  retracted Episode. A join in place of the lookup touched over 20,000 blocks with nested loops off.
+- `crates/gnomon/tests/query_plans.rs` also shows that a borrow finds the Episodes that stated the
+  instant (#628) by keyed probes: the Contributions of the Node or Edge it borrows from through
+  `contribution_versioned`, their bound statements through `bound_statement_contribution` and the
+  Episode Retractions of the Episodes of either through `episode_retraction_pkey`, and the Version
+  it names through `version_pkey`. Each touches at most 6 blocks, with nested loops on and off,
+  beside the same rows. A `not exists` in place of the Episode Retraction lookup read every Episode
+  Retraction of the Tenant with nested loops off.
 
 - `crates/gnomon/tests/query_plans.rs` also shows that `gnomon.held_bound_groups`, which every
   write's merge calls (#576), reads a Node's bound statements by the index on the Node's ID and what
@@ -44,7 +71,9 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   A Node with the three bound statements of #576 costs one index scan of the bound statements that
   reads 3 entries, 3 probes of Contributions, 5 of Episodes and 5 of retractions, the plan looking
   up a repeated Episode once, and no sequential scan of any of them, with the planner pushed off
-  nested loops too. No timing is asserted.
+  nested loops too. It costs one more index scan of the bound statements for each statement taken,
+  here one, which looks for a borrowed bound on the other side of that Contribution (#577). No
+  timing is asserted.
 
 ## Exploring query plans
 

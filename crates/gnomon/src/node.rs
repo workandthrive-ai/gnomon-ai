@@ -328,6 +328,40 @@ pub struct BoundStatement {
     pub bound: Bound,
 }
 
+/// One bound of a write's Valid time that the Store takes from a current
+/// Version instead of the write stating it (ADR-0058).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
+pub struct BorrowedBound {
+    /// The current Version, of the write's Scope, whose bound is taken.
+    pub version: VersionId,
+    /// Which bound of that Version is taken. It may be the other side than the
+    /// one that takes it.
+    pub side: BoundSide,
+}
+
+/// The bounds of a write's Valid time that it borrows (ADR-0058). The Store
+/// works out which Episodes stated each instant, and records one borrowed
+/// bound for each, so erasing or retracting every one of them leaves the
+/// bound unstated. A side the write states itself is its own and is not
+/// borrowed, except by a Correction that states a wider bound
+/// ([`Transaction::correct_edge_borrowing`](crate::Transaction::correct_edge_borrowing)).
+/// A bound the Version leaves unknown leaves nothing to borrow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a consumer builds it to pass to a call"
+)]
+pub struct BorrowedBounds {
+    /// Where the write's start comes from, if it borrows it.
+    pub start: Option<BorrowedBound>,
+    /// Where the write's end comes from, if it borrows it.
+    pub end: Option<BorrowedBound>,
+}
+
 /// How the Store recorded a [`BoundStatement`] (ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -338,7 +372,10 @@ pub enum BoundChange {
     /// The bound falls outside the earlier period, or is coarser than it:
     /// the earlier Version was wrong about its Valid time.
     Correction,
-    /// The statement gives the bound the Version already has.
+    /// The statement gives the bound the Version already has, and opens no
+    /// Version. Where a write of another Episode borrowed that instant, the
+    /// Store records that this Episode supplies it too, so the bound outlasts
+    /// the Episode it was borrowed from (ADR-0058).
     Unchanged,
 }
 
@@ -426,7 +463,9 @@ pub enum StatementKind {
 }
 
 /// One Correction, End of validity or Retraction, with the Episode that made
-/// it. A statement that lost on Authority is held and listed all the same.
+/// it. A statement that lost on Authority is held and listed all the same, and
+/// so is a Retraction that counts for nothing because every Episode that cited
+/// its Version is retracted, until an Erasure deletes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Statement {
@@ -439,9 +478,18 @@ pub struct Statement {
     /// Version an Erasure of another Episode deleted: the statement still
     /// takes effect, but that Version no longer exists (ADR-0003).
     pub version: Option<VersionId>,
-    /// The Valid time the statement is about: the span a Correction states,
-    /// from the stated instant to the end of the Version for an End of
-    /// validity, and the whole Valid time of the Version for a Retraction.
+    /// The Valid time the statement is about: the span a Correction covers,
+    /// and the whole Valid time of the Version for a Retraction. An End of
+    /// validity runs from the stated instant to the end of the Version it
+    /// ended, and its end is unknown when the Version had none.
+    ///
+    /// An End of validity borrows that end from the Episodes that stated it, a
+    /// Retraction borrows both bounds of its Version, and a Correction may
+    /// borrow either bound
+    /// ([`Transaction::correct_edge_borrowing`](crate::Transaction::correct_edge_borrowing),
+    /// ADR-0058). Once every one of those Episodes is erased or retracted, a
+    /// borrowed bound is the wider one a Correction's own Episode stated, if
+    /// it stated one, and unknown otherwise.
     pub valid_time: ValidTime,
     /// When gnomon recorded the statement: when its transaction started.
     pub recorded_at: Timestamp,

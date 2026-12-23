@@ -1,7 +1,8 @@
 # cargo-mutants settings (ADR-0027). Every surviving mutant is killed by a
 # test or accepted here, with the reason it is accepted. An entry names the
 # function and the operator, never a line number, so a change to the code
-# that it no longer matches brings the mutant back to be looked at again.
+# that it no longer matches brings the mutant back to be looked at again. The
+# one exception is a mutant that nothing else tells from one a test kills.
 #
 # A mutant is accepted only when it is equivalent to the original, or is a
 # comparison that differs only at an exact instant of a clock (ADR-0027).
@@ -115,6 +116,37 @@ exclude_re = [
     # pool's clock: an exact instant of the clock (ADR-0027). Its `==` and
     # `<` mutants are killed (`pool.rs`).
     'replace > with >= in ConnectOptions::pool',
+
+    # src/pipeline/contradict.rs: a `contradicts_and_wrong` Correction
+    # borrows the held Version's start only when it starts after the new
+    # Edge, `f > t`. Equivalent with `>=`, which adds only the Version that
+    # starts at the new Edge's own start. There the clipped start `lo` is the
+    # same instant, and `shared` compares instants. The borrow it sends is
+    # dropped by `gnomon.write_patch_as`, which repeats the rule: a
+    # Correction's borrowed start at or before the start it states is its
+    # own (`v_from_at <= vf`). So the write stores the same rows. With that
+    # `<=` relaxed to `<` as well,
+    # `a_correction_keeps_the_bounds_the_new_edges_episode_stated` (both
+    # start together) fails, so it would kill this mutant if the database
+    # did not repeat the rule. The `==` and `<` mutants are killed.
+    'pipeline/contradict\.rs:\d+:\d+: replace > with >= in apply',
+
+    # src/pipeline/contradict.rs: a `contradicts_and_wrong` Correction
+    # borrows the held Version's end only when it ends before the new Edge,
+    # `b < a`. Equivalent with `<=`, for the reason the entry above gives for
+    # the start: it adds only the Version that ends with the new Edge, where
+    # `shared` compares the same instant. That end is always one the new
+    # Edge's Episode stated, because an end `sooner_end` borrowed is before the
+    # held Version's. `gnomon.write_patch_as` drops the borrow it sends, since
+    # a Correction's borrowed end at or after the end it states is its own
+    # (`v_to_at >= vt`). With that `>=` relaxed to `>` as well,
+    # `a_correction_keeps_the_bounds_the_new_edges_episode_stated` (both end
+    # together) fails. The `==`, `>`, `true` and `false` mutants are killed.
+    # The entry gives the line, against the rule at the top: the `a < b` of
+    # `shared` is in the same function at the same column, and its `<=` mutant
+    # has the same name and is killed. An edit above the line brings this
+    # mutant back, and the new line number accepts it again.
+    'pipeline/contradict\.rs:484:45: replace < with <= in apply',
 
     # src/pipeline/embeddings.rs and src/pipeline/summaries.rs: a gap
     # listing is followed to its next page only `if !page.gaps.is_empty()`.
