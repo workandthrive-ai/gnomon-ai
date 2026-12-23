@@ -62,9 +62,10 @@ times on 4 of the 48-core machine's hardware threads, with nothing built before.
 | `transaction/edge.rs` | 59 | 15.3 min | 3 | do not build |
 | `transaction/graph.rs` | 65 | 15.4 min | 8, of which 2 build | 2.2 min |
 
-The slowest shard has the 8 mutants of `transaction/graph.rs` and 43 of the model. That is about 31
-minutes there, so 23 to 34 on a CI runner, which a limit of 30 minutes would not hold. More shards
-would not bring it under: that group alone takes 20 of the 31 minutes, in whichever shard has it. A
+The slowest shard has the 8 mutants of `transaction/graph.rs` and 43 of the model. It took 30 minutes
+there, so 23 to 33 on a CI runner, which a limit of 30 minutes would not hold. More shards would not
+bring it well under: the group of `transaction/graph.rs` alone took 18 of the 30 minutes, whichever
+shard has it. A
 larger count helps a diff with many mutants in small groups.
 
 The job sets up what `test-pg17` does, since a mutant's test files can be any of the suite's: the
