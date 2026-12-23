@@ -2479,10 +2479,15 @@ async fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
 
 /// Steps 1 to 4 of the second sequence of #577, of bound statements alone,
 /// with the Kind latest-wins at the end. L states gold over [Jan, Jul) under
-/// latest-wins. H (Authority 5) ends it in March under ranked merge. Under
-/// latest-wins again, X moves the end to July and Y states a start of May.
+/// latest-wins. H (Authority 5) ends it in March under ranked merge, unless
+/// `end_of_h` says otherwise. Under latest-wins again, X moves the end to July and Y states a start of May.
 /// Returns the subject, then holding [May, Jul).
-async fn gold_from_may_to_july(w: &World, on: On, (of_h, of_y): (i32, i32)) -> Subject {
+async fn gold_from_may_to_july(
+    w: &World,
+    on: On,
+    (of_h, of_y): (i32, i32),
+    end_of_h: Timestamp,
+) -> Subject {
     let l = w.episode(at(2024, 1, 1), Some(0)).await;
     let h = w.episode(at(2024, 2, 1), Some(of_h)).await;
     let x = w.episode(at(2024, 3, 1), Some(0)).await;
@@ -2497,7 +2502,7 @@ async fn gold_from_may_to_july(w: &World, on: On, (of_h, of_y): (i32, i32)) -> S
         )
         .await;
     for (rule, episode, side, bound) in [
-        (MergeRule::Ranked, h, BoundSide::End, at(2024, 3, 1)),
+        (MergeRule::Ranked, h, BoundSide::End, end_of_h),
         (MergeRule::Recency, x, BoundSide::End, at(2024, 7, 1)),
         (MergeRule::Recency, y, BoundSide::Start, at(2024, 5, 1)),
     ] {
@@ -2513,15 +2518,17 @@ async fn gold_from_may_to_july(w: &World, on: On, (of_h, of_y): (i32, i32)) -> S
 /// by Authority, so H's March comes back, before the May that Y stated. Ranked
 /// merge orders H's group and not Y's, which recorded latest-wins, so Y's group
 /// is skipped, whether Y has less Authority than H or more, and gold runs from
-/// January to March. A later write under either rule leaves it so.
+/// January to March. A later write under either rule leaves it so. An end of H
+/// in May, the day of Y's start, leaves no Valid time either.
 #[tokio::test]
 async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_start() {
-    for (on, of) in [On::Node, On::Edge]
+    let (march, may) = (at(2024, 3, 1), at(2024, 5, 1));
+    for (on, of, end_of_h) in [On::Node, On::Edge]
         .into_iter()
-        .flat_map(|on| [(on, (5, 0)), (on, (1, 5))])
+        .flat_map(|on| [(on, (5, 0), march), (on, (1, 5), march), (on, (5, 0), may)])
     {
         let w = World::meeting().await;
-        let s = gold_from_may_to_july(&w, on, of).await;
+        let s = gold_from_may_to_july(&w, on, of, end_of_h).await;
         let z = w.episode(at(2024, 5, 1), Some(0)).await;
         w.set_rule(on.kind(), MergeRule::Ranked).await.unwrap();
         let gold = w.read_at(s, at(2024, 5, 15)).await.unwrap().id;
@@ -2540,7 +2547,7 @@ async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_sta
                 json!({ "seats": 1 }),
             )
             .await;
-            assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 3, 1)).await;
+            assert_gold_from_to(&w, on, s, at(2024, 1, 1), end_of_h).await;
             assert!(w.read_at(s, at(2024, 5, 15)).await.is_none(), "{on:?}");
         }
     }
@@ -2553,7 +2560,7 @@ async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_sta
 async fn a_rule_change_and_a_write_leave_gold_where_the_statements_put_it() {
     for on in [On::Node, On::Edge] {
         let w = World::meeting().await;
-        let s = gold_from_may_to_july(&w, on, (5, 0)).await;
+        let s = gold_from_may_to_july(&w, on, (5, 0), at(2024, 3, 1)).await;
         w.set_rule(on.kind(), MergeRule::Ranked).await.unwrap();
         let z = w.episode(at(2024, 5, 1), Some(0)).await;
         w.write_to(
@@ -2703,5 +2710,55 @@ async fn latest_wins_keeps_the_later_statement_whatever_the_authority() {
 
         w.caller().retract_episode(w.tenant, b).await.unwrap();
         assert_gold_from_to(&w, on, s, at(2024, 6, 1), at(2024, 12, 1)).await;
+    }
+}
+
+/// A held group takes no bound when the merge looks for a Contribution with no
+/// Valid time. H (Authority 5) ends gold in May, and platinum starts there. G
+/// (Authority 3) moves their boundary to July, below H on gold, so it is held,
+/// though no other statement names platinum's start. F then ends platinum in
+/// June, before G's July, and is taken.
+#[tokio::test]
+async fn a_held_group_has_no_statement_skipped_for_it() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let l = w.episode(at(2024, 1, 1), Some(0)).await;
+        let h = w.episode(at(2024, 2, 1), Some(5)).await;
+        let g = w.episode(at(2024, 3, 1), Some(3)).await;
+        let f = w.episode(at(2024, 4, 1), Some(0)).await;
+        let s = w
+            .subject(
+                on,
+                l,
+                ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        w.state_on(s, gold, h, BoundSide::End, at(2024, 5, 1)).await;
+        w.write_to(
+            s,
+            l,
+            ValidTime::between(at(2024, 5, 1), at(2024, 12, 1)),
+            json!({ "plan": "platinum" }),
+        )
+        .await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        let held = w.state_on(s, gold, g, BoundSide::End, at(2024, 7, 1)).await;
+        assert!(held.opened.is_empty(), "{on:?}: G is held");
+
+        let platinum = w.read_at(s, at(2024, 5, 15)).await.unwrap().id;
+        w.state_on(s, platinum, f, BoundSide::End, at(2024, 6, 1))
+            .await;
+        assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 5, 1)).await;
+        let platinum = w.read_at(s, at(2024, 5, 15)).await.unwrap();
+        assert_eq!(platinum.values["plan"], "platinum", "{on:?}");
+        assert_eq!(
+            platinum.valid_time.from,
+            Bound::At(at(2024, 5, 1)),
+            "{on:?}"
+        );
+        assert_eq!(platinum.valid_time.to, Bound::At(at(2024, 6, 1)), "{on:?}");
+        assert!(w.read_at(s, at(2024, 6, 15)).await.is_none(), "{on:?}");
     }
 }
