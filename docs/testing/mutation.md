@@ -256,7 +256,9 @@ exclude_re = [
 `cargo-mutants` searches the mutant's name for the expression, the name as `--list` prints it with
 its file, line and column. Leave the line and column out, so an entry survives unrelated edits, and
 name the function so it cannot match a mutant elsewhere. One case needs the column: two operators of
-one function can give mutants with the same name, of which only one is equivalent. When the code changes so that an entry no
+one function can give mutants with the same name, of which only one is equivalent. If their columns
+are the same too, give the line as well, and say so in the comment: an entry that matched both would
+hide a mutant that a test kills. When the code changes so that an entry no
 longer matches, the mutant comes back in the next sweep and is looked at again.
 `#[mutants::skip]`, with a reason, is for a function whose every mutant is equivalent, and nothing
 less.
