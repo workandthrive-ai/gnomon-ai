@@ -679,11 +679,21 @@ impl Caller<'_> {
     ///
     /// The statement states the bound of every Contribution that gives the
     /// Version that bound. Under ranked merge it takes effect on all of them
-    /// only when its Episode's Authority is at least each one's, and is
-    /// otherwise held whole (ADR-0007). A held statement is stored and opens
-    /// no Versions, so an empty `opened` list with a `change` other than
-    /// [`BoundChange::Unchanged`](crate::BoundChange::Unchanged) means it
-    /// was held. `change` compares the bound with the Version's either way.
+    /// or is held whole (ADR-0007). It is held for Authority, when one of
+    /// them has higher Authority than the statement's Episode, or for a lost
+    /// bound, when another statement is taken for one of the bounds it names.
+    /// #577 adds a third reason, a Contribution it would leave with an empty
+    /// Valid time.
+    ///
+    /// A held statement is stored and moves no bound to the instant it
+    /// states, so it opens no Versions, and an empty `opened` list with a
+    /// `change` other than
+    /// [`BoundChange::Unchanged`](crate::BoundChange::Unchanged) means it was
+    /// held. A held statement opens Versions in one case, after a change of
+    /// the Kind's merge rule: one held for a lost bound still chooses the rule
+    /// that orders the bound, so it can bring back an older statement that one
+    /// recorded under latest-wins had replaced (ADR-0055). `change` compares
+    /// the bound with the Version's either way.
     pub async fn state_bound(
         &self,
         tenant: impl Into<Option<TenantId>>,
