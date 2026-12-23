@@ -15,29 +15,36 @@ such as `-j 4`, `--in-place` or `--list`, go to `cargo mutants` unchanged.
 
 --in-diff mutates only the lines the diff changes, as CI's mutants job does on a
 pull request (#205). The modules are the diff's source files of the mutated
-crates, and the test files also take in the ones the diff adds or
-changes. A diff that changes no such source file runs nothing. --report then
-prints that run's survivors as Markdown, for the job's summary.
+crates, and each file's mutants run against that file's own test files: the
+files with the same test files are one group, and `cargo mutants` runs once for
+each group that has a mutant, the group with the fewest test files first. A test
+file the diff adds or changes joins every group that `changed_tests` gives it. A
+diff that changes no such source file runs nothing. --report then prints that
+run's survivors as Markdown, for the job's summary.
 
---shard k/n tests shard k of n, k from 0, taking every nth mutant, so that n
-runs with the same diff and arguments test each mutant once. CI's mutants job
-runs one shard in each leg of its matrix. With --report it says that the
-results are that shard's alone.
+--shard k/n tests shard k of n, k from 0, so that n runs with the same diff and
+arguments test each mutant once. The shards' numbers of mutants differ by one at
+most, and `split` keeps a group with many test files in as few shards as hold
+it. CI's mutants job runs one shard in each leg of its matrix. With --report it
+says that the results are that shard's alone.
 
 It sets TMPDIR to target/mutants-tmp, so the copies of the tree that
-cargo-mutants builds in stay off /tmp, and writes mutants.out under target/
-unless CARGO_MUTANTS_OUTPUT says otherwise. --print prints the command and
-runs nothing. docs/testing/mutation.md describes a sweep.
+cargo-mutants builds in stay off /tmp. A module's run writes mutants.out under
+target/, and a diff's writes one for each group, target/mutants.diff/<n>/mutants.out.
+CARGO_MUTANTS_OUTPUT names another directory than target/. --print prints the
+commands and runs nothing. docs/testing/mutation.md describes a sweep.
 Tests: python3 scripts/test_mutants.py
 """
 
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from mutation_scope import COVERAGE_MAP, CRATES, cargo_targets, on_demand
@@ -81,14 +88,26 @@ def is_test_target(root, path):
     return path not in on_demand(root, Path(*parts[:2]).as_posix())
 
 
+def changed_tests(root, coverage_map, changed):
+    """The test files the diff adds or changes that run against every one of its
+    source files. A committed map may be older than the diff, so it cannot say
+    what a changed test file executes now. A diff that changes the map too
+    regenerated it. That map gives each test file it lists to the source files
+    the test file executes, and a test cannot kill a mutant of a file it does not
+    execute, so only a test file that map does not list is still in doubt."""
+    tests = {p for p in changed if p.startswith(TESTS) and is_test_target(root, p)}
+    if COVERAGE_MAP.as_posix() in changed:
+        tests -= set(coverage_map["test_files"])
+    return tests
+
+
 def diff_modules(root, coverage_map, changed):
     """Each source file of the mutated crates that the diff changes, with its
-    test files. The committed map may be older than the diff, so a source file
-    it gives no test file for takes its neighbours', and every one of them also
-    takes the test files the diff itself changes. A test file the diff removed
-    is left out."""
+    test files. A source file the map gives no test file for, such as one newer
+    than the map, takes its neighbours'. A test file the diff removed is left
+    out."""
     sources = {}
-    changed_tests = {p for p in changed if p.startswith(TESTS) and is_test_target(root, p)}
+    in_doubt = changed_tests(root, coverage_map, changed)
     for source in changed:
         if not (source.startswith(MUTATED) and source.endswith(".rs")):
             continue
@@ -96,8 +115,56 @@ def diff_modules(root, coverage_map, changed):
         if not tests:
             print(f"mutants: the map gives no test file for {source}, so its neighbours' run", file=sys.stderr)
             tests = nearby_test_files(coverage_map, source)
-        sources[source] = sorted(t for t in tests | changed_tests if (root / t).exists())
+        sources[source] = sorted(t for t in tests | in_doubt if (root / t).exists())
     return sources
+
+
+@dataclass
+class Group:
+    """Source files of a diff with the same test files, and the names of their
+    mutants. `part` says that `mutants` are only some of them."""
+
+    sources: list
+    tests: list
+    mutants: list = field(default_factory=list)
+    part: bool = False
+
+
+def grouped(sources):
+    """The groups of `sources`, each source file with its test files, the group
+    with the fewest test files first. That one is the quickest, so a run stopped
+    for time has tested the most mutants it can."""
+    by_tests = {}
+    for source, tests in sources.items():
+        by_tests.setdefault(tuple(tests), []).append(source)
+    return [Group(sorted(by_tests[t]), list(t)) for t in sorted(by_tests, key=lambda t: (len(t), t))]
+
+
+def split(groups, count):
+    """The groups of each of `count` shards, whose numbers of mutants differ by
+    one at most. A shard runs the test files of each group it has a mutant of on
+    the unmutated tree first, and with many test files that takes longer than
+    its mutants do. So the group with the most test files is placed first, each
+    group in the shard with the fewest test files to run so far, and it goes on
+    to a second shard only when the first is full. The groups with few test
+    files fill the shards up."""
+    total = sum(len(g.mutants) for g in groups)
+    room = [total // count + (k < total % count) for k in range(count)]
+    test_files = [0] * count
+    shards = [[] for _ in range(count)]
+    for group in reversed(groups):
+        left = group.mutants
+        while left:
+            k = min((k for k in range(count) if room[k]), key=lambda k: test_files[k])
+            size = min(room[k], len(left))
+            # Evenly spaced, so one function's slow mutants are spread over the shards.
+            taken = {i * len(left) // size for i in range(size)}
+            mine = [m for i, m in enumerate(left) if i in taken]
+            left = [m for i, m in enumerate(left) if i not in taken]
+            shards[k].insert(0, replace(group, mutants=mine, part=len(mine) < len(group.mutants)))
+            room[k] -= size
+            test_files[k] += len(group.tests)
+    return shards
 
 
 def named_modules(coverage_map, modules):
@@ -112,8 +179,7 @@ def named_modules(coverage_map, modules):
     return sources
 
 
-def command(root, sources, described, extra):
-    test_files = sorted({t for tests in sources.values() for t in tests})
+def command(root, sources, test_files, described, extra):
     if not test_files:
         raise SystemExit(f"mutants: no test file executes {described}, so every mutant would survive")
     # The packages go in as cargo arguments, not --test-package, because
@@ -128,31 +194,99 @@ def command(root, sources, described, extra):
     ]
 
 
+def group_command(root, group, extra):
+    # --re takes the names --list prints. cargo-mutants reads exclude_re from
+    # .cargo/mutants.toml all the same.
+    only = [f"--re=^{re.escape(m)}$" for m in group.mutants] if group.part else []
+    return command(root, group.sources, group.tests, ", ".join(group.sources), [*only, *extra])
+
+
+def list_mutants(root, groups, extra, env):
+    """Gives each of `groups` its mutants, without the groups that have none."""
+    sources = [s for g in groups for s in g.sources]
+    words = ["cargo", "mutants", *(f"--file={s}" for s in sources), *extra, "--list", "--json"]
+    listed = subprocess.run(words, cwd=root, env={**os.environ, **env}, stdout=subprocess.PIPE, text=True)
+    if listed.returncode:
+        raise SystemExit(listed.returncode)
+    # With no mutant to list, cargo-mutants prints nothing.
+    found = json.loads(listed.stdout or "[]")
+    for group in groups:
+        group.mutants = [m["name"] for m in found if m["file"] in group.sources]
+    return [g for g in groups if g.mutants]
+
+
 # The exit codes of cargo-mutants that mean it tested every mutant: all killed,
 # survivors, and timeouts.
 FINISHED = (0, 2, 3)
 
 
+def results_of(out):
+    """Where an --in-diff run under `out` keeps its results: plan.json, the
+    number of mutants of each group it is to run, and for group n the directory
+    `n`, with cargo-mutants' mutants.out and, once it has ended, its exit
+    status in `exit`."""
+    return out / "mutants.diff"
+
+
+def output(directory):
+    """The setting that has cargo-mutants write mutants.out in `directory`."""
+    return {"CARGO_MUTANTS_OUTPUT": str(directory)}
+
+
+def run_groups(root, out, groups, extra, env):
+    """Runs `cargo mutants` for each group, whatever became of the one before,
+    and returns one exit status for them all."""
+    results = results_of(out)
+    results.mkdir(parents=True)
+    (results / "plan.json").write_text(json.dumps([len(g.mutants) for g in groups]))
+    codes = [0]
+    for n, group in enumerate(groups):
+        print(f"mutants: {described(n, groups)}", file=sys.stderr, flush=True)
+        mine = results / str(n)
+        mine.mkdir()
+        code = subprocess.run(
+            group_command(root, group, extra), cwd=root, env={**os.environ, **env, **output(mine)}
+        ).returncode
+        (mine / "exit").write_text(str(code))
+        codes.append(code)
+    # A timeout, 3, outranks a survivor, 2.
+    return next((c for c in codes if c not in FINISHED), max(codes))
+
+
+def described(n, groups):
+    def count(items, noun):
+        return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}"
+
+    group = groups[n]
+    size = f"{count(group.mutants, 'mutant')}, {count(group.tests, 'test file')}"
+    return f"group {n + 1} of {len(groups)}, {size}: {', '.join(group.sources)}"
+
+
 def report(out, shard=None):
     """The results of the last --in-diff run under `out`, as Markdown. A run
     that did not test every mutant is never reported as without survivors."""
-    results = out / "mutants.out"
-    found = {}
-    for name in OUTCOMES:
-        path = results / f"{name}.txt"
-        found[name] = path.read_text().splitlines() if path.exists() else []
-    status = out / "mutants.exit"
-    code = int(status.read_text()) if status.exists() else None
+    results = results_of(out)
+    plan = results / "plan.json"
+    planned = json.loads(plan.read_text()) if plan.exists() else None
+    found = {name: [] for name in OUTCOMES}
+    codes = [] if planned is not None else [None]
+    for n in range(len(planned or [])):
+        for name in OUTCOMES:
+            path = results / str(n) / "mutants.out" / f"{name}.txt"
+            found[name] += path.read_text().splitlines() if path.exists() else []
+        status = results / str(n) / "exit"
+        codes.append(int(status.read_text()) if status.exists() else None)
     # A shard's results say nothing of the lines the other shards mutated.
     where = "this shard" if shard else "the changed lines"
     of_shard = " of this shard" if shard else ""
     lines = ["## Mutation testing" + (f", shard {shard}" if shard else ""), ""]
-    if code not in FINISHED:
+    unfinished = [c for c in codes if c not in FINISHED]
+    if unfinished:
+        code = unfinished[0]
         how = "was stopped, or never started" if code is None else f"exited with {code}"
         lines += [f"The run did not finish: `cargo mutants` {how}. The log says why."]
-        listing = results / "mutants.json"
-        if listing.exists():
-            total = len(json.loads(listing.read_text()))
+        if planned is not None:
+            total = sum(planned)
             left = total - sum(len(names) for names in found.values())
             lines += [f"{left} of {total} mutants{of_shard} were not tested."]
         lines += [""]
@@ -171,19 +305,56 @@ def report(out, shard=None):
     return "\n".join(lines)
 
 
-def forget_last_run(out, rotate):
-    """Removes the recorded exit status, so no earlier run's can pass for the
-    next one's. `rotate` also moves its results aside, as cargo-mutants does:
-    with no mutant to test it writes none of its own."""
-    (out / "mutants.exit").unlink(missing_ok=True)
-    if rotate and (out / "mutants.out").exists():
-        shutil.rmtree(out / "mutants.out.old", ignore_errors=True)
-        (out / "mutants.out").rename(out / "mutants.out.old")
+def forget_last_run(out):
+    """Moves the last --in-diff run's results aside, so that they cannot pass for
+    the next one's."""
+    results = results_of(out)
+    if results.exists():
+        old = results.with_name(results.name + ".old")
+        shutil.rmtree(old, ignore_errors=True)
+        results.rename(old)
 
 
-def record(out, code):
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "mutants.exit").write_text(str(code))
+def shard_of(text):
+    """`k/n` as two numbers."""
+    k, _, n = text.partition("/")
+    if not (k.isdecimal() and n.isdecimal() and int(k) < int(n)):
+        raise argparse.ArgumentTypeError(f"{text} is not k/n with k from 0 to n-1")
+    return int(k), int(n)
+
+
+def run_diff(root, out, coverage_map, args, extra, env):
+    listing = "--list" in extra
+    if not (args.print or listing):
+        # Before anything can refuse the run.
+        forget_last_run(out)
+    diff = args.in_diff.resolve()
+    sources = diff_modules(root, coverage_map, changed_files(diff))
+    if not sources:
+        print(f"mutants: {diff.name} changes no source file of {NAMES}", file=sys.stderr)
+    groups = grouped(sources)
+    extra = [f"--in-diff={diff}", *extra]
+    # CI prints the commands before it installs cargo-mutants, so --print alone
+    # lists no mutants, and shows a group that turns out to have none.
+    if groups and (args.shard or not args.print):
+        groups = list_mutants(root, groups, [a for a in extra if a != "--list"], env)
+        if args.shard:
+            k, n = args.shard
+            groups = split(groups, n)[k]
+    if args.print:
+        for n, group in enumerate(groups):
+            show(group_command(root, group, extra), {**env, **output(results_of(out) / str(n))})
+        return 0
+    if listing:
+        for n, group in enumerate(groups):
+            print(f"mutants: {described(n, groups)}", file=sys.stderr, flush=True)
+            print("\n".join(group.mutants), flush=True)
+        return 0
+    return run_groups(root, out, groups, extra, env)
+
+
+def show(words, env):
+    print(shlex.join([f"{k}={v}" for k, v in env.items()] + words))
 
 
 def main():
@@ -195,49 +366,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("modules", nargs="*")
     parser.add_argument("--in-diff", type=Path, help="mutate only the lines this diff changes")
-    parser.add_argument("--shard", help="test shard k of n, given as k/n, k from 0")
+    parser.add_argument("--shard", type=shard_of, help="test shard k of n, given as k/n, k from 0")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--map", type=Path, help="default: <root>/.cargo/coverage-map.json")
     parser.add_argument("--report", action="store_true", help="print the last --in-diff run's results")
     parser.add_argument("--print", action="store_true", help="print the command and run nothing")
     args = parser.parse_args(argv)
-    if args.shard:
-        # Round-robin spreads one function's slow mutants over the shards.
-        extra = [f"--shard={args.shard}", "--sharding=round-robin", *extra]
+    if args.shard and any(a.startswith(("--re=", "-F")) or a == "--re" for a in extra):
+        # cargo-mutants runs what any --re matches, and a shard names its mutants with it.
+        parser.error("--shard takes no --re")
     root = args.root.resolve()
     out = Path(os.environ.get("CARGO_MUTANTS_OUTPUT", root / "target"))
     if args.report:
-        print(report(out, args.shard))
+        print(report(out, "{}/{}".format(*args.shard) if args.shard else None))
         return 0
     if bool(args.modules) == bool(args.in_diff):
         parser.error("name modules, or give --in-diff, but not both")
+    if args.shard and not args.in_diff:
+        parser.error("--shard goes with --in-diff")
     coverage_map = json.loads((args.map or root / COVERAGE_MAP).read_text())
     env = {"TMPDIR": str(root / "target" / "mutants-tmp")}
-    if "CARGO_MUTANTS_OUTPUT" not in os.environ:
-        env["CARGO_MUTANTS_OUTPUT"] = str(out)
-    runs = not args.print and "--list" not in extra
-    if runs:
-        # Before anything can refuse the run.
-        forget_last_run(out, rotate=bool(args.in_diff))
+    if not args.print:
+        Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
     if args.in_diff:
-        diff = args.in_diff.resolve()
-        sources = diff_modules(root, coverage_map, changed_files(diff))
-        if not sources:
-            print(f"mutants: {diff.name} changes no source file of {NAMES}", file=sys.stderr)
-            if runs:
-                record(out, 0)
-            return 0
-        words = command(root, sources, str(args.in_diff), [f"--in-diff={diff}", *extra])
-    else:
-        words = command(root, named_modules(coverage_map, args.modules), " ".join(args.modules), extra)
+        return run_diff(root, out, coverage_map, args, extra, env)
+    if "CARGO_MUTANTS_OUTPUT" not in os.environ:
+        env |= output(out)
+    sources = named_modules(coverage_map, args.modules)
+    test_files = sorted({t for tests in sources.values() for t in tests})
+    words = command(root, sources, test_files, " ".join(args.modules), extra)
     if args.print:
-        print(shlex.join([f"{k}={v}" for k, v in env.items()] + words))
+        show(words, env)
         return 0
-    Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
-    code = subprocess.run(words, cwd=root, env={**os.environ, **env}).returncode
-    if runs and args.in_diff:
-        record(out, code)
-    return code
+    return subprocess.run(words, cwd=root, env={**os.environ, **env}).returncode
 
 
 if __name__ == "__main__":

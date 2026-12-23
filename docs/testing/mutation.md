@@ -233,12 +233,28 @@ python3 scripts/mutants.py --report                     # the survivors, as the 
 ```
 
 CI splits these mutants over the 4 shards of its matrix. `--shard k/4` before the `--`, with `k` from
-0 to 3, runs one shard's mutants, and the same option with `--report` names the shard.
+0 to 3, runs one shard's mutants, and the same option with `--report` names the shard. `-- --list`
+prints the mutants of each group, or of the shard's part of each, and `--print` the commands.
 
 The diff must match the checkout, so commit first. The runner mutates the changed source files of
-`gnomon`, `gnomon-server` and `gnomon-model`, and runs the test files the map gives for any of
-them, plus the test files the diff adds or changes. A source file the map gives no test file for, such as a new one,
-takes the test files of its directory. A survivor there may be false, as with any stale map.
+`gnomon`, `gnomon-server` and `gnomon-model`. A mutant runs against the test files the map gives for
+its own source file, not against those of the whole diff. The source files with the same test files
+are one group, and `cargo mutants` runs once for each group that has a mutant, the group with the
+fewest test files first. Each run starts with its group's test files on the unmutated tree, so a
+large group costs a long baseline before its first mutant. Group `n` writes its results to
+`target/mutants.diff/<n>/mutants.out`, and `--report` adds the groups up.
+
+A source file the map gives no test file for, such as a new one, takes the test files of its
+directory. A survivor there may be false, as with any stale map.
+
+A test file the diff adds or changes joins every group when the diff leaves the map as it was,
+because the map cannot say what the test file executes now. When the diff changes
+`.cargo/coverage-map.json` too, the map is newer than the test file, and names it for each source
+file it executes. A test that executes no line of a file cannot kill a mutant of that file, so the
+test file joins only the groups the map gives it. One the map does not list still joins every group.
+So regenerate the map in a branch that changes test files: on the diff of #631 the mutants of the
+reference model then run 3 test files and not 10. Regenerate it after the last change to a test
+file, or a mutant only that change kills is reported as a survivor.
 
 ## Accepting a survivor
 
