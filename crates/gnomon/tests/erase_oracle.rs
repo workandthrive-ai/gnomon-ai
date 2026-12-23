@@ -57,6 +57,7 @@ use std::collections::BTreeSet;
 use support::TestDb;
 use support::bounds::{self, DayBounds, day as at};
 use support::erasure::{Residue, assert_no_residue, assert_search_counts_match_the_token_rows};
+use tokio_postgres::Client;
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
@@ -1864,10 +1865,10 @@ fn user_of_both_scopes(store: &Store, tenant: TenantId) -> gnomon::Caller<'_> {
     }
 }
 
-/// Whether a Node or Edge row exists, read past RLS.
-async fn exists(db: &TestDb, table: &str, id: Uuid) -> bool {
-    db.admin()
-        .await
+/// Whether a Node or Edge row exists, read past RLS on `admin`, a
+/// connection of [`TestDb::admin`].
+async fn exists(admin: &Client, table: &str, id: Uuid) -> bool {
+    admin
         .query_typed(
             &format!("select from gnomon.{table} where id = $1"),
             &[(&id, Type::UUID)],
@@ -1879,9 +1880,8 @@ async fn exists(db: &TestDb, table: &str, id: Uuid) -> bool {
 }
 
 /// The IDs of every Episode, Node, Edge and Version of the Tenant, read past
-/// RLS, in that order.
-async fn ids(db: &TestDb, tenant: TenantId) -> [Vec<Uuid>; 4] {
-    let admin = db.admin().await;
+/// RLS on `admin`, in that order.
+async fn ids(admin: &Client, tenant: TenantId) -> [Vec<Uuid>; 4] {
     let mut out: [Vec<Uuid>; 4] = Default::default();
     for (i, table) in ["episode", "node", "edge", "version"].iter().enumerate() {
         out[i] = admin
@@ -1903,18 +1903,17 @@ async fn ids(db: &TestDb, tenant: TenantId) -> [Vec<Uuid>; 4] {
 /// a Scope its caller cannot see. The Versions it recomputed are those that
 /// survive of the Nodes and Edges it reports recomputing.
 async fn assert_erasure_left_no_residue(
-    db: &TestDb,
+    admin: &Client,
     tenant: TenantId,
     before: &[Vec<Uuid>; 4],
     recomputed_of: &[Uuid],
 ) {
-    let after = ids(db, tenant).await;
+    let after = ids(admin, tenant).await;
     let gone: Vec<Vec<Uuid>> = before
         .iter()
         .zip(&after)
         .map(|(b, a)| b.iter().filter(|id| !a.contains(id)).copied().collect())
         .collect();
-    let admin = db.admin().await;
     let recomputed: Vec<Uuid> = admin
         .query_typed(
             "select id from gnomon.version
@@ -1931,7 +1930,7 @@ async fn assert_erasure_left_no_residue(
         .map(|r| r.get(0))
         .collect();
     assert_no_residue(
-        &admin,
+        admin,
         &Residue {
             episodes: &gone[0],
             nodes: &gone[1],
@@ -2390,6 +2389,13 @@ async fn check(
 ) -> (Vec<String>, usize, [usize; 4]) {
     let expected = oracle::expect(case);
     let writer = user_of_both_scopes(store, tenant);
+    // The checks past RLS and the recomputations share one connection each
+    // for the case. A new connection for each check took about 50 ms, and
+    // with them and single-call reads the extended property took 300 s
+    // alone on the 48-core machine and 430 s in CI, near the eight minutes
+    // `.config/nextest.toml` gives it. With both shared, the same cases took
+    // 107 s alone.
+    let (admin, session) = (db.admin().await, db.admin().await);
     let Written {
         episodes,
         nodes,
@@ -2422,7 +2428,7 @@ async fn check(
         if let Some(erasure) = erasure {
             // An Erasure of something already gone is skipped, as a caller
             // that found it gone would skip it.
-            let before = ids(db, tenant).await;
+            let before = ids(&admin, tenant).await;
             let mut recomputed_of = Vec::new();
             match erasure {
                 Erasure::Episode(e) => {
@@ -2441,7 +2447,7 @@ async fn check(
                     ran[0] += 1;
                 }
                 Erasure::Node(n) => {
-                    if !exists(db, "node", nodes[n].0).await {
+                    if !exists(&admin, "node", nodes[n].0).await {
                         continue;
                     }
                     store
@@ -2453,7 +2459,7 @@ async fn check(
                     ran[1] += 1;
                 }
                 Erasure::Edge(k) => {
-                    if !exists(db, "edge", edges[k].0).await {
+                    if !exists(&admin, "edge", edges[k].0).await {
                         continue;
                     }
                     store
@@ -2478,12 +2484,14 @@ async fn check(
                     ran[3] += 1;
                 }
             }
-            assert_erasure_left_no_residue(db, tenant, &before, &recomputed_of).await;
-            assert_search_counts_match_the_token_rows(&db.admin().await).await;
+            assert_erasure_left_no_residue(&admin, tenant, &before, &recomputed_of).await;
+            assert_search_counts_match_the_token_rows(&admin).await;
         }
-        wrong.extend(whole_timeline_changes(db, tenant, &nodes, &edges, &erased).await);
+        wrong.extend(
+            whole_timeline_changes(&admin, &session, tenant, &nodes, &edges, &erased).await,
+        );
         for (k, edge) in edges.iter().enumerate() {
-            let got = exists(db, "edge", edge.0).await;
+            let got = exists(&admin, "edge", edge.0).await;
             if got != expected.steps[step].edges[k] {
                 wrong.push(format!(
                     "{erased:?}: Edge {k} exists is {got}, the model {}",
@@ -2499,6 +2507,12 @@ async fn check(
             .filter_map(|(t, i)| i.map(|i| (t + 1, AsOf::at(at(0.0), i))))
             .chain([(case.sequence.len(), AsOf::current(at(0.0)))])
             .collect();
+        // The step's reads share one transaction of the caller, the one
+        // `Caller::read_nodes` and `Caller::read_edge` each open around the
+        // same call. Nothing is written while it is open, so the reads see
+        // what single calls would, without a BEGIN, the claims and a COMMIT
+        // for each of the 130,000 or so of a default run.
+        let mut tx = writer.transaction(tenant).await.unwrap();
         for (txs, as_of) in known {
             let mut previous: Vec<Option<gnomon::NodeVersion>> = vec![None; nodes.len()];
             for day in 0..=LAST_DAY {
@@ -2507,7 +2521,7 @@ async fn check(
                     valid_at: at(d),
                     ..as_of
                 };
-                let read = writer.read_nodes(tenant, &nodes, as_of).await.unwrap();
+                let read = tx.read_nodes(&nodes, as_of).await.unwrap();
                 reads += 1;
                 for (n, node) in nodes.iter().enumerate() {
                     let version = read.iter().find(|v| v.node == *node).cloned();
@@ -2548,8 +2562,8 @@ async fn check(
                 // whether or not a write stated a value, and the model holds
                 // an Edge by its values alone.
                 for (k, edge) in edges.iter().enumerate().filter(|_| edge_writes) {
-                    let got = writer
-                        .read_edge(tenant, *edge, as_of)
+                    let got = tx
+                        .read_edge(*edge, as_of)
                         .await
                         .unwrap()
                         .map(|v| v.values)
@@ -2565,6 +2579,7 @@ async fn check(
                 }
             }
         }
+        tx.rollback().await.unwrap();
     }
     (wrong, reads, ran)
 }
@@ -2572,13 +2587,20 @@ async fn check(
 /// A connection in a transaction as `gnomon_writer`, the role the write
 /// functions run as, with the claims of a caller of both Scopes, and UTC for
 /// the bounds as text.
-async fn writer_session(db: &TestDb, tenant: TenantId) -> tokio_postgres::Client {
+async fn writer_session(db: &TestDb, tenant: TenantId) -> Client {
+    let client = db.admin().await;
+    begin_as_writer(&client, tenant).await;
+    client
+}
+
+/// Opens a transaction on `client` as [`writer_session`] does. A rollback
+/// ends it, and with it the role and the claims.
+async fn begin_as_writer(client: &Client, tenant: TenantId) {
     let claims = json!({
         "role": "authenticated",
         "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": SCOPES }
     })
     .to_string();
-    let client = db.admin().await;
     client
         .batch_execute("begin; set local role gnomon_writer; set local timezone = 'UTC'")
         .await
@@ -2590,15 +2612,15 @@ async fn writer_session(db: &TestDb, tenant: TenantId) -> tokio_postgres::Client
         )
         .await
         .unwrap();
-    client
 }
 
 /// What recomputing the whole timeline of each Node and Edge that remains
 /// would change (ADR-0055: it changes nothing). The merge runs as the role
-/// the write functions run as, with a caller's claims, in a transaction that
-/// is rolled back.
+/// the write functions run as, with a caller's claims, in a transaction on
+/// `session` that is rolled back. `admin` reads which of them remain.
 async fn whole_timeline_changes(
-    db: &TestDb,
+    admin: &Client,
+    session: &Client,
     tenant: TenantId,
     nodes: &[NodeId],
     edges: &[EdgeId],
@@ -2606,19 +2628,19 @@ async fn whole_timeline_changes(
 ) -> Vec<String> {
     let mut targets = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
-        if exists(db, "node", n.0).await {
+        if exists(admin, "node", n.0).await {
             targets.push((format!("Node {i}"), n.0, false));
         }
     }
     for (i, e) in edges.iter().enumerate() {
-        if exists(db, "edge", e.0).await {
+        if exists(admin, "edge", e.0).await {
             targets.push((format!("Edge {i}"), e.0, true));
         }
     }
-    let admin = writer_session(db, tenant).await;
+    begin_as_writer(session, tenant).await;
     let mut wrong = Vec::new();
     for (name, id, is_edge) in targets {
-        let row = admin
+        let row = session
             .query_typed(
                 "select changed, opened from gnomon.recompute_versions($1, $2, $3, '-infinity', \
                  'infinity')",
@@ -2638,7 +2660,7 @@ async fn whole_timeline_changes(
             ));
         }
     }
-    admin.batch_execute("rollback").await.unwrap();
+    session.batch_execute("rollback").await.unwrap();
     wrong
 }
 
