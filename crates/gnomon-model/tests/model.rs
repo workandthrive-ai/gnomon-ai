@@ -2040,3 +2040,28 @@ fn an_episode_that_states_both_borrowed_bounds_supplies_each() {
     assert_eq!(read_erased(&c, 3, 1, 0), []);
     assert_eq!(read_erased(&c, 3, 9, 0), []);
 }
+
+/// A repeat borrows its start on each of its Contributions, and an Episode that
+/// states the instant later supplies every one of them, also those of a
+/// property it does not state itself. So with Episode 0 erased, neither the
+/// name nor the aliases of the repeat start before day 5.
+#[test]
+fn a_later_statement_supplies_each_contribution_that_borrows_the_instant() {
+    let c = case(
+        vec![episode(0, 1, 0), episode(0, 3, 0), episode(0, 4, 0)],
+        vec![
+            Tx::Writes(vec![write(
+                0,
+                0,
+                Some(5),
+                None,
+                &[(Name, Some("a")), (Aliases, Some("x"))],
+            )]),
+            repeat(1, 6, None, None),
+            Tx::Writes(vec![write(0, 2, Some(5), None, A)]),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true, true, true]);
+    assert_eq!(read_erased(&c, 3, 5, 0), [(Name, "a"), (Aliases, "x")]);
+    assert_eq!(read_erased(&c, 3, 4, 0), []);
+}
