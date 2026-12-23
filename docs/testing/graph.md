@@ -59,7 +59,8 @@
   x and y and C names y, B is held and A and C take effect. Erasing or retracting the Episode that
   took the bound releases the group, and both sides move together. A group held for a lost bound
   still chooses the rule that orders its bound, so the result is the same whenever it is computed,
-  including after an Erasure replays the Node. A latest-wins group that loses one of its bounds is
+  including after an Erasure replays the Node. A group held for Authority holds no group below it, and a
+  held group's bound is not the bound the Contribution has, so a higher statement can state it again. A latest-wins group that loses one of its bounds is
   not held and takes effect on the others. A bound statement inserted past the write functions, which
   waits for the Node's lock, is judged against what the holder of the lock committed, and is refused
   where the two together leave no Valid time.

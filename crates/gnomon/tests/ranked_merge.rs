@@ -2241,3 +2241,104 @@ async fn a_latest_wins_group_that_loses_one_of_its_bounds_is_not_held() {
         );
     }
 }
+
+/// A statement is judged against the bounds the merge uses, which leave out a
+/// group held for a lost bound. E3's group is held in the sequence of #576, so
+/// platinum still starts in May. E9 (Authority 9) then states the June that E3
+/// stated: it names both sides, neither of which has that bound, and both move.
+#[tokio::test]
+async fn a_higher_statement_can_restate_the_bound_of_a_group_held_for_a_lost_bound() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, _, _, _) = the_sequence_of_576(&w, on, at(2024, 6, 1)).await;
+        let e9 = w.episode(at(2024, 5, 1), Some(9)).await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        let before = w.bound_statements(s).await;
+        let outcome = w
+            .state_on(s, gold, e9, BoundSide::End, at(2024, 6, 1))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
+        assert_eq!(
+            w.bound_statements(s).await,
+            before + on.per_call(2),
+            "{on:?}: the end of gold and the start of platinum are both stated"
+        );
+        assert_gold_then_platinum_at(&w, on, s, at(2024, 6, 1)).await;
+    }
+}
+
+/// A group held for Authority takes no bound, so it does not hold a group
+/// below it. C (Authority 1) moves the end of the seats from April to June,
+/// where the plan (Authority 4) ends. B (Authority 3) states August for the end
+/// they share. The plan outranks B, so B is held, and C still counts.
+#[tokio::test]
+async fn a_group_held_for_authority_does_not_hold_the_group_below_it() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let low = w.episode(at(2024, 1, 1), Some(0)).await;
+        let high = w.episode(at(2024, 1, 2), Some(4)).await;
+        let c = w.episode(at(2024, 2, 1), Some(1)).await;
+        let b = w.episode(at(2024, 3, 1), Some(3)).await;
+        let s = w
+            .subject(
+                on,
+                low,
+                ValidTime::between(at(2024, 1, 1), at(2024, 4, 1)),
+                json!({ "seats": 5 }),
+            )
+            .await;
+        w.write_to(
+            s,
+            high,
+            ValidTime::between(at(2024, 1, 1), at(2024, 6, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+        let both = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        w.state_on(s, both, c, BoundSide::End, at(2024, 6, 1)).await;
+        let both = w.read_at(s, at(2024, 5, 1)).await.unwrap();
+        assert_eq!(both.values["seats"], 5, "{on:?}: C counts");
+        assert_eq!(both.valid_time.to, Bound::At(at(2024, 6, 1)), "{on:?}");
+
+        let before = w.bound_statements(s).await;
+        let outcome = w
+            .state_on(s, both.id, b, BoundSide::End, at(2024, 8, 1))
+            .await;
+        assert_eq!(
+            w.bound_statements(s).await,
+            before + on.per_call(2),
+            "{on:?}: B states the end of the plan and of the seats"
+        );
+        assert!(outcome.opened.is_empty(), "{on:?}: B is held");
+        let may = w.read_at(s, at(2024, 5, 1)).await.unwrap();
+        assert_eq!(may.values["seats"], 5, "{on:?}: C still counts");
+        assert_eq!(may.valid_time.to, Bound::At(at(2024, 6, 1)), "{on:?}");
+    }
+}
+
+/// The two reasons to hold a group apply side by side. In the sequence of #576
+/// E3's group is held for the bound it loses. A statement about seats years
+/// later is then held for Authority, and E3's group stays held.
+#[tokio::test]
+async fn a_group_held_for_authority_leaves_another_held_for_a_lost_bound() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, _, _, _) = the_sequence_of_576(&w, on, at(2024, 6, 1)).await;
+        let high = w.episode(at(2024, 5, 1), Some(9)).await;
+        w.write_to(
+            s,
+            high,
+            ValidTime::between(at(2030, 1, 1), at(2030, 6, 1)),
+            json!({ "seats": 5 }),
+        )
+        .await;
+        let low = w.episode(at(2024, 5, 2), Some(0)).await;
+        let seats = w.read_at(s, at(2030, 2, 1)).await.unwrap().id;
+        let outcome = w
+            .state_on(s, seats, low, BoundSide::End, at(2030, 4, 1))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
+        assert!(outcome.opened.is_empty(), "{on:?}: held for Authority");
+        assert_gold_then_platinum_at(&w, on, s, at(2024, 5, 1)).await;
+    }
+}
