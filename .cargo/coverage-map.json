@@ -244,6 +244,7 @@
       "crates/gnomon-server/tests/kinds.rs",
       "crates/gnomon-server/tests/log_fields.rs",
       "crates/gnomon-server/tests/mint.rs",
+      "crates/gnomon-server/tests/panic_hook.rs",
       "crates/gnomon-server/tests/serve.rs",
       "crates/gnomon-server/tests/stdio.rs"
     ],
