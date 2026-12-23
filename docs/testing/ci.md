@@ -31,19 +31,41 @@ run on `merge_group` or `workflow_dispatch`: the pull request run has already re
 SQL is not mutated by this job.
 
 The job is a matrix of 4 shards, `mutants (0)` to `mutants (3)`, so that a large diff finishes inside
-the time limit (#607). `--shard k/4` gives a shard every fourth mutant of the diff, so the four
+the time limit (#607). `--shard k/4` gives each shard a quarter of the diff's mutants, so the four
 together test each mutant once. They get the same diff and arguments, and a shard that fails does not
 cancel the others. To change the count, change the list in the job's matrix, then the counts this
 page and [Mutation testing](mutation.md) name.
+
+A mutant runs against the test files of its own source file, and the source files with the same test
+files are one group ([Mutation testing](mutation.md#the-lines-a-change-touches)). A shard builds and
+runs each of its groups' test files on the unmutated tree before that group's mutants, so the runner
+keeps a group with many test files in one shard while it fits there, and fills the shards up with the
+mutants of small groups.
 
 When the pull request changes no source file of `gnomon`, `gnomon-server` or `gnomon-model`, each
 shard says so in its summary and passes without installing or building anything. Otherwise each
 shard's summary on the run's page lists its own survivors and timeouts, or says it has none. Read all
 four. A shard with a survivor or a timeout fails. A shard that did not test every mutant of its own
-says so, and never that there are no survivors. The mutation step has 30 minutes and the job 40, so a
-shard stopped for time still reports what it found. Each shard builds and runs the unmutated baseline
-for itself, which took 4 to 6 minutes on the diff of #604. A shard with no mutant, as when the diff
+says so, and never that there are no survivors. The mutation step has 45 minutes and the job 55, so a
+shard stopped for time still reports what it found. A shard with no mutant, as when the diff
 has fewer than 4, builds nothing.
+
+The unmutated runs take most of the time. The diff of #631 has 201 mutants in 5 groups. These are the
+times on 4 of the 48-core machine's hardware threads, with nothing built before. A CI runner took
+0.75 to 1.1 times as long for the one test set that ran on both.
+
+| Source file | Test files | Unmutated build and tests | Mutants | Time per mutant that builds |
+|---|---|---|---|---|
+| `gnomon-model/src/lib.rs` | 3 | 4 to 5.5 min | 169 | 8 s |
+| `pipeline/contradict.rs` | 26 | 4.6 min | 20 | 35 s |
+| `pipeline/graph.rs` | 29 | 5.2 min | 1 | does not build |
+| `transaction/edge.rs` | 59 | 15.3 min | 3 | do not build |
+| `transaction/graph.rs` | 65 | 15.4 min | 8, of which 2 build | 2.2 min |
+
+The slowest shard has the 8 mutants of `transaction/graph.rs` and 43 of the model. That is about 31
+minutes there, so 23 to 34 on a CI runner, which a limit of 30 minutes would not hold. More shards
+would not bring it under: that group alone takes 20 of the 31 minutes, in whichever shard has it. A
+larger count helps a diff with many mutants in small groups.
 
 The job sets up what `test-pg17` does, since a mutant's test files can be any of the suite's: the
 Supabase CLI, uv and the database image. mise installs

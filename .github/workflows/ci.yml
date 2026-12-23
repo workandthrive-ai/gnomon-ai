@@ -145,14 +145,17 @@ jobs:
   # strategy.job-total supplies the count. A failed shard does not cancel the
   # others.
   #
-  # The mutation step has 30 minutes inside the job's 40, so that a run stopped
-  # for time still reports what it found. It mutates the checkout and builds one
-  # mutant at a time (--in-place), since a copy of the tree for each parallel
-  # job would first build from nothing.
+  # The mutation step has 45 minutes inside the job's 55, so that a run stopped
+  # for time still reports what it found. More shards do not shorten the
+  # slowest one, which holds the source file that the most test files execute
+  # and runs them all once before its first mutant (docs/testing/ci.md). The
+  # step mutates the checkout and builds one mutant at a time (--in-place),
+  # since a copy of the tree for each parallel job would first build from
+  # nothing.
   mutants:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +203,7 @@ jobs:
 
       - name: Mutate the changed lines
         if: steps.diff.outputs.run
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD" -- --in-place
         env:
           GNOMON_TEST_SUPABASE_CLI: supabase
