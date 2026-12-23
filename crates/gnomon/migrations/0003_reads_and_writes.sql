@@ -2350,7 +2350,8 @@ create function gnomon.borrow_bound(
   declare
     t constant timestamptz := transaction_timestamp();
     -- The groups of the source's bound statements that a ranked merge holds,
-    -- for Authority or for a lost bound (#576).
+    -- for Authority or for a lost bound (#576). No borrowed bound is among
+    -- them, nor a statement recorded under latest-wins.
     v_held constant uuid[] := (
       select h.for_authority || h.for_bound
       from gnomon.held_bound_groups(p_tenant_id, p_scope, p_source_id, t) h);
@@ -2402,7 +2403,7 @@ create function gnomon.borrow_bound(
         ) gone on true
         where b.tenant_id = p_tenant_id and b.contribution_id = x.id and b.side = x.side
           and b.bound_at = p_bound and b.recorded_at <= t
-          and (b.borrowed or b.merge_rule <> 'ranked' or b.statement_group <> all (v_held))
+          and b.statement_group <> all (v_held)
           and gone.retracted is null
         offset 0
       ) b

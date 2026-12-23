@@ -2709,3 +2709,41 @@ async fn an_idle_retraction_does_not_hold_a_real_group() {
         );
     }
 }
+
+/// Of two statements of one bound recorded under latest-wins, the later one
+/// gives the bound, whatever the Authority of the earlier one, for a start and
+/// for an end. No group is held, so only the order of the statements decides.
+#[tokio::test]
+async fn the_later_of_two_latest_wins_statements_gives_a_start_and_an_end() {
+    for on in [On::Node, On::Edge] {
+        for (side, first, second) in [
+            (BoundSide::Start, at(2024, 1, 1), at(2024, 2, 1)),
+            (BoundSide::End, at(2024, 9, 1), at(2024, 8, 1)),
+        ] {
+            let w = World::meeting().await;
+            w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+            let writer = w.episode(at(2024, 1, 1), Some(0)).await;
+            let high = w.episode(at(2024, 1, 2), Some(5)).await;
+            let low = w.episode(at(2024, 1, 3), Some(1)).await;
+            let s = w
+                .subject(
+                    on,
+                    writer,
+                    ValidTime::between(at(2024, 3, 1), at(2024, 7, 1)),
+                    json!({ "plan": "gold" }),
+                )
+                .await;
+            for (episode, bound) in [(high, first), (low, second)] {
+                let gold = w.read_at(s, at(2024, 5, 1)).await.unwrap().id;
+                w.state_on(s, gold, episode, side, bound).await;
+            }
+            let gold = w.read_at(s, at(2024, 5, 1)).await.unwrap().valid_time;
+            let stated = if side == BoundSide::Start {
+                gold.from
+            } else {
+                gold.to
+            };
+            assert_eq!(stated, Bound::At(second), "{on:?} {side:?}");
+        }
+    }
+}
