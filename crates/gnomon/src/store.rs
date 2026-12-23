@@ -743,7 +743,10 @@ impl Caller<'_> {
     /// was true and stopped being true at the stated instant. The Version is
     /// replaced by one that ends there, and stays current As-of earlier
     /// valid-at instants. The instant must fall inside a current Version, not
-    /// at its start, which is a Retraction.
+    /// at its start, which is a Retraction. The ending states only its own
+    /// instant. It borrows the end of the Version from the Episodes that
+    /// stated it (ADR-0058), so erasing or retracting every one of them
+    /// leaves it with no end.
     pub async fn end_node_validity(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -754,7 +757,8 @@ impl Caller<'_> {
     }
 
     /// Records an End of validity of an Edge: the Edge holds no Version from
-    /// the stated instant, whatever property values remain.
+    /// the stated instant, whatever property values remain. It borrows the
+    /// end of the Version as [`Caller::end_node_validity`] does.
     pub async fn end_edge_validity(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -766,7 +770,10 @@ impl Caller<'_> {
 
     /// Records a Retraction of a current Version of a Node: what it stated
     /// was never true. The Version stops being current, and a read at an
-    /// earlier known-at instant still returns it.
+    /// earlier known-at instant still returns it. The Retraction states no
+    /// bound of its own: it borrows both bounds of the Version from the
+    /// Episodes that stated them, and once every Episode that cited the
+    /// Version is erased or retracted it counts for nothing (ADR-0058).
     pub async fn retract_node_version(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -824,11 +831,14 @@ impl Caller<'_> {
     /// every Version derived from it alone. It recomputes every Version the
     /// Episode touched, current and closed, from the Contributions that
     /// remain, each under the merge rule it recorded. Another Episode's End
-    /// of validity keeps the end it was stored with, so As-of reads afterwards
-    /// do not always return the history as if the Episode had never existed
-    /// (ADR-0031). A Node or Edge left with nothing is erased too, and a Node
-    /// only once no Edge joins it, in whichever Scope it is. The result names
-    /// only the Nodes and Edges the caller can read.
+    /// of validity borrows the end of the Version it ends from the Episodes
+    /// that stated it (ADR-0058), so it has no end once this Episode was the
+    /// last of them. A bound another Episode's Correction borrowed goes the
+    /// same way, and leaves the wider one its Episode stated, if any. As-of
+    /// reads afterwards do not always return the history as if the Episode had
+    /// never existed (ADR-0031). A Node or Edge left with nothing is erased
+    /// too, and a Node only once no Edge joins it, in whichever Scope it is.
+    /// The result names only the Nodes and Edges the caller can read.
     ///
     /// Erasure is a definer function that the migrations grant to no caller
     /// role, so a call fails with [`Error::Forbidden`] until the deployment

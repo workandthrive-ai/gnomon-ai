@@ -19,11 +19,27 @@
 //! - `contradicts_and_ended` is an End of validity of the candidate at `T`.
 //!   When `T` is before `F`, the new Edge is the older Edge. The candidate
 //!   keeps its Version, and the new Edge ends at `F` unless it ends sooner.
+//!   The end at `F` is borrowed from that Version's start (ADR-0058): the
+//!   Episode did not state it, so an Erasure or a Retract Episode of every
+//!   Episode that did leaves the new Edge without an end. An end the Episode
+//!   stated itself is its own. An Episode that later states `F` for the
+//!   candidate does not become a supplier of the new Edge's end. When the
+//!   statement repeats an Edge the graph already holds, that Edge ends at `F`
+//!   by a bound statement of this Episode, which outlasts the Episodes that
+//!   stated `F`: a gap ADR-0058 records.
 //!   When `T` is `F` or `E` or after `E`, nothing is written.
 //! - `contradicts_and_wrong` is a Correction over the Valid time the two
 //!   share, which is from the later start to the earlier end. It writes
-//!   nothing when they share none.
+//!   nothing when they share none. The bounds the new Edge's Episode stated
+//!   are the Correction's own, also where they are wider than that. A bound
+//!   taken from the candidate's Version is borrowed from it, and an end the
+//!   new Edge was given where another Edge's Version starts is borrowed from
+//!   that other Version (ADR-0058): an Erasure or a Retract Episode of every
+//!   Episode that stated the bound leaves the Correction with the bound the
+//!   new Edge's Episode stated, or with none. A bound the Version leaves
+//!   unknown borrows nothing.
 //! - `retracted_by_source` is a Retraction of the candidate's Version. It
+//!   states no bound: the Store borrows both of the Version's (ADR-0058). It
 //!   is not written when the deployment sets `allow_source_retractions` to
 //!   false.
 //! - `same` on a candidate is treated as `unrelated`: only the code's match
@@ -37,8 +53,9 @@ use super::repeats::{self, Held, Relation, Statement};
 use super::valid_time::start;
 use crate::model::{Call, ChatRequest};
 use crate::{
-    AsOf, BoundChange, BoundSide, BoundStatement, Direction, EdgeId, EdgeVersion, EndOfValidity,
-    Episode, Error, NodeId, Patch, ROOT_EDGE_KIND, Retraction, Traversal, ValidTime, WriteStatus,
+    AsOf, BorrowedBound, BorrowedBounds, Bound, BoundChange, BoundSide, BoundStatement, Direction,
+    EdgeId, EdgeVersion, EndOfValidity, Episode, Error, NodeId, Patch, ROOT_EDGE_KIND, Retraction,
+    Traversal, ValidTime, WriteStatus,
 };
 
 /// What the model says a candidate is to the new Edge.
@@ -342,6 +359,21 @@ pub(super) async fn plan(
     Ok(plans)
 }
 
+/// The Valid time of one extracted Edge, with where it takes its end from.
+pub(super) struct Ended {
+    /// The Valid time, which ends sooner when the Edge is the older of two
+    /// Edges that cannot both be true.
+    pub valid_time: ValidTime,
+    /// The end the Episode stated, which `valid_time` does not have when the
+    /// Edge ends sooner.
+    pub stated_end: Bound,
+    /// The start of the other Edge's Version, when `valid_time` ends there
+    /// and the Episode did not state that end itself. The Edge borrows its
+    /// end from that Version: the instant is another Episode's statement, so
+    /// it holds only while an Episode that stated it remains (ADR-0058).
+    pub borrowed_end: Option<BorrowedBound>,
+}
+
 /// The Valid time of one extracted Edge, which ends sooner when it is the
 /// older of two Edges that cannot both be true. It writes nothing.
 pub(super) async fn sooner_end(
@@ -349,9 +381,15 @@ pub(super) async fn sooner_end(
     plan: &EdgePlan,
     mut valid_time: ValidTime,
     episode: &Episode,
-) -> Result<ValidTime, Error> {
+) -> Result<Ended, Error> {
+    let stated_end = valid_time.to;
+    let mut borrowed_end = None;
     let Some(t) = start(valid_time.from) else {
-        return Ok(valid_time);
+        return Ok(Ended {
+            valid_time,
+            stated_end,
+            borrowed_end,
+        });
     };
     for (edge, label) in &plan.labelled {
         if *label != Label::ContradictsAndEnded {
@@ -366,20 +404,31 @@ pub(super) async fn sooner_end(
         let from = start(v.valid_time.from);
         if from.is_some_and(|f| t < f && start(valid_time.to).is_none_or(|to| f < to)) {
             valid_time.to = v.valid_time.from;
+            // The latest candidate to move the end is the one it is taken
+            // from, and a stated end it replaced is no longer the Episode's.
+            borrowed_end = Some(BorrowedBound {
+                version: v.id,
+                side: BoundSide::Start,
+            });
         }
     }
-    Ok(valid_time)
+    Ok(Ended {
+        valid_time,
+        stated_end,
+        borrowed_end,
+    })
 }
 
 /// Applies the labelled candidates of one extracted Edge in the write's
-/// transaction. `valid_time` is the one [`sooner_end`] gave.
+/// transaction. `ended` is what [`sooner_end`] gave.
 pub(super) async fn apply(
     tx: &mut crate::Transaction,
     plan: &EdgePlan,
-    valid_time: ValidTime,
+    ended: &Ended,
     episode: &Episode,
     allow_source_retractions: bool,
 ) -> Result<(), Error> {
+    let valid_time = ended.valid_time;
     // A new Edge with an unknown start closes nothing.
     let Some(t) = start(valid_time.from) else {
         return Ok(());
@@ -410,15 +459,32 @@ pub(super) async fn apply(
                 }
             }
             Label::ContradictsAndWrong => {
-                let lo = if from.is_some_and(|f| f > t) {
-                    v.valid_time.from
-                } else {
-                    valid_time.from
+                // The Correction's Valid time is from the later start to the
+                // earlier end. The bounds the new Edge's Episode stated are its
+                // own, and the write states them. Where the Valid time is
+                // clipped to a narrower bound, the Episode did not state that
+                // one, so the Correction borrows it from the Version it came
+                // from, and it applies while an Episode that stated it remains
+                // (ADR-0058). That is the held Version, or, for an end
+                // `sooner_end` gave the new Edge, the other Edge's Version.
+                // Such an end is always before the held Version's: the other
+                // Version has started by the Reference time, and the held one
+                // ends after it. A bound the Version leaves unknown has nothing
+                // to borrow.
+                let held = |side| BorrowedBound {
+                    version: v.id,
+                    side,
                 };
-                let hi = match (start(valid_time.to), end) {
-                    (Some(a), Some(b)) if b < a => v.valid_time.to,
-                    (Some(_), _) => valid_time.to,
-                    (None, _) => v.valid_time.to,
+                let (lo, start_borrow) = if from.is_some_and(|f| f > t) {
+                    (v.valid_time.from, Some(held(BoundSide::Start)))
+                } else {
+                    (valid_time.from, None)
+                };
+                let (hi, end_borrow) = match (start(valid_time.to), end) {
+                    (Some(a), Some(b)) if b < a => (v.valid_time.to, Some(held(BoundSide::End))),
+                    (Some(_), _) => (valid_time.to, ended.borrowed_end),
+                    (None, Some(_)) => (v.valid_time.to, Some(held(BoundSide::End))),
+                    (None, None) => (Bound::Unknown, None),
                 };
                 let shared = match (start(lo), start(hi)) {
                     (Some(a), Some(b)) => a < b,
@@ -427,11 +493,20 @@ pub(super) async fn apply(
                 if shared {
                     let mut values = Map::new();
                     values.insert("holds".into(), Value::Null);
-                    tx.correct_edge(
-                        *edge,
-                        &Patch::new(episode.id, ValidTime { from: lo, to: hi }, values),
-                    )
-                    .await?;
+                    let own = ValidTime {
+                        from: valid_time.from,
+                        to: ended.stated_end,
+                    };
+                    let patch = Patch::new(episode.id, own, values);
+                    if start_borrow.is_some() || end_borrow.is_some() {
+                        let borrow = BorrowedBounds {
+                            start: start_borrow,
+                            end: end_borrow,
+                        };
+                        tx.correct_edge_borrowing(*edge, &patch, &borrow).await?;
+                    } else {
+                        tx.correct_edge(*edge, &patch).await?;
+                    }
                 }
             }
             Label::RetractedBySource => {
@@ -456,6 +531,14 @@ pub(super) async fn apply(
 /// its statements of that Edge give, every start before any end. The Edge's
 /// Valid time is not widened: the Citation is written over the Version the
 /// Edge holds at the Reference time.
+///
+/// The Citation is written over the Version's Valid time, but the Episode owns
+/// only the bounds it stated (ADR-0058). A bound it stated that the Version
+/// already has is its own, stored on the Citation's Contribution. Any other
+/// bound the Version has is borrowed from the Episodes that stated it, so an
+/// Erasure or a Retract Episode of every one of them leaves it unstated. A
+/// bound that differs is stated through `state_edge_bound` below, as before,
+/// until the Edge no longer holds the repeated value at the Reference time.
 pub(super) async fn restate(
     tx: &mut crate::Transaction,
     edge: EdgeId,
@@ -469,18 +552,33 @@ pub(super) async fn restate(
     // A repeat states the verb the Edge holds, whatever words it used, so
     // the verb stays while any Episode that stated the relation does.
     let values = verb_values(verb_of(&v));
-    let mut status = tx
-        .write_edge(edge, &Patch::new(episode.id, v.valid_time, values))
-        .await?
-        .status;
+    let states_a_value = !values.is_empty();
+    let (valid_time, borrow) = own_and_borrowed(&v, stated_times);
+    let patch = Patch::new(episode.id, valid_time, values);
+    let mut status = match borrow {
+        Some(borrow) => tx.write_edge_borrowing(edge, &patch, &borrow).await?,
+        None => tx.write_edge(edge, &patch).await?,
+    }
+    .status;
     let starts = stated_times.iter().map(|t| (BoundSide::Start, t.from));
     let ends = stated_times.iter().map(|t| (BoundSide::End, t.to));
     for (side, bound) in starts.chain(ends) {
         let Some(stated) = start(bound) else {
             continue;
         };
-        let Some(v) = tx.read_edge(edge, as_of).await? else {
-            break;
+        // A start stated first can move the Version past the Episode's
+        // Reference time. The Edge may then hold no value there, as where
+        // another Episode wrote it with none: a stretch the repeat did not
+        // repeat, where the Store can refuse the next bound as empty and the
+        // whole write with it. The repeat stops there (#630). Its write and
+        // the statements before stay, and the rest are not applied. A
+        // Version that holds another verb does not stop it. A repeat of an
+        // Edge with no value, which every Edge of a registered Kind is, has
+        // no value to lose: its stretches hold equal values and merge, so
+        // only a Version that does not hold stops it.
+        let v = match tx.read_edge(edge, as_of).await? {
+            Some(v) if !states_a_value || !v.values.is_empty() => v,
+            _ => break,
         };
         // A bound the Version cannot take is left, as an empty period is.
         let fits = match side {
@@ -506,4 +604,41 @@ pub(super) async fn restate(
         }
     }
     Ok(status)
+}
+
+/// What a repeat writes over the Version it restates: the bounds it stated
+/// that the Version already has, and the borrow for the rest of the Version's
+/// bounds. A bound the Version leaves unknown is left unknown and borrows
+/// nothing, and a write that borrows nothing has no borrow.
+fn own_and_borrowed(
+    held: &EdgeVersion,
+    stated_times: &[ValidTime],
+) -> (ValidTime, Option<BorrowedBounds>) {
+    // The held bound itself when the repeat stated it, and else what the
+    // repeat borrows of it.
+    let side = |side: BoundSide, held_bound: Bound, stated: Vec<Bound>| {
+        if start(held_bound).is_none() {
+            return (Bound::Unknown, None);
+        }
+        if stated.iter().any(|b| b.parts() == held_bound.parts()) {
+            return (held_bound, None);
+        }
+        let version = held.id;
+        (Bound::Unknown, Some(BorrowedBound { version, side }))
+    };
+    let (from, start_borrow) = side(
+        BoundSide::Start,
+        held.valid_time.from,
+        stated_times.iter().map(|t| t.from).collect(),
+    );
+    let (to, end_borrow) = side(
+        BoundSide::End,
+        held.valid_time.to,
+        stated_times.iter().map(|t| t.to).collect(),
+    );
+    let borrow = (start_borrow.is_some() || end_borrow.is_some()).then_some(BorrowedBounds {
+        start: start_borrow,
+        end: end_borrow,
+    });
+    (ValidTime { from, to }, borrow)
 }

@@ -107,6 +107,19 @@ pub async fn of_rolled_back_write(
     sql: &str,
     params: &[(&(dyn ToSql + Sync), Type)],
 ) -> Vec<Value> {
+    of_rolled_back_write_under(db, claims, "", sql, params).await
+}
+
+/// As [`of_rolled_back_write`], with the planner settings `settings`, such as
+/// `set local enable_nestloop = off`, run in the transaction first. Empty
+/// runs none.
+pub async fn of_rolled_back_write_under(
+    db: &str,
+    claims: &str,
+    settings: &str,
+    sql: &str,
+    params: &[(&(dyn ToSql + Sync), Type)],
+) -> Vec<Value> {
     let (mut client, mut received) = explaining(Server::get().await, db).await;
     // Only a superuser may set it, so before the role.
     client
@@ -123,6 +136,9 @@ pub async fn of_rolled_back_write(
     )
     .await
     .unwrap();
+    if !settings.is_empty() {
+        tx.batch_execute(settings).await.unwrap();
+    }
     tx.query_typed(sql, params).await.unwrap();
     tx.rollback().await.unwrap();
     let plans = reported(&mut received);

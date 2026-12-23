@@ -8,9 +8,9 @@ use super::columns::{ColumnSource, Columns};
 use super::graph::{Ending, Target};
 use super::node::{NEIGHBOUR_VERSION, node_version};
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, EdgeId, EdgeVersion, EndOfValidity, Error, GraphErasure,
-    NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime, VersionId,
-    Versioned, WriteOutcome,
+    AsOf, BorrowedBounds, BoundOutcome, BoundStatement, EdgeId, EdgeVersion, EndOfValidity, Error,
+    GraphErasure, NewEdge, NodeId, Patch, Retraction, Scope, ScopeEdge, Step, Traversal, ValidTime,
+    VersionId, Versioned, WriteOutcome,
 };
 
 /// Edge writes and statements.
@@ -40,6 +40,65 @@ impl Transaction {
             .writes(None, &[(Target::Edge(edge), patch)], false)
             .await?;
         Ok(done.remove(0).1)
+    }
+
+    /// As [`write_edge`](Self::write_edge), taking the bounds `borrow` names
+    /// from the current Versions it names instead of the patch stating them
+    /// (ADR-0058). The Store works out which Episodes stated each instant,
+    /// and records one borrowed bound for each. A side the patch states is its
+    /// own and is not borrowed, and a Version side that is unknown leaves
+    /// nothing to borrow. It fails with [`Error::InvalidWrite`] for a borrow
+    /// that names no side, a Version that is not a current Version of the
+    /// Edge's Scope, a bound that no Episode states, and a Valid time that
+    /// is empty. It fails with [`Error::Conflict`] when a Version it names is
+    /// of another Edge or Node that a transaction wrote after this one began.
+    pub async fn write_edge_borrowing(
+        &mut self,
+        edge: EdgeId,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<WriteOutcome, Error> {
+        self.write_borrowing(edge, patch, borrow).await
+    }
+
+    /// As [`create_edge`](Self::create_edge), taking the bounds `borrow`
+    /// names from the current Versions it names, as
+    /// [`write_edge_borrowing`](Self::write_edge_borrowing) does. A Version may
+    /// belong to another Edge or Node of the new Edge's Scope: an Edge that is
+    /// older than another ends where the other's Version starts. A Version of
+    /// another Scope fails with [`Error::InvalidWrite`], and the Edge is not
+    /// created.
+    pub async fn create_edge_borrowing(
+        &mut self,
+        edge: &NewEdge,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<(EdgeId, WriteOutcome), Error> {
+        self.create_borrowing(edge, patch, borrow).await
+    }
+
+    /// As [`correct_edge`](Self::correct_edge), taking the bounds `borrow`
+    /// names from the current Versions it names, as
+    /// [`write_edge_borrowing`](Self::write_edge_borrowing) does
+    /// (ADR-0058). Unlike that call, it also borrows on a side the patch states
+    /// a wider bound for. The Correction's statement and Contributions keep the
+    /// bounds the patch states, and a borrowed instant applies in their place
+    /// while an Episode that stated it remains. After that the Correction
+    /// covers what the patch states, and is open on a side it does not state.
+    /// A bound the patch states at or inside the one `borrow` names is its
+    /// own, and nothing is borrowed there. The Edge needs a current Version
+    /// over the Valid time the borrowed instants give.
+    /// It fails with [`Error::InvalidWrite`] for a borrow that names no side,
+    /// a Version that is not a current Version of the Edge's Scope, a bound
+    /// that no Episode states, a Valid time that is empty, and an Edge with
+    /// no current Version over that Valid time.
+    pub async fn correct_edge_borrowing(
+        &mut self,
+        edge: EdgeId,
+        patch: &Patch,
+        borrow: &BorrowedBounds,
+    ) -> Result<WriteOutcome, Error> {
+        self.correct_borrowing(edge, patch, borrow).await
     }
 
     /// As [`Caller::write_edges`](crate::Caller::write_edges), in this

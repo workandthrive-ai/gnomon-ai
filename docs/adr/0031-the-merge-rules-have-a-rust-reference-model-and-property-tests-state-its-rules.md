@@ -6,7 +6,7 @@ status: accepted
 
 A Rust model of the merge and Erasure rules of ADR-0007, in the workspace crate `crates/gnomon-model`, is the only oracle the property tests compare the database against. Property tests of the model itself state its rules. Each states a relation between reads of the model, such as "erasing two Episodes in either order gives the same reads", and proptest checks it on generated cases. The model was first written in Lean 4, with proved theorems (the `archive/lean-reference-model` tag). We moved it to Rust for two reasons. A second language is one more thing to maintain and one more place for bugs, and the maintainer cannot yet review it. A spike also showed that property tests find what stating the theorems found.
 
-The model is point-wise. For each property and valid-at instant, it picks the winner from the Contributions in effect. It does not model the SQL's segments or Erasure's replay. It covers value merge with and without ranked merge, Erasure of Episodes, Nodes, Edges and Scopes, Episode Retraction, End of validity, and which transactions the Store refuses. Only the differential test links the model to the database.
+The model is point-wise. For each property and valid-at instant, it picks the winner from the Contributions in effect. It does not model the SQL's segments or Erasure's replay. It covers value merge with and without ranked merge, Erasure of Episodes, Nodes, Edges and Scopes, Episode Retraction, End of validity, Retraction, and which transactions the Store refuses. Only the differential test links the model to the database.
 
 ## The spike
 
@@ -34,5 +34,5 @@ What we give up: a proof covers every case, and a property test samples. A prope
 - A change to what a property claims, as against how it is checked, is called out in the pull request body for a person to review, because a wrong statement can still pass (`CODING_STANDARDS.md`). A change to the merge or Erasure rules updates the model and its properties in the same pull request.
 - The model is inside mutation testing (ADR-0027). A mutant of it must fail one of its properties or disagree with the database in `erase_oracle.rs`, or it is accepted with a reason.
 - No run caches the build, with no exception for the model (ADR-0020), and elan is not a prerequisite of the test suite.
-- Precision (#343), and Correction, Retraction and statement groups (#344), are not modelled yet. Precision of `month` and `year` bounds will use jiff.
+- Precision (#343), and Correction and statement groups (#344), are not modelled yet. Precision of `month` and `year` bounds will use jiff.
 - `docs/research/lean-reference-model.md` stays as the record of the Lean spike.
