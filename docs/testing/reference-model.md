@@ -168,10 +168,12 @@ GNOMON_ORACLE_CASES=300 cargo test -p gnomon --test erase_oracle \
 ```
 
 `.config/nextest.toml` gives each test of the binary eight minutes (a 60 s `slow-timeout`,
-terminated after 8). A case takes about 10 s, so a run of more than about 45 cases passes that
-limit: run a longer one with `cargo test` as above. The test prints how many
-transactions of each kind the Store accepted and refused, how many cases store a borrowed bound in
-the model, and the time spent in the model.
+terminated after 8). A case takes about 3.5 s alone on the 48-core machine, and more under a full
+run's load, so a run of more than about 100 cases can pass that limit: run a longer one with
+`cargo test` as above. A case opens one admin connection and one writer session for its checks,
+and reads each step in one transaction: with a connection for each check and a transaction for each
+read, a case took about 10 s. The test prints how many transactions of each kind the Store accepted
+and refused, how many cases store a borrowed bound in the model, and the time spent in the model.
 
 The extended generator also runs the model, once for each End of validity it draws, on the case's
 sequence up to that statement. From the reads at step 0 after the last of those transactions it
