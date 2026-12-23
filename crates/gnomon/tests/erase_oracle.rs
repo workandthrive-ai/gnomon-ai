@@ -943,9 +943,10 @@ impl Shapes {
     /// 2,048 cases measured the shares 0.74, 0.54, 0.61, 0.12, 0.45 and 0.37
     /// of the first six below, before any sequence was appended. The generator
     /// aims at `state_576` in 30 of 100 cases and at each of the last two in
-    /// 20. A run of 128 falls below any one floor by chance less than about
-    /// once in a million runs, and below that of `corroborated` only when no
-    /// case at all reaches it.
+    /// 20. A run of 128 falls below the floor of `restated_577`, which about
+    /// 17 in 100 cases reach, about once in 40,000 runs by chance, below any
+    /// other less than about once in a million, and below that of
+    /// `corroborated` only when no case at all reaches it.
     fn assert_reached(&self) {
         if self.cases < VERSION_CASES as usize {
             return;
