@@ -934,8 +934,12 @@ create function gnomon.classify_bound(
 -- lock (ADR-0026). It then also sees the rows stored before the new one in the
 -- same statement. A group's rows go in one by one, and one that is stored can
 -- hold a group below it (`gnomon.held_bound_groups`, #576), which would change
--- the bound that the next row of the group is judged against. So it judges the
--- row without the rows of its group.
+-- the bound that the next row of the group is judged against. So it leaves the
+-- rows of the new row's group out when it finds the held groups.
+-- `gnomon.state_bound_of` gives each call a new group, so those are only the
+-- rows its own insert stored. A direct insert that names the group of a
+-- committed statement has that group left out too, and is judged against the
+-- bounds as they would be without it.
 create function gnomon.bound_statement_check_insert() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -1297,7 +1301,7 @@ create function gnomon.admit_write(
 -- and all record the one rule their call read (ADR-0055). A group recorded
 -- under ranked merge counts only when each of its rows is the statement taken
 -- for the bound it names, and it is held whole otherwise: it stays stored and
--- takes no effect on any of them, so a Version and its neighbour move
+-- is taken for none of their bounds, so a Version and its neighbour move
 -- together or not at all (ADR-0008). A group recorded under latest-wins is
 -- never held. It returns two lists, of the groups held for two reasons:
 --
@@ -1338,8 +1342,9 @@ create function gnomon.admit_write(
 -- `gnomon.state_bound_of` apply the two lists to the statements recorded
 -- under ranked merge, so they read a bound the same way: they leave out the
 -- first list before they choose the rule and the second one after, then
--- order what is left. One recorded under recency merge ignores Authority and
--- is never held, and the statements of one group all record the same rule.
+-- order what is left. The order here is theirs: keep the four in step. One
+-- recorded under recency merge ignores Authority and is never held, and the
+-- statements of one group all record the same rule.
 --
 -- It reads the Node's or Edge's bound statements by `versioned_id`, and
 -- each one's Contribution and the two Episodes by a keyed lookup, so its
@@ -1454,7 +1459,8 @@ create function gnomon.held_bound_groups(
 -- that is not held for Authority orders them (ADR-0055). The groups held for
 -- a lost bound are left out after that choice. The order of the bound
 -- statements is the merge's: keep it in step with `gnomon.merge_candidates`
--- and `gnomon.state_bound_of`.
+-- and `gnomon.state_bound_of`. `p_group`, when given, is the group whose rows
+-- are being inserted, which `gnomon.held_bound_groups` leaves out.
 create function gnomon.contribution_bound(
   p_tenant_id uuid,
   p_contribution_id bigint,
@@ -1819,10 +1825,14 @@ create function gnomon.state_bound_of(
   $$;
 
 -- States a bound of a Node's current Version. Under ranked merge a statement
--- the merge holds (`gnomon.held_bound_groups`) is stored and opens no
--- Versions, so an empty `versions` list with a `change` other than
--- 'unchanged' means it was held. `change` compares the bound with the
--- Version's either way.
+-- the merge holds (`gnomon.held_bound_groups`) is stored and moves no bound to
+-- the instant it states, so it opens no Versions, and an empty `versions` list
+-- with a `change` other than 'unchanged' means it was held. A held statement
+-- opens Versions in one case, after a change of the Kind's rule: a group held
+-- for a lost bound still chooses the rule that orders the bound, so it can
+-- bring back an older statement that one recorded under latest-wins had
+-- replaced (ADR-0055). `change` compares the bound with the Version's either
+-- way.
 create function gnomon.state_bound(
   p_tenant_id uuid,
   p_node_id uuid,

@@ -527,8 +527,9 @@ fn shape_576() -> impl Strategy<Value = Shape> {
 /// to 2, so that their values win where they overlap what the case wrote and
 /// their statements outrank it. A writer states "a" from `start` and "b" from
 /// where they meet. A high Episode ends "a" at the meeting day, and a middle
-/// Episode then states a bound there that the high one's statement is taken
-/// for, so its group takes the other Contribution's start and not "a"'s end.
+/// Episode then states a new day for that boundary. Its group names the end of
+/// "a", which the high one's statement is taken for, and the start of "b", so
+/// it is held whole.
 /// The Store and the model refuse a transaction that does not fit the case
 /// before it, and the case is still a case.
 fn add_the_shape_of_576(case: &mut Case, (node, start, gap, tail, earlier): Shape) {
@@ -830,9 +831,9 @@ impl Shapes {
     /// a change to the generator cannot leave the property vacuous. A run of
     /// 2,048 cases measured the shares 0.74, 0.54, 0.61, 0.12, 0.45 and 0.37
     /// of the first six below. A run of 640 measured `state_576` at 0.30 (189
-    /// cases), which the generator aims at in 30 of 100 cases. A run of 128 falls below
-    /// any one floor by chance less than once in ten million runs, and below
-    /// that of `corroborated` only when no case at all reaches it.
+    /// cases), which the generator aims at in 30 of 100 cases. A run of 128
+    /// falls below any one floor by chance less than once in ten million runs,
+    /// and below that of `corroborated` only when no case at all reaches it.
     fn assert_reached(&self) {
         if self.cases < VERSION_CASES as usize {
             return;
