@@ -2482,11 +2482,11 @@ async fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
 /// latest-wins. H (Authority 5) ends it in March under ranked merge. Under
 /// latest-wins again, X moves the end to July and Y states a start of May.
 /// Returns the subject, then holding [May, Jul).
-async fn gold_from_may_to_july(w: &World, on: On) -> Subject {
+async fn gold_from_may_to_july(w: &World, on: On, (of_h, of_y): (i32, i32)) -> Subject {
     let l = w.episode(at(2024, 1, 1), Some(0)).await;
-    let h = w.episode(at(2024, 2, 1), Some(5)).await;
+    let h = w.episode(at(2024, 2, 1), Some(of_h)).await;
     let x = w.episode(at(2024, 3, 1), Some(0)).await;
-    let y = w.episode(at(2024, 4, 1), Some(0)).await;
+    let y = w.episode(at(2024, 4, 1), Some(of_y)).await;
     w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
     let s = w
         .subject(
@@ -2510,14 +2510,18 @@ async fn gold_from_may_to_july(w: &World, on: On) -> Subject {
 }
 
 /// The second sequence of #577. Z's ranked statement of the end orders the end
-/// by Authority, so H's March comes back, before the May that Y stated. H
-/// outranks Y, so Y's group is skipped though it recorded latest-wins, and gold
-/// runs from January to March. A later write under either rule leaves it so.
+/// by Authority, so H's March comes back, before the May that Y stated. Ranked
+/// merge orders H's group and not Y's, which recorded latest-wins, so Y's group
+/// is skipped, whether Y has less Authority than H or more, and gold runs from
+/// January to March. A later write under either rule leaves it so.
 #[tokio::test]
 async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_start() {
-    for on in [On::Node, On::Edge] {
+    for (on, of) in [On::Node, On::Edge]
+        .into_iter()
+        .flat_map(|on| [(on, (5, 0)), (on, (1, 5))])
+    {
         let w = World::meeting().await;
-        let s = gold_from_may_to_july(&w, on).await;
+        let s = gold_from_may_to_july(&w, on, of).await;
         let z = w.episode(at(2024, 5, 1), Some(0)).await;
         w.set_rule(on.kind(), MergeRule::Ranked).await.unwrap();
         let gold = w.read_at(s, at(2024, 5, 15)).await.unwrap().id;
@@ -2549,7 +2553,7 @@ async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_sta
 async fn a_rule_change_and_a_write_leave_gold_where_the_statements_put_it() {
     for on in [On::Node, On::Edge] {
         let w = World::meeting().await;
-        let s = gold_from_may_to_july(&w, on).await;
+        let s = gold_from_may_to_july(&w, on, (5, 0)).await;
         w.set_rule(on.kind(), MergeRule::Ranked).await.unwrap();
         let z = w.episode(at(2024, 5, 1), Some(0)).await;
         w.write_to(

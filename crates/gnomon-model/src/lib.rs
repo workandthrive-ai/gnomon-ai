@@ -408,11 +408,7 @@ fn next_to_skip(c: &Case, s: &Stored, rows: &[BoundStatement], held: &[usize]) -
             continue;
         }
         match (from, to) {
-            (Some(a), Some(b)) => lower.push(if place(c, rows, &a) < place(c, rows, &b) {
-                a
-            } else {
-                b
-            }),
+            (Some(a), Some(b)) => lower.push(std::cmp::min_by_key(a, b, |x| place(c, rows, x))),
             (a, b) => alone.extend(a.or(b)),
         }
     }

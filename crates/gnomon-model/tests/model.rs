@@ -1275,33 +1275,40 @@ fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
 /// The second sequence of #577, of bound statements alone. H (Authority 5)
 /// ends gold at day 8 under ranked merge. Under latest-wins X moves the end to
 /// 15 and Y states a start of 10. Z's ranked statement then orders the end by
-/// Authority, so H's day 8 comes back. H outranks Y, so Y's group is held,
-/// though Y recorded latest-wins.
+/// Authority, so H's day 8 comes back. Ranked merge orders H's group and not
+/// Y's, which recorded latest-wins, so Y's group is held, whether Y has less
+/// Authority than H or more.
 #[test]
 fn a_statement_that_would_leave_no_valid_time_is_skipped_under_the_rule_it_recorded() {
-    let c = case(
-        vec![
-            episode(0, 1, 0),
-            episode(0, 1, 5), // H
-            episode(0, 1, 0), // X
-            episode(0, 1, 0), // Y
-            episode(0, 1, 0), // Z
-        ],
-        vec![
-            gold(1, 20),
-            Tx::SetRule(Rule::Ranked),
-            state_end(1, 5, 8),
-            Tx::SetRule(Rule::LatestWins),
-            state_end(2, 5, 15),
-            state_start(3, 5, 10),
-            Tx::SetRule(Rule::Ranked),
-            state_end(4, 12, 14),
-        ],
-    );
-    assert_eq!(elaborate(&c).0, [true; 8]);
-    assert_eq!(held_days(&c, &Erased::default()), [1, 2, 3, 4, 5, 6, 7]);
-    let s = stored(&c);
-    assert!(group_held(&c, &s, &Erased::default(), 8, 5), "Y is held");
+    for (h, y) in [(5, 0), (1, 5)] {
+        let c = case(
+            vec![
+                episode(0, 1, 0),
+                episode(0, 1, h), // H
+                episode(0, 1, 0), // X
+                episode(0, 1, y), // Y
+                episode(0, 1, 0), // Z
+            ],
+            vec![
+                gold(1, 20),
+                Tx::SetRule(Rule::Ranked),
+                state_end(1, 5, 8),
+                Tx::SetRule(Rule::LatestWins),
+                state_end(2, 5, 15),
+                state_start(3, 5, 10),
+                Tx::SetRule(Rule::Ranked),
+                state_end(4, 12, 14),
+            ],
+        );
+        assert_eq!(elaborate(&c).0, [true; 8], "{h} {y}");
+        let days = held_days(&c, &Erased::default());
+        assert_eq!(days, [1, 2, 3, 4, 5, 6, 7], "{h} {y}");
+        let s = stored(&c);
+        assert!(
+            group_held(&c, &s, &Erased::default(), 8, 5),
+            "{h} {y}: Y is held"
+        );
+    }
 }
 
 /// Latest-wins ignores Authority when it orders two statements across bounds.
