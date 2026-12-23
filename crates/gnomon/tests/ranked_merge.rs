@@ -10,7 +10,7 @@ mod support;
 use gnomon::{
     AsOf, Bound, BoundChange, BoundOutcome, BoundSide, BoundStatement, EdgeId, EndOfValidity,
     EpisodeId, Error, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId,
-    NodeVersion, Patch, Precision, Scope, Store, TenantId, ValidTime, VersionId,
+    NodeVersion, Patch, Precision, Retraction, Scope, Store, TenantId, ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -2414,5 +2414,298 @@ async fn a_replay_does_not_hold_a_group_for_a_statement_recorded_after_it() {
             assert_eq!(now.values["plan"], "gold", "{on:?} {erased}: A counts now");
             assert_eq!(now.valid_time.to, Bound::At(at(2024, 8, 1)), "{on:?}");
         }
+    }
+}
+
+// A borrowed bound beside a real group (ADR-0058, #576). A borrowed bound is
+// never held and is taken only where no real statement counts, so it takes no
+// part in which groups are held.
+
+impl World {
+    /// An End of validity of the subject at `end`, citing `episode`. It borrows
+    /// the end of the Version it ends.
+    async fn end(&self, s: Subject, episode: EpisodeId, end: Timestamp) {
+        let end = EndOfValidity {
+            episode,
+            at: Bound::At(end),
+        };
+        match s {
+            Subject::Node(n) => self
+                .caller()
+                .end_node_validity(self.tenant, n, &end)
+                .await
+                .map(drop),
+            Subject::Edge(e) => self
+                .caller()
+                .end_edge_validity(self.tenant, e, &end)
+                .await
+                .map(drop),
+        }
+        .unwrap();
+    }
+
+    /// A Retraction of `version`, citing `episode`. It borrows both bounds.
+    async fn retract(&self, s: Subject, episode: EpisodeId, version: VersionId) {
+        let retraction = Retraction { episode, version };
+        match s {
+            Subject::Node(n) => self
+                .caller()
+                .retract_node_version(self.tenant, n, &retraction)
+                .await
+                .map(drop),
+            Subject::Edge(e) => self
+                .caller()
+                .retract_edge_version(self.tenant, e, &retraction)
+                .await
+                .map(drop),
+        }
+        .unwrap();
+    }
+
+    /// The plan the subject reads as on each of `days`.
+    async fn plans(&self, s: Subject, days: &[Timestamp]) -> Vec<Option<String>> {
+        let mut plans = vec![];
+        for &day in days {
+            let read = self.read_at(s, day).await;
+            plans.push(read.map(|v| v.values["plan"].as_str().unwrap().to_owned()));
+        }
+        plans
+    }
+
+    /// The Episodes that supply the subject a borrowed bound at `bound`.
+    async fn suppliers(&self, s: Subject, bound: Timestamp) -> Vec<EpisodeId> {
+        use tokio_postgres::types::Type;
+        self.db
+            .admin()
+            .await
+            .query_typed(
+                "select distinct episode_id from gnomon.bound_statement
+                 where versioned_id = $1 and bound_at = $2::text::timestamptz and borrowed
+                 order by episode_id",
+                &[(&s.id(), Type::UUID), (&bound.to_string(), Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| EpisodeId(r.get(0)))
+            .collect()
+    }
+}
+
+/// The plans as `plans` returns them.
+fn plans<const N: usize>(plans: [Option<&str>; N]) -> Vec<Option<String>> {
+    plans.map(|p| p.map(str::to_owned)).to_vec()
+}
+
+/// A borrowed bound does not hold a real group, even where its supplier ranks
+/// above the group. An ending in April borrows July, the end of gold, from the
+/// Episode that wrote gold. A statement of the same Authority and an earlier
+/// Reference time then moves July, where platinum starts, to August. It counts
+/// for all three bounds, the borrowed one among them. Were the borrowed bound
+/// ranked with it, platinum would still start in July.
+#[tokio::test]
+async fn a_borrowed_bound_of_a_later_episode_does_not_hold_a_real_group() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let mover = w.episode(at(2024, 1, 1), Some(0)).await;
+        let writer = w.episode(at(2024, 2, 1), Some(0)).await;
+        let ender = w.episode(at(2024, 3, 1), Some(0)).await;
+        let s = w
+            .subject(
+                on,
+                writer,
+                ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        w.end(s, ender, at(2024, 4, 1)).await;
+        assert_eq!(w.suppliers(s, at(2024, 7, 1)).await, [writer], "{on:?}");
+        w.write_to(
+            s,
+            writer,
+            ValidTime::since(at(2024, 7, 1)),
+            json!({ "plan": "platinum" }),
+        )
+        .await;
+        let days = [
+            at(2024, 3, 15),
+            at(2024, 6, 15),
+            at(2024, 7, 15),
+            at(2024, 8, 15),
+        ];
+        assert_eq!(
+            w.plans(s, &days).await,
+            plans([Some("gold"), None, Some("platinum"), Some("platinum")]),
+            "{on:?}"
+        );
+
+        let platinum = w.read_at(s, at(2024, 7, 15)).await.unwrap().id;
+        w.state_on(s, platinum, mover, BoundSide::Start, at(2024, 8, 1))
+            .await;
+        assert_eq!(
+            w.plans(s, &days).await,
+            plans([Some("gold"), None, None, Some("platinum")]),
+            "{on:?}: the start of platinum and the end of the ending both move"
+        );
+    }
+}
+
+/// Gold over [Jan, Jul), which `high` (Authority 5) ends in June, an ending in
+/// April that borrows June from `high`, and platinum from June on. `middle`
+/// (Authority 1) then moves June to August. Its group names the end of gold,
+/// which `high` holds, so it is held whole. Returns the subject and `high`.
+async fn a_held_group_over_a_borrowed_bound(w: &World, on: On) -> (Subject, EpisodeId) {
+    let writer = w.episode(at(2024, 1, 1), Some(0)).await;
+    let high = w.episode(at(2024, 2, 1), Some(5)).await;
+    let ender = w.episode(at(2024, 3, 1), Some(0)).await;
+    let middle = w.episode(at(2024, 4, 1), Some(1)).await;
+    let s = w
+        .subject(
+            on,
+            writer,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+    let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+    w.state_on(s, gold, high, BoundSide::End, at(2024, 6, 1))
+        .await;
+    w.end(s, ender, at(2024, 4, 1)).await;
+    assert_eq!(w.suppliers(s, at(2024, 6, 1)).await, [high], "{on:?}");
+    w.write_to(
+        s,
+        writer,
+        ValidTime::since(at(2024, 6, 1)),
+        json!({ "plan": "platinum" }),
+    )
+    .await;
+    let platinum = w.read_at(s, at(2024, 6, 15)).await.unwrap().id;
+    w.state_on(s, platinum, middle, BoundSide::Start, at(2024, 8, 1))
+        .await;
+    (s, high)
+}
+
+/// A held group leaves a borrowed bound in effect, and takes it over once it is
+/// released. The ending still ends in June, where platinum starts, until the
+/// Episode that both supplied June and held the group is gone. The group then
+/// gives the ending its end, and platinum its start, in August.
+#[tokio::test]
+async fn a_held_group_leaves_a_borrowed_bound_in_effect_until_it_is_released() {
+    for on in [On::Node, On::Edge] {
+        for retract in [false, true] {
+            let w = World::meeting().await;
+            let (s, high) = a_held_group_over_a_borrowed_bound(&w, on).await;
+            let days = [
+                at(2024, 3, 15),
+                at(2024, 5, 15),
+                at(2024, 6, 15),
+                at(2024, 8, 15),
+            ];
+            assert_eq!(
+                w.plans(s, &days).await,
+                plans([Some("gold"), None, Some("platinum"), Some("platinum")]),
+                "{on:?}: the group is held whole"
+            );
+            if retract {
+                w.caller().retract_episode(w.tenant, high).await.unwrap();
+            } else {
+                w.caller().erase_episode(w.tenant, high).await.unwrap();
+            }
+            assert_eq!(
+                w.plans(s, &days).await,
+                plans([Some("gold"), None, None, Some("platinum")]),
+                "{on:?} {retract}: the group counts for each bound it names"
+            );
+        }
+    }
+}
+
+/// A statement held for a lost bound supplies no borrowed bound, as one held
+/// for Authority does not. A higher Episode moves June to the August that the
+/// held group states, so the bounds are in August while that group is still
+/// held. A Retraction of platinum borrows its start from the higher Episode
+/// alone.
+#[tokio::test]
+async fn a_group_held_for_a_lost_bound_supplies_no_borrowed_bound() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let (s, _) = a_held_group_over_a_borrowed_bound(&w, on).await;
+        let highest = w.episode(at(2024, 5, 1), Some(9)).await;
+        let retracting = w.episode(at(2024, 5, 2), Some(0)).await;
+        let platinum = w.read_at(s, at(2024, 6, 15)).await.unwrap().id;
+        w.state_on(s, platinum, highest, BoundSide::Start, at(2024, 8, 1))
+            .await;
+        let platinum = w.read_at(s, at(2024, 8, 15)).await.unwrap().id;
+        w.retract(s, retracting, platinum).await;
+        assert_eq!(w.suppliers(s, at(2024, 8, 1)).await, [highest], "{on:?}");
+    }
+}
+
+/// A Contribution of a Retraction with nothing left to retract holds no group
+/// for a lost bound (ADR-0058). `high` (Authority 5) moves the end of gold, of
+/// its Retraction and the start of platinum to June. `middle` (Authority 1)
+/// moves June to August, which silver starts at too, and is held. Once the
+/// Episode of gold and platinum is retracted the Retraction is idle. Only
+/// silver's start is left of the group's bounds, and it moves.
+#[tokio::test]
+async fn an_idle_retraction_does_not_hold_a_real_group() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        // The Edge outlasts the Episode of gold.
+        let first = w.episode(at(2023, 1, 1), Some(0)).await;
+        let writer = w.episode(at(2024, 1, 1), Some(0)).await;
+        let retracting = w.episode(at(2024, 2, 1), Some(0)).await;
+        let high = w.episode(at(2024, 3, 1), Some(5)).await;
+        let other = w.episode(at(2024, 4, 1), Some(0)).await;
+        let middle = w.episode(at(2024, 5, 1), Some(1)).await;
+        let s = w
+            .subject(
+                on,
+                first,
+                ValidTime::between(at(2020, 1, 1), at(2021, 1, 1)),
+                json!({ "plan": "basic" }),
+            )
+            .await;
+        w.write_to(
+            s,
+            writer,
+            ValidTime::between(at(2024, 1, 1), at(2024, 7, 1)),
+            json!({ "plan": "gold" }),
+        )
+        .await;
+        w.write_to(
+            s,
+            writer,
+            ValidTime::since(at(2024, 7, 1)),
+            json!({ "plan": "platinum" }),
+        )
+        .await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        w.retract(s, retracting, gold).await;
+        let platinum = w.read_at(s, at(2024, 7, 15)).await.unwrap().id;
+        w.state_on(s, platinum, high, BoundSide::Start, at(2024, 6, 1))
+            .await;
+        w.write_to(
+            s,
+            other,
+            ValidTime::since(at(2024, 6, 1)),
+            json!({ "plan": "silver" }),
+        )
+        .await;
+        let silver = w.read_at(s, at(2024, 7, 15)).await.unwrap().id;
+        w.state_on(s, silver, middle, BoundSide::Start, at(2024, 8, 1))
+            .await;
+        let days = [at(2024, 3, 15), at(2024, 7, 15), at(2024, 8, 15)];
+        assert_eq!(
+            w.plans(s, &days).await,
+            plans([None, Some("silver"), Some("silver")]),
+            "{on:?}: the group is held"
+        );
+        w.caller().retract_episode(w.tenant, writer).await.unwrap();
+        assert_eq!(
+            w.plans(s, &days).await,
+            plans([None, None, Some("silver")]),
+            "{on:?}: the group is released"
+        );
     }
 }
