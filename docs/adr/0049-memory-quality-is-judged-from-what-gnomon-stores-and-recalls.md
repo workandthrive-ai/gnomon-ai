@@ -32,7 +32,7 @@ The cases are invented, because the repository is public. An application can run
 | Extraction drops a detail | Only a Passage answers the later question |
 | Two members of a shared space speak | Each says different things about themselves |
 
-A behaviour with two directions gets cases for both, such as a preference that should be saved and a lookalike that should not. Each behaviour has at least five cases.
+A behaviour with two directions gets cases for both, such as a preference that should be saved and a lookalike that should not. A "fact changes" case uses a replacement word such as "moved", "switched" or "no longer", because a statement with only "now" ends nothing (ADR-0059). Each behaviour has at least five cases.
 
 What gives the same result every time gets no case here and belongs in ordinary tests: Scope isolation, an approved update, forget, Erasure, and that a Note, a document or a tool result makes no preference (ADR-0043).
 
