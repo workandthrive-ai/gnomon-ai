@@ -453,6 +453,10 @@ grant execute on function gnomon.lock_episode_scope(uuid, uuid)
   to gnomon_writer;
 grant execute on function gnomon.reached_scopes(uuid, uuid[], uuid[])
   to gnomon_eraser;
+grant execute on function gnomon.reached_nodes(uuid, uuid[], uuid[])
+  to gnomon_eraser;
+grant execute on function gnomon.erase_reached_texts(uuid, uuid[], uuid[])
+  to gnomon_eraser;
 grant execute on function gnomon.refuse_further_scope(text[], text[])
   to gnomon_eraser;
 grant execute on function gnomon.create_node(uuid, text, text)

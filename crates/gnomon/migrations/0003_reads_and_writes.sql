@@ -345,12 +345,12 @@
 --
 -- Erasure (ADR-0003). Every Summary and Community that cites an erased
 -- Episode goes, closed or open, with its Citations and members:
--- `gnomon.erase_episode_rows` deletes them before the Episode. Erasing a
--- Node removes every Summary of the Node, whatever its Scope, and every
--- Community that holds it: `gnomon.erase_versioned_rows` deletes them.
+-- `gnomon.erase_episode_rows` deletes them before the Episode. An Erasure
+-- also removes every Summary, whatever its Scope, of each Node it erases and
+-- of the Nodes at both ends of each Edge it erases, and every Community that
+-- holds one of them: `gnomon.erase_reached_texts` deletes them (ADR-0054).
 -- Erasing a Scope removes every Summary and Community in it, because each
--- cites at least one of the Scope's Episodes, and every Summary of one of its
--- Nodes in another Scope. Both go through
+-- cites at least one of the Scope's Episodes. All go through
 -- `gnomon.erase_summaries_and_communities`, which also deletes the rows
 -- Search derives from a Summary's or Community's text. A Retraction changes
 -- neither table: a Citation of a retracted Episode still counts.

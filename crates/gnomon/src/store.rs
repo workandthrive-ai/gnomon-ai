@@ -869,12 +869,13 @@ impl Caller<'_> {
 
     /// Erases a Node (ADR-0003): its Versions, Contributions, statements and
     /// Citations, and every Edge that joins it, whatever the Edge's Scope,
-    /// with that Edge's own rows, and every Summary of the Node in every
-    /// Scope. An endpoint of such an Edge left with nothing is erased too, in
-    /// whichever Scope it is, when no other Edge joins it and no Summary or
-    /// Community names it. So the same request removes the same rows for
-    /// every caller, and the result names only the Nodes and Edges the caller
-    /// can read. The Episodes stay, and
+    /// with that Edge's own rows. Every Summary of the Node and of the Node at
+    /// the other end of each such Edge goes, and every Community that holds
+    /// one of them, current and closed, in every Scope (ADR-0054). An
+    /// endpoint of such an Edge left with nothing is erased too, in whichever
+    /// Scope it is, when no other Edge joins it. So the same request removes
+    /// the same rows for every caller, and the result names only the Nodes and
+    /// Edges the caller can read. The Episodes stay, and
     /// [`list_node_episodes`](Self::list_node_episodes) lists them. The Node must be one the caller
     /// can read and write, and a hidden one fails as an absent one does.
     ///
@@ -890,8 +891,10 @@ impl Caller<'_> {
     }
 
     /// Erases an Edge (ADR-0003): its Versions, Contributions, statements,
-    /// Citations and Sentences. Each endpoint left with nothing is erased too,
-    /// as [`erase_node`](Self::erase_node) erases one, and the Episodes stay.
+    /// Citations and Sentences. The Summaries of the Nodes at both ends go,
+    /// and the Communities that hold them, as
+    /// [`erase_node`](Self::erase_node) removes them. Each endpoint left with
+    /// nothing is erased too, and the Episodes stay.
     /// The Edge must be one the caller can read and write. It is granted as
     /// [`erase_node`](Self::erase_node) is, on `gnomon.erase_edge`.
     pub async fn erase_edge(
@@ -904,10 +907,12 @@ impl Caller<'_> {
 
     /// Erases a Scope (ADR-0003): every row in it, its Episodes among them,
     /// and every Edge of another Scope that joins one of its Nodes, with that
-    /// Edge's own rows, and every Summary of one of its Nodes in another
-    /// Scope. An endpoint outside the Scope left with nothing is erased too,
-    /// as [`erase_node`](Self::erase_node) erases one. Nothing else outside
-    /// the Scope changes. The caller must be able to read and write the Scope.
+    /// Edge's own rows. In every other Scope, the Summaries of its Nodes and
+    /// of the Nodes at both ends of each erased Edge go, and the Communities
+    /// that hold them. An endpoint outside the Scope left with nothing is
+    /// erased too, as [`erase_node`](Self::erase_node) erases one. Nothing
+    /// else outside the Scope changes. The caller must be able to read and
+    /// write the Scope.
     /// It is granted as [`erase_node`](Self::erase_node) is, on
     /// `gnomon.erase_scope`.
     ///

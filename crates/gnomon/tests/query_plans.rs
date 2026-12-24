@@ -536,7 +536,8 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
                 &["statement", "bound_statement"],
                 PROBE_BLOCKS,
             )
-        } else if text.contains("delete from gnomon.edge e") {
+        } else if text.contains("select e.id from gnomon.edge e") && text.contains("not exists") {
+            // The Edges nothing is left of, found before they are deleted.
             (
                 "probe before an Edge is deleted",
                 &NODE_TABLES,

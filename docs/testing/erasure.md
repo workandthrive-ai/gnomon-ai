@@ -91,6 +91,14 @@
   cites, one behind a neighbour's own values and an unrelated one. A worker of the Node's Scope
   lists none of another Scope's, a worker of that Scope lists only its own though it cannot read the
   Node, and a user of both lists each once.
+- `crates/gnomon/tests/summaries.rs` is seam 1 for what drew on an erased Edge (ADR-0054). An Edge
+  of one Scope joins two Nodes of another. Erase Node, Edge and Scope, each made by a caller that
+  cannot read all three Scopes, leave no Summary of either end and no Community that holds one,
+  current or closed, in any Scope, with no search text, token row or full vector of theirs.
+  The texts of the far Node's other neighbour stay, and each Scope that lost a text is asked for one
+  run of `maintain`, one that lost only a Summary among them. Erase Episode does the same for an
+  Edge only the erased Episode stated, and not for one it only recomputes, and a bare endpoint goes
+  with the Summary that drew on the erased Edge.
 - `crates/gnomon/tests/scope_locks.rs` is seam 1 for the Scope lock (ADR-0052, #279, #519). Each
   definer function that writes, held against its Scope's lock in exclusive mode, waits and then
   succeeds, and the test reads the functions from the catalog, so a new one without a case fails it.
@@ -101,8 +109,9 @@
   Erase Episode each fail with a serialization failure when a further Scope appears after their
   Scope locks. A write that waits for a Scope's lock holds no other, an Erasure waits first for the
   lock with the lower key, and it holds the lock of each Scope it reaches, one reached by a Summary
-  alone among them. A queue claim and scheduling `maintain` leave out a Scope that is being erased
-  and do not wait for it, and a call of another Tenant is refused without waiting.
+  alone among them. Each of the four Erasures locks the Scope of a Summary it removes only because
+  it drew on an erased Edge. A queue claim and scheduling `maintain` leave out a Scope that is being
+  erased and do not wait for it, and a call of another Tenant is refused without waiting.
   A write, a claim and an Erasure lock no Scope they do not reach. A call
   that waited for an Erasure which erased what it names is refused, an Erasure of a Node or an Edge
   among them.

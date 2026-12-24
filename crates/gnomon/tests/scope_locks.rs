@@ -1413,3 +1413,89 @@ async fn an_erasure_that_waited_for_one_that_erased_what_it_names_is_refused() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_erasure_locks_the_scope_of_a_summary_that_drew_on_an_edge_it_erases() {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let s = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in("billing", at(2024, 1, 2), "billing").await;
+    let h = w.episode_in("hr", at(2024, 1, 3), "hr").await;
+    let x = w
+        .node("account", s, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let y = w
+        .node("company", s, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let edge = w.edge_in("hr", x, y, h, json!({ "share": 1 })).await;
+    // Only y's Summary reaches billing, and only because y is an end of the
+    // Edge.
+    let summary = format!(
+        "select gnomon.write_summary('{t}', 'billing', '{}', 'owned', now(), \
+         array['{}']::uuid[], array['name'], array[null]::text[])",
+        y.0, b.0
+    );
+    let mut client = w.db.login().await;
+    run(&mut client, &claims(&w, ALL_SCOPES), &summary, true)
+        .await
+        .unwrap();
+
+    let admin = w.db.admin().await;
+    for sql in [
+        format!("select gnomon.erase_edge('{t}', '{}')", edge.0),
+        format!("select gnomon.erase_node('{t}', '{}')", x.0),
+        format!("select gnomon.erase_scope('{t}', 'hr')"),
+        format!("select gnomon.erase_episode('{t}', '{}')", h.0),
+    ] {
+        let locked = scopes_locked(&w, &admin, &sql).await;
+        assert_eq!(locked, ALL_SCOPES.iter().copied().collect(), "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_of_an_edge_fails_to_be_run_again_when_a_summary_of_its_end_appears_in_a_new_scope()
+ {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let s = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in("billing", at(2024, 1, 2), "billing").await;
+    let x = w
+        .node("account", s, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let y = w
+        .node("company", s, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let edge = w
+        .edge(x, y, s, ValidTime::UNKNOWN, json!({ "share": 1 }))
+        .await;
+
+    // A Summary of y in billing, not committed when the Erasure reads what it
+    // reaches. The Erasure then waits for y's lock.
+    let writer = open(
+        &w,
+        &format!(
+            "select gnomon.write_summary('{t}', 'billing', '{}', 'owned', now(), \
+             array['{}']::uuid[], array['name'], array[null]::text[])",
+            y.0, b.0
+        ),
+    )
+    .await;
+    let sql = format!("select gnomon.erase_edge('{t}', '{}')", edge.0);
+    let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql.clone());
+    w.until_one_waits_for(y.0).await;
+    writer.batch_execute("commit").await.unwrap();
+
+    assert_eq!(
+        finished(erasure).await,
+        Some(SqlState::T_R_SERIALIZATION_FAILURE)
+    );
+    let again = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
+    assert_eq!(finished(again).await, None);
+    let admin = w.db.admin().await;
+    let left: i64 = admin
+        .query_typed("select count(*) from gnomon.summary", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(left, 0);
+}
