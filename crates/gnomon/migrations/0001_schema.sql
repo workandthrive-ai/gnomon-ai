@@ -1165,6 +1165,26 @@ create policy search_scope_length_pending on gnomon.search_scope_length
                             and d.written_in = pg_current_xact_id_if_assigned()
                             and d.scope = search_scope_length.scope));
 
+-- The eraser's, as every table with a Scope has one (ADR-0009). It holds no
+-- grant on these three, so it can neither read nor delete them: an Erasure
+-- changes the counts through the search index trigger. With the policies, a
+-- grant added later cannot leave a delete that removes no row and reports
+-- success.
+create policy search_token_frequency_eraser on gnomon.search_token_frequency
+  for all to gnomon_eraser
+  using (tenant_id = (select gnomon.tenant_id()))
+  with check (tenant_id = (select gnomon.tenant_id()));
+
+create policy search_scope_length_eraser on gnomon.search_scope_length
+  for all to gnomon_eraser
+  using (tenant_id = (select gnomon.tenant_id()))
+  with check (tenant_id = (select gnomon.tenant_id()));
+
+create policy search_count_delta_eraser on gnomon.search_count_delta
+  for all to gnomon_eraser
+  using (tenant_id = (select gnomon.tenant_id()))
+  with check (tenant_id = (select gnomon.tenant_id()));
+
 -- The key of the foreign keys to a Version that carry its Recorded-time end,
 -- a search text's and a name row's.
 create unique index version_recorded_key on gnomon.version (tenant_id, scope, id, recorded_to);
