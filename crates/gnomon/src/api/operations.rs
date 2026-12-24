@@ -122,8 +122,8 @@ pub enum McpEffect {
     Erase,
 }
 
-/// Names a tool's description, whose text the MCP server holds: this crate
-/// holds nothing only MCP reads.
+/// Names a tool's description. The text is in the MCP server and not here,
+/// because only a model that is served the tool reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum McpDescription {

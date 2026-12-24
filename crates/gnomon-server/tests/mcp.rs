@@ -1059,8 +1059,8 @@ async fn the_served_tool_list_does_not_change() {
 /// `wait` picks the server instead: `false` goes to `returns`, and `true` or
 /// none to `waits`. A step whose operation has no MCP exposure in the
 /// registry, such as Kind registration or the queue calls, is setup for the
-/// case: it goes to the
-/// HTTP API of `waits` and is reported as HTTP setup, never as an MCP pass.
+/// case: it goes to the HTTP API of `waits` and is reported as HTTP setup,
+/// never as an MCP pass.
 /// `context` over MCP returns only the text, so the runner sends the same
 /// input over HTTP too, checks that MCP's text is the HTTP text, gives the
 /// case the HTTP answer, rows and all, and reports both Surfaces.

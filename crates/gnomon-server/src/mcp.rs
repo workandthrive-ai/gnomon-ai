@@ -346,8 +346,9 @@ fn description(of: McpDescription) -> &'static str {
         McpDescription::AddEpisode => ADD_EPISODE_DESCRIPTION,
         McpDescription::RetractEpisode => RETRACT_EPISODE_DESCRIPTION,
         McpDescription::EraseEpisode => ERASE_EPISODE_DESCRIPTION,
-        // `gnomon` may name more than this server knows. The list is built at
-        // start, so a tool with no text stops the server there.
+        // `McpDescription` is non-exhaustive, so the compiler cannot ask for
+        // a text here. The list is built at start, so a listed tool with no
+        // text stops the server there and in every test that starts one.
         _ => unreachable!("every tool's description has its text here"),
     }
 }
