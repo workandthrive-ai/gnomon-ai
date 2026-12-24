@@ -951,6 +951,56 @@ async fn the_tools_carry_their_hints_and_say_what_they_return() {
     }
 }
 
+/// The answer to `tools/list` of a server with the Erasure switch at
+/// `erasure`, byte for byte as a client receives it.
+async fn served_tool_list(erasure: bool) -> String {
+    let server = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            erasure,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let token = server.mcp_token(&support::tenant().to_string(), &["support"]);
+    let response = server
+        .http
+        .post(server.mcp_url())
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "tools/list")
+        .body(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "plain-http", "version": "0"},
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }}})
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response.text().await.unwrap()
+}
+
+/// The tools a client is served are pinned: their names, titles,
+/// descriptions, input and output schemas, hints and order, with the switch
+/// off and on. A change to any of them changes what a model reads, so it is
+/// made on purpose, with these files.
+#[tokio::test]
+async fn the_served_tool_list_does_not_change() {
+    Capture::install();
+    for (erasure, pinned) in [
+        (false, include_str!("tool_list/erasure_off.json")),
+        (true, include_str!("tool_list/erasure_on.json")),
+    ] {
+        assert_eq!(served_tool_list(erasure).await, pinned, "erasure: {erasure}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The conformance suite over MCP
 
