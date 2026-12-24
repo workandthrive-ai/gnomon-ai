@@ -374,9 +374,9 @@ fn stated(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bo
 /// held for Authority. Under the ranked merge it records, a statement is held
 /// for Authority when its Episode's Authority is below that of the
 /// Contribution's Episode, or its group is. A statement held for Authority
-/// chooses no rule (ADR-0055), and one held for a lost bound
-/// ([`groups_held_for_a_bound`]) still does. A borrowed bound does not rank
-/// with them: it is never held and every one of them is taken before it
+/// chooses no rule (ADR-0055), and one held for what would become of its
+/// bounds ([`groups_held_for_a_bound`]) still does. A borrowed bound does not
+/// rank with them: it is never held and every one of them is taken before it
 /// (ADR-0058).
 fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundStatement> {
     s.bounds
@@ -394,23 +394,95 @@ fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundS
         .collect()
 }
 
-/// The groups of bound statements that a read after `k` transactions holds
-/// whole because a row of the group is not the statement taken for the bound
-/// it names (ADR-0008, #576).
-///
-/// Groups are resolved from the top of the merge order down: a group counts
-/// only if each of its rows is taken once the groups above it that count are
-/// in place. That is the same as holding the highest group that has a row not
-/// taken, and again, until no group does, so a group that loses a bound to a
-/// higher group does not hold the lower group that shares another bound with
-/// it. A group recorded under latest-wins is never held.
-pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<Group> {
-    held_among(c, &ranking_statements(c, s, er, k))
+/// The borrowed bound Contribution `i` has on one side, if any: it applies
+/// where no statement is taken. Its Episodes all supply one instant, so any is
+/// as good as another (ADR-0058).
+fn borrowed_bound(
+    c: &Case,
+    s: &Stored,
+    er: &Erased,
+    k: usize,
+    i: usize,
+    side: Side,
+) -> Option<BoundStatement> {
+    s.bounds
+        .iter()
+        .find(|b| b.borrowed && b.contribution == i && b.side == side && stated(c, s, er, k, b))
+        .copied()
 }
 
-/// [`groups_held_for_a_bound`], of the statements that rank.
-fn held_among(c: &Case, rows: &[BoundStatement]) -> Vec<Group> {
-    let mut held: Vec<Group> = vec![];
+/// The groups of bound statements that a read after `k` transactions holds
+/// whole for what would become of their bounds (ADR-0008, #576, #577): a
+/// ranked group of which a row is not the statement taken for the bound it
+/// names, and a group of either rule that would leave a Contribution with no
+/// Valid time.
+pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<Group> {
+    resolve(c, s, er, k, &ranking_statements(c, s, er, k)).0
+}
+
+/// Those of [`groups_held_for_a_bound`] held so that no Contribution is left
+/// with no Valid time (#577).
+pub fn groups_held_for_an_empty_valid_time(
+    c: &Case,
+    s: &Stored,
+    er: &Erased,
+    k: usize,
+) -> Vec<Group> {
+    resolve(c, s, er, k, &ranking_statements(c, s, er, k)).1
+}
+
+/// A group to hold so that a Contribution is not left with no Valid time.
+enum Skip {
+    /// The lower of the two statements taken for its bounds.
+    Lower(Group),
+    /// The one statement taken, which lies at or past the other bound the
+    /// Contribution has without a statement.
+    Alone(Group),
+}
+
+/// Of the statements that rank, `rows`: the groups held for what would become
+/// of their bounds, and those of them held for an empty Valid time.
+///
+/// Lost bounds are resolved first ([`lost_bounds`]). While a Contribution is
+/// then left with no Valid time, one more group is held and the lost bounds
+/// are resolved again without the groups held so far. A group held because it
+/// stands alone stays held, and those skipped as the lower of two are judged
+/// again, since they may have lost only to it.
+fn resolve(
+    c: &Case,
+    s: &Stored,
+    er: &Erased,
+    k: usize,
+    rows: &[BoundStatement],
+) -> (Vec<Group>, Vec<Group>) {
+    let mut outranked: Vec<Group> = vec![];
+    let mut alone: Vec<Group> = vec![];
+    loop {
+        let empty = [alone.as_slice(), outranked.as_slice()].concat();
+        let held = lost_bounds(c, rows, &empty);
+        match next_to_skip(c, s, er, k, rows, &held, &alone) {
+            None => return (held, empty),
+            Some(Skip::Lower(group)) => outranked.push(group),
+            Some(Skip::Alone(group)) => {
+                alone.push(group);
+                outranked.clear();
+            }
+        }
+    }
+}
+
+/// The groups held once lost bounds are resolved, the `skipped` ones among
+/// them.
+///
+/// Groups are resolved from the top of the merge order down: a ranked group
+/// counts only if each of its rows is taken once the groups above it that
+/// count are in place. That is the same as holding the highest group that has
+/// a row not taken, and again, until no group does, so a group that loses a
+/// bound to a higher group does not hold the lower group that shares another
+/// bound with it. A group recorded under latest-wins is never held for a lost
+/// bound.
+fn lost_bounds(c: &Case, rows: &[BoundStatement], skipped: &[Group]) -> Vec<Group> {
+    let mut held = skipped.to_vec();
     loop {
         let highest = rows
             .iter()
@@ -424,10 +496,97 @@ fn held_among(c: &Case, rows: &[BoundStatement]) -> Vec<Group> {
     }
 }
 
+/// The place of a statement's group in the merge order across two bounds: the
+/// greater is the higher. Ranked merge orders a group where it orders one of
+/// the bounds the group names, by Authority, Reference time and Recorded time.
+/// Otherwise latest-wins orders it, by Recorded time alone, below every group
+/// ranked merge orders at Authority 0.
+fn place(
+    c: &Case,
+    rows: &[BoundStatement],
+    b: &BoundStatement,
+) -> (i64, Option<i64>, Group, usize) {
+    let ranked = rows.iter().filter(|g| group_of(g) == group_of(b)).any(|g| {
+        rows.iter()
+            .filter(|x| x.contribution == g.contribution && x.side == g.side)
+            .max_by_key(|x| (x.tx, x.call, x.ord))
+            .is_some_and(|x| x.rule == Rule::Ranked)
+    });
+    let ep = c.ep(b.episode);
+    let (authority, reference) = if ranked {
+        (ep.authority, Some(ep.reference))
+    } else {
+        (0, None)
+    };
+    (authority, reference, group_of(b), b.ord)
+}
+
+/// The next group to hold, once the groups `held` are left out: of the
+/// Contributions whose taken statements leave no Valid time, the highest of
+/// the lower statements of two. Else, of the statements that stand alone, the
+/// highest that none could save, and else the lowest. A statement could save
+/// one if it ranks for the other bound, would leave a Valid time there, and is
+/// in no group of `held_alone`, those held for standing alone.
+fn next_to_skip(
+    c: &Case,
+    s: &Stored,
+    er: &Erased,
+    k: usize,
+    rows: &[BoundStatement],
+    held: &[Group],
+    held_alone: &[Group],
+) -> Option<Skip> {
+    let mut lower: Vec<BoundStatement> = vec![];
+    let mut alone: Vec<BoundStatement> = vec![];
+    for i in rows.iter().map(|b| b.contribution) {
+        let own = s.contributions[i].valid;
+        let from = taken_among(c, rows, held, i, Side::From);
+        let to = taken_among(c, rows, held, i, Side::To);
+        let at = |taken: Option<BoundStatement>, side, own| {
+            taken
+                .or_else(|| borrowed_bound(c, s, er, k, i, side))
+                .map(|b| b.at)
+                .or(own)
+        };
+        let start = at(from, Side::From, own.start);
+        let stop = at(to, Side::To, own.stop);
+        if !matches!((start, stop), (Some(start), Some(stop)) if start >= stop) {
+            continue;
+        }
+        match (from, to) {
+            (Some(a), Some(b)) => lower.push(std::cmp::min_by_key(a, b, |x| place(c, rows, x))),
+            (a, b) => alone.extend(a.or(b)),
+        }
+    }
+    let highest = |xs: Vec<BoundStatement>| {
+        xs.into_iter()
+            .max_by_key(|b| place(c, rows, b))
+            .map(|b| group_of(&b))
+    };
+    let savable = |x: &BoundStatement| {
+        rows.iter()
+            .filter(|y| y.contribution == x.contribution && y.side != x.side)
+            .filter(|y| !held_alone.contains(&group_of(y)))
+            .any(|y| match x.side {
+                Side::From => x.at < y.at,
+                Side::To => y.at < x.at,
+            })
+    };
+    let (savable, lost): (Vec<_>, Vec<_>) = alone.into_iter().partition(savable);
+    let lowest = |xs: Vec<BoundStatement>| {
+        xs.into_iter()
+            .min_by_key(|b| place(c, rows, b))
+            .map(|b| group_of(&b))
+    };
+    highest(lower)
+        .map(Skip::Lower)
+        .or_else(|| highest(lost).or_else(|| lowest(savable)).map(Skip::Alone))
+}
+
 /// Whether the group of bound statements that call `call` of transaction `tx`
 /// stored is held whole in a read after `k` transactions (ADR-0008, #182,
-/// #576): for Authority, or because a row of it is not the statement taken for
-/// its bound. A borrowed bound is in no group (ADR-0058).
+/// #576, #577): for Authority, or for what would become of its bounds
+/// ([`groups_held_for_a_bound`]). A borrowed bound is in no group (ADR-0058).
 pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: usize) -> bool {
     group_lacks_authority(c, s, er, k, (tx, call))
         || groups_held_for_a_bound(c, s, er, k).contains(&(tx, call))
@@ -435,14 +594,15 @@ pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: 
 
 /// Whether a bound statement counts for its Contribution in a read after `k`
 /// transactions: it is stated by then, the Contribution counts, and it is not
-/// held, for Authority or for a lost bound. A borrowed bound is never held,
-/// whatever the Authority of the Episode that supplied it (ADR-0058).
+/// held, for Authority or for what would become of its bounds. A borrowed
+/// bound is never held, whatever the Authority of the Episode that supplied it
+/// (ADR-0058).
 pub fn statement_counts(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
     if b.borrowed {
         return stated(c, s, er, k, b);
     }
     let rows = ranking_statements(c, s, er, k);
-    rows.contains(b) && !held_among(c, &rows).contains(&group_of(b))
+    rows.contains(b) && !resolve(c, s, er, k, &rows).0.contains(&group_of(b))
 }
 
 /// A merge key. Tuples order lexicographically.
@@ -473,10 +633,9 @@ fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> (i64, i64, usize, 
 }
 
 /// The statement taken for one bound of Contribution `i` among `rows`, the
-/// statements that rank, leaving out the groups `held` for a lost bound. The
-/// rule of the latest recorded of all of `rows` orders them, so a group held
-/// for a lost bound still chooses it, and the resolution cannot flip it
-/// (ADR-0055).
+/// statements that rank, leaving out the groups `held`. The rule of the latest
+/// recorded of all of `rows` orders them, so a held group still chooses it,
+/// and the resolution cannot flip it (ADR-0055).
 fn taken_among(
     c: &Case,
     rows: &[BoundStatement],
@@ -497,9 +656,8 @@ fn taken_among(
 
 /// The bound statement taken for one bound of Contribution `i`, if any: of
 /// those that rank, the rule of the latest recorded orders them, and the
-/// groups held for a lost bound take no part. A borrowed bound is taken only
-/// where no other statement counts, and its Episodes all supply one instant,
-/// so any is as good as another (ADR-0058).
+/// groups held for what would become of their bounds take no part. A borrowed
+/// bound is taken only where no other statement counts ([`borrowed_bound`]).
 pub fn taken(
     c: &Case,
     s: &Stored,
@@ -509,12 +667,8 @@ pub fn taken(
     side: Side,
 ) -> Option<BoundStatement> {
     let rows = ranking_statements(c, s, er, k);
-    taken_among(c, &rows, &held_among(c, &rows), i, side).or_else(|| {
-        s.bounds
-            .iter()
-            .find(|b| b.borrowed && b.contribution == i && b.side == side && stated(c, s, er, k, b))
-            .copied()
-    })
+    taken_among(c, &rows, &resolve(c, s, er, k, &rows).0, i, side)
+        .or_else(|| borrowed_bound(c, s, er, k, i, side))
 }
 
 /// The Valid time of Contribution `i` in a read after `k` transactions: each

@@ -234,11 +234,11 @@ bound falls, to the microsecond, and which Episodes are cited. The older two pro
 Citation. They were not blind to a moved end either: with an end moved one microsecond early, the
 writes-only one failed through its precision check, which rebuilds each bound from whole days.
 
-A case takes about 0.3 s, so it runs 128 by default, in about 45 s alone on either image.
+A case takes about 0.4 s, so it runs 128 by default, in about 50 s alone.
 `GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
 there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
 (`Shapes::assert_reached`). The last 2,048 cases, as four runs of 512 side by side, made 178,212
-comparisons in 345 s with no disagreement:
+comparisons in 345 s with no disagreement. They ran before the sequences of #577 were appended:
 
 | Shape | Cases of 2,048 |
 | --- | --- |
@@ -249,27 +249,38 @@ comparisons in 345 s with no disagreement:
 | a rule change | 889 |
 | a stored bound statement | 1,701 |
 | the state of #576 | 512 |
-| the state of #577 | 0 |
 
 The model groups the days up to day 34 and reads that day as the open end, so every bound a case
 states has to lie between day 1 and day 32. The property fails with `a bound off the axis` when the
 generator breaks that, which is a fault of the test and not of the Store.
 
-The state of #576 is a group of two or more bound statements held because one of its rows lost its
-bound to a statement above it. The generator appends a sequence that builds it to 3 cases in 10
-(`SHAPE_576`), and `Shapes::assert_reached` fails a run of 128 or more cases when fewer than 5 in 100
-reach it. That sequence states each bound as a change: the model stores
+Three states are ones the generator does not reach by chance, in none of 2,048 cases. It appends a
+sequence that builds one to 7 cases in 10 (`APPENDED`):
+
+- `state_576`, a group that states both sides of a boundary held because one of its rows lost its
+  bound to a statement above it (#576). Its sequence ends 3 cases in 10.
+- `released_577`, a group held so that no Contribution is left with no Valid time, first after a
+  Retraction, which released a statement (#577). Its sequence ends 2 cases in 10.
+- `restated_577`, such a group first held after a statement of a bound, where bound statements
+  alone reordered a bound (#577). Its sequence ends 2 cases in 10.
+
+A run of 640 cases reached them in 169, 103 and 123 (0.26, 0.16 and 0.19), with 71,124
+comparisons and no disagreement.
+`Shapes::assert_reached` fails a run of 128 or more cases when fewer than 5 in 100 reach any of
+them. The sequences state each bound as a change: the model stores
 nothing for a statement of the bound a Version already has, and the Store keeps one of another
 precision as a refinement, where it can take the bound from a lower group, so
 `the_shape_of_576_states_a_bound_that_changes_where_the_case_already_ends_the_version` holds a case
 where other writes of the case already end the Version at that day.
 
-The generator never reaches the state of #577, a Contribution left with no Valid time, so
-`compute_and_the_model_agree_on_the_sequence_of_577` runs that issue's own sequence. Compute and the
-model agree on it, so the property holds what the Store does there, not what ADR-0008 intends, and
-a fix of #577 changes the model and that test too. The sequence of #576 has two tests of its own
-(`compute_and_the_model_agree_on_the_sequence_of_576`, and `..._under_mixed_rules`, where a rule
-change makes the latest statement that counts choose the order).
+No Contribution of a case may be left with no Valid time (ADR-0008, #577). After each transaction
+and after each Erasure, the test reads both bounds of every Contribution of the case's Nodes and
+Edges that a bound statement names, with `gnomon.contribution_bound`, and fails if a start is at or
+after its end. The property over the compute step also fails if the model leaves one empty after any
+number of transactions. The sequences of #576 and #577 have tests of their own, two each:
+`compute_and_the_model_agree_on_the_sequence_of_576`, `..._under_mixed_rules`, where a rule change
+makes the latest statement that counts choose the order,
+`compute_and_the_model_agree_on_the_sequence_of_577` and `..._of_bound_statements_alone`.
 
 ```sh
 GNOMON_ORACLE_CASES=2048 cargo test -p gnomon --test erase_oracle the_compute_step -- --nocapture

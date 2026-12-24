@@ -1093,14 +1093,14 @@ fn a_group_held_for_authority_stays_held_and_does_not_block_the_group_below_it()
     assert_eq!(read(&c, 4, 12), [(Name, "b")]);
 }
 
-/// A group recorded under latest-wins is never held, and a ranked group's
-/// hold does not change the rule that orders a bound (ADR-0055). Episode 1
-/// (Authority 5) ends gold at 8 under ranked merge. Episode 2 (Authority 0)
-/// ends it at 10 under latest-wins, and it wins. Episode 4 (Authority 3)
-/// then states 12 under ranked merge, where gold's end and platinum's start
-/// meet at 10. The ranked group is the latest that counts for the end of
-/// gold, so ranked merge orders it: Episode 1's end at 8 is taken, and the
-/// group is held whole. Platinum starts at 10 as it stated.
+/// A group recorded under latest-wins is never held for a lost bound, and a
+/// ranked group's hold does not change the rule that orders a bound (ADR-0055).
+/// Episode 1 (Authority 5) ends gold at 8 under ranked merge. Episode 2
+/// (Authority 0) ends it at 10 under latest-wins, and it wins. Episode 4
+/// (Authority 3) then states 12 under ranked merge, where gold's end and
+/// platinum's start meet at 10. The ranked group is the latest that counts for
+/// the end of gold, so ranked merge orders it: Episode 1's end at 8 is taken,
+/// and the group is held whole. Platinum starts at 10 as it stated.
 #[test]
 fn a_ranked_group_is_held_by_the_rule_of_the_latest_statement_that_counts() {
     let c = ranked(
@@ -1138,7 +1138,7 @@ fn a_ranked_group_is_held_by_the_rule_of_the_latest_statement_that_counts() {
     let none = Erased::default();
     assert!(
         !group_held(&c, &s, &none, 7, 3, 0),
-        "a latest-wins group is never held"
+        "a latest-wins group is not held for a lost bound"
     );
     assert!(group_held(&c, &s, &none, 7, 6, 0));
     // The held group's end at 12 and start at 12 do not count. The held
@@ -2340,4 +2340,329 @@ fn a_later_statement_supplies_each_contribution_that_borrows_the_instant() {
     assert_eq!(elaborate(&c).0, [true, true, true]);
     assert_eq!(read_erased(&c, 3, 5, 0), [(Name, "a"), (Aliases, "x")]);
     assert_eq!(read_erased(&c, 3, 4, 0), []);
+}
+
+// A statement that would leave a Contribution with no Valid time, given the
+// statements taken above it, is skipped and its group is held whole
+// (ADR-0008, #577).
+
+fn state_start(episode: usize, day: Day, at: Day) -> Tx {
+    Tx::StateBound {
+        node: 0,
+        episode,
+        day,
+        side: Side::From,
+        at,
+    }
+}
+
+fn gold(from: Day, to: Day) -> Tx {
+    Tx::Writes(vec![write(
+        0,
+        0,
+        Some(from),
+        Some(to),
+        &[(Name, Some("gold"))],
+    )])
+}
+
+/// The days of `0..24` on which Node 0 reads a value after the whole sequence.
+fn held_days(c: &Case, er: &Erased) -> Vec<Day> {
+    let s = stored(c);
+    (0..24)
+        .filter(|&d| !read_at(c, &s, er, c.sequence.len(), 0, d).is_empty())
+        .collect()
+}
+
+/// The first sequence of #577. M (Authority 2) ends the Version at day 3, held
+/// because H's Alias outranks it, and N (Authority 3) starts it at day 4.
+/// Retracting or erasing H releases M's statement, which would end gold before
+/// it starts. N outranks M, so M's group stays held.
+#[test]
+fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
+    let mut c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 3), // H
+            episode(0, 1, 2), // M
+            episode(0, 1, 3), // N
+        ],
+        vec![
+            gold(1, 7),
+            Tx::Writes(vec![write(0, 1, Some(1), Some(7), &[(Aliases, Some("x"))])]),
+            state_end(2, 2, 3),
+            state_start(3, 2, 4),
+        ],
+    );
+    assert_eq!(
+        held_days(&c, &Erased::default().erase_episode(1)),
+        [4, 5, 6]
+    );
+    c.sequence.push(Tx::RetractEpisode(1));
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    assert_eq!(held_days(&c, &Erased::default()), [4, 5, 6]);
+    let s = stored(&c);
+    assert!(group_held(&c, &s, &Erased::default(), 5, 2, 0), "M is held");
+}
+
+/// The second sequence of #577, of bound statements alone. H (Authority 5)
+/// ends gold at day 8 under ranked merge. Under latest-wins X moves the end to
+/// 15 and Y states a start of 10. Z's ranked statement then orders the end by
+/// Authority, so H's day 8 comes back. Ranked merge orders H's group and not
+/// Y's, which recorded latest-wins, so Y's group is held, whether Y has less
+/// Authority than H or more.
+#[test]
+fn a_statement_that_would_leave_no_valid_time_is_skipped_under_the_rule_it_recorded() {
+    for (h, y) in [(5, 0), (1, 5)] {
+        let c = case(
+            vec![
+                episode(0, 1, 0),
+                episode(0, 1, h), // H
+                episode(0, 1, 0), // X
+                episode(0, 1, y), // Y
+                episode(0, 1, 0), // Z
+            ],
+            vec![
+                gold(1, 20),
+                Tx::SetRule(Rule::Ranked),
+                state_end(1, 5, 8),
+                Tx::SetRule(Rule::LatestWins),
+                state_end(2, 5, 15),
+                state_start(3, 5, 10),
+                Tx::SetRule(Rule::Ranked),
+                state_end(4, 12, 14),
+            ],
+        );
+        assert_eq!(elaborate(&c).0, [true; 8], "{h} {y}");
+        let days = held_days(&c, &Erased::default());
+        assert_eq!(days, [1, 2, 3, 4, 5, 6, 7], "{h} {y}");
+        let s = stored(&c);
+        assert!(
+            group_held(&c, &s, &Erased::default(), 8, 5, 0),
+            "{h} {y}: Y is held"
+        );
+    }
+}
+
+/// Latest-wins ignores Authority when it orders two statements across bounds.
+/// A (Authority 9) ends gold at day 8, B moves the end to 15 and C states a
+/// start of 10. Retracting B leaves A's end before C's start: C was recorded
+/// later, so A is skipped.
+#[test]
+fn between_latest_wins_statements_the_later_one_is_kept() {
+    let c = case(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 9), // A
+            episode(0, 1, 0), // B
+            episode(0, 1, 0), // C
+        ],
+        vec![
+            gold(1, 20),
+            state_end(1, 5, 8),
+            state_end(2, 5, 15),
+            state_start(3, 12, 10),
+            Tx::RetractEpisode(2),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    let days: Vec<Day> = (10..20).collect();
+    assert_eq!(held_days(&c, &Erased::default()), days);
+}
+
+/// S (Authority 3) starts gold at day 16, past its own end of 14, which only
+/// A's end of 20 allows. Retracting A leaves T's end of 6, which S outranks.
+/// Skipping T does not save S: no statement is left that could, so S is the
+/// one held and T is taken.
+#[test]
+fn a_statement_no_other_can_save_is_held_and_the_one_it_outranked_is_taken() {
+    let c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 1), // T
+            episode(0, 1, 2), // A
+            episode(0, 1, 3), // S
+        ],
+        vec![
+            gold(1, 14),
+            state_end(1, 5, 6),
+            state_end(2, 5, 20),
+            state_start(3, 5, 16),
+            Tx::RetractEpisode(2),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    assert_eq!(held_days(&c, &Erased::default()), [1, 2, 3, 4, 5]);
+    let s = stored(&c);
+    let none = Erased::default();
+    assert!(group_held(&c, &s, &none, 5, 3, 0), "S is held");
+    assert!(!group_held(&c, &s, &none, 5, 1, 0), "T is taken");
+}
+
+/// Of two statements that each stand alone, the one no statement could save is
+/// held first. A moves the boundary of gold and platinum from day 8 to 4, and B
+/// to 10. C starts gold at 9, which only B's end allows, so retracting B leaves
+/// C held. D then ends platinum at 5. While A is skipped below C, that lies
+/// before platinum's own start too, but A's day 4 would save D. So C is held, A
+/// comes back and D is taken, under either rule.
+#[test]
+fn a_statement_another_could_save_is_not_held_before_one_none_could() {
+    for rule in [Rule::LatestWins, Rule::Ranked] {
+        let platinum = write(0, 0, Some(8), Some(12), &[(Name, Some("platinum"))]);
+        let mut c = case(
+            vec![episode(0, 1, 0); 5],
+            vec![
+                gold(1, 8),
+                Tx::Writes(vec![platinum]),
+                state_end(1, 2, 4),
+                state_end(2, 2, 10),
+                state_start(3, 2, 9),
+                Tx::RetractEpisode(2),
+                state_end(4, 5, 5),
+            ],
+        );
+        c.rule = rule;
+        assert_eq!(elaborate(&c).0, [true; 7], "{rule:?}");
+        assert_eq!(
+            held_days(&c, &Erased::default()),
+            [1, 2, 3, 4],
+            "{rule:?}: gold to day 4, platinum over day 4"
+        );
+        let s = stored(&c);
+        let none = Erased::default();
+        assert!(group_held(&c, &s, &none, 7, 4, 0), "{rule:?}: C is held");
+        assert!(!group_held(&c, &s, &none, 7, 6, 0), "{rule:?}: D is taken");
+    }
+}
+
+/// What counts as a statement that could save another, and which group goes
+/// first: the cases of `what_could_save_a_statement_that_stands_alone` in
+/// `crates/gnomon/tests/ranked_merge.rs`, which says what each is there for.
+/// Episode `i` makes the statement of step `i`, counted from 1.
+#[test]
+fn what_could_save_a_statement_that_stands_alone() {
+    let (end, start) = (state_end, state_start);
+    let cases = [
+        (
+            Rule::Ranked,
+            [(2, 16), (16, 24)],
+            4,
+            vec![
+                end(1, 4, 18),
+                end(2, 4, 8),
+                end(3, 4, 22),
+                start(4, 4, 18),
+                start(5, 20, 20),
+                Tx::RetractEpisode(3),
+                end(7, 15, 22),
+                end(8, 9, 10),
+            ],
+            2..10,
+        ),
+        (
+            Rule::Ranked,
+            [(16, 30), (8, 16)],
+            4,
+            vec![
+                start(1, 27, 14),
+                start(2, 27, 24),
+                start(3, 27, 10),
+                end(4, 27, 14),
+                end(5, 11, 12),
+                Tx::RetractEpisode(3),
+                start(7, 16, 10),
+                start(8, 22, 22),
+            ],
+            22..30,
+        ),
+        (
+            Rule::Ranked,
+            [(2, 16), (16, 21)],
+            2,
+            vec![
+                end(1, 3, 8),
+                end(2, 17, 28),
+                end(3, 27, 10),
+                end(4, 3, 22),
+                start(5, 3, 18),
+                Tx::RetractEpisode(2),
+            ],
+            2..10,
+        ),
+        (
+            Rule::LatestWins,
+            [(2, 16), (16, 24)],
+            0,
+            vec![
+                end(1, 5, 6),
+                end(2, 4, 22),
+                end(3, 4, 18),
+                start(4, 4, 16),
+                end(5, 20, 22),
+                Tx::RetractEpisode(3),
+                end(7, 8, 9),
+            ],
+            2..9,
+        ),
+    ];
+    for (i, (rule, [gold_over, platinum], high, steps, expected)) in cases.into_iter().enumerate() {
+        let (from, to) = platinum;
+        let write = write(0, 0, Some(from), Some(to), &[(Name, Some("platinum"))]);
+        let mut sequence = vec![gold(gold_over.0, gold_over.1), Tx::Writes(vec![write])];
+        sequence.extend(steps);
+        let mut episodes = vec![episode(0, 1, 0); 9];
+        // Case 4 raises no Episode: under latest-wins 0 names the writer.
+        episodes[high].authority = i64::from(high > 0);
+        let mut c = case(episodes, sequence);
+        c.rule = rule;
+        let s = stored(&c);
+        assert!(elaborate(&c).0.iter().all(|&a| a), "case {}", i + 1);
+        let none = Erased::default();
+        let days: Vec<Day> = (0..32)
+            .filter(|&d| !read_at(&c, &s, &none, c.sequence.len(), 0, d).is_empty())
+            .collect();
+        assert_eq!(days, expected.collect::<Vec<Day>>(), "case {}", i + 1);
+    }
+}
+
+/// An End of validity at day 5 borrows day 14, where platinum starts, as its
+/// end. A later statement moves day 14 to day 18, and another moves day 5 to
+/// day 16. Retracting the Episode of the first brings the borrowed day back, so
+/// the second stays held. Retracting the one supplier of day 14 leaves the
+/// ending with no end, and the second takes effect (#577).
+#[test]
+fn a_released_statement_that_would_cross_a_borrowed_bound_stays_held() {
+    let states = |moved: Vec<Tx>| {
+        let mut sequence = vec![
+            Tx::Writes(vec![write(0, 0, Some(1), None, &[(Name, Some("gold"))])]),
+            Tx::Writes(vec![write(
+                0,
+                1,
+                Some(14),
+                None,
+                &[(Name, Some("platinum"))],
+            )]),
+            Tx::EndValidity {
+                node: 0,
+                episode: 2,
+                at: 5,
+            },
+            state_start(3, 15, 18),
+            state_end(4, 2, 16),
+        ];
+        sequence.extend(moved);
+        ranked((0..5).map(|r| episode(0, r, 0)).collect(), sequence)
+    };
+    for (retracted, held) in [
+        (vec![], (1..16).chain(18..24).collect::<Vec<_>>()),
+        (vec![Tx::RetractEpisode(3)], (1..5).chain(14..24).collect()),
+        (
+            vec![Tx::RetractEpisode(3), Tx::RetractEpisode(1)],
+            (1..16).collect(),
+        ),
+    ] {
+        let c = states(retracted);
+        assert!(elaborate(&c).0.iter().all(|&accepted| accepted));
+        assert_eq!(held_days(&c, &Erased::default()), held);
+    }
 }
