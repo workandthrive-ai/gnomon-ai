@@ -3160,3 +3160,78 @@ async fn a_released_statement_that_would_cross_a_borrowed_bound_stays_held() {
         );
     }
 }
+
+/// A borrowed bound holds a statement only from the instant it was recorded.
+/// The statement of the April start is held against the July an ending
+/// borrowed. A second Episode then states July too, and the first one is
+/// erased. The replay of the earlier step finds no borrowed July yet, so a read
+/// As-of then has the statement in effect.
+#[tokio::test]
+async fn a_replay_does_not_hold_a_statement_for_a_bound_borrowed_after_it() {
+    for on in [On::Node, On::Edge] {
+        let w = World::meeting().await;
+        let writer = w.episode(at(2024, 1, 1), Some(0)).await;
+        let supplier = w.episode(at(2024, 2, 1), Some(0)).await;
+        let ender = w.episode(at(2024, 3, 1), Some(0)).await;
+        let later = w.episode(at(2024, 4, 1), Some(0)).await;
+        let mover = w.episode(at(2024, 5, 1), Some(0)).await;
+        let second = w.episode(at(2024, 6, 1), Some(0)).await;
+        let s = w
+            .subject(
+                on,
+                writer,
+                ValidTime::since(at(2024, 1, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        let platinum = ValidTime::since(at(2024, 7, 1));
+        w.write_to(s, supplier, platinum, json!({ "plan": "platinum" }))
+            .await;
+        w.end(s, ender, at(2024, 4, 1)).await;
+        let version = w.read_at(s, at(2024, 7, 15)).await.unwrap().id;
+        w.state_on(s, version, later, BoundSide::Start, at(2024, 9, 1))
+            .await;
+        let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+        w.state_on(s, gold, mover, BoundSide::End, at(2024, 8, 1))
+            .await;
+        let released = w.caller().retract_episode(w.tenant, later).await.unwrap();
+        let patch = Patch::new(second, platinum, values(json!({ "plan": "platinum" })));
+        let repeated = match s {
+            Subject::Node(n) => w.caller().write_node(w.tenant, n, &patch).await,
+            Subject::Edge(e) => w.caller().write_edge(w.tenant, e, &patch).await,
+        }
+        .unwrap();
+        w.caller().erase_episode(w.tenant, supplier).await.unwrap();
+
+        for (known_at, plan) in [
+            (released.recorded_at, Some("gold")),
+            (repeated.recorded_at, None),
+        ] {
+            let as_of = AsOf::at(at(2024, 5, 15), known_at);
+            let read = match s {
+                Subject::Node(n) => w
+                    .caller()
+                    .read_node(w.tenant, n, as_of)
+                    .await
+                    .unwrap()
+                    .map(|v| v.values),
+                Subject::Edge(e) => w
+                    .caller()
+                    .read_edge(w.tenant, e, as_of)
+                    .await
+                    .unwrap()
+                    .map(|v| v.values),
+            };
+            assert_eq!(
+                read.map(|v| v["plan"].as_str().unwrap().to_owned()),
+                plan.map(str::to_owned),
+                "{on:?} {known_at}"
+            );
+        }
+        assert_eq!(
+            w.plans(s, &[at(2024, 5, 15)]).await,
+            plans([None]),
+            "{on:?}"
+        );
+    }
+}

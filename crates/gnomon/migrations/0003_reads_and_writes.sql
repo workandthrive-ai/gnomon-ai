@@ -1599,10 +1599,10 @@ create function gnomon.held_bound_groups(
                (array_agg(t.grp order by t.n desc))[1] as grp
         from taken t
         group by t.c
-        having coalesce(max(t.at) filter (where t.side = 'from'),
-                        max(t.across) filter (where t.side = 'to'), min(t.own_from))
-          >= coalesce(max(t.at) filter (where t.side = 'to'),
-                      max(t.across) filter (where t.side = 'from'), min(t.own_to))
+        -- `across` is read only for a side with no statement taken, and every
+        -- row of the Contribution is then of the other side.
+        having coalesce(max(t.at) filter (where t.side = 'from'), max(t.across), min(t.own_from))
+          >= coalesce(max(t.at) filter (where t.side = 'to'), max(t.across), min(t.own_to))
       )
       select k.groups as lacking, l.held, e.grp, e.paired
         into step
