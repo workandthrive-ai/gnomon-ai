@@ -48,6 +48,10 @@ Python and Node runners assert the report each one prints. The MCP runner's is a
 `the_mcp_runner_reports_which_surface_ran_each_step` in `crates/gnomon-server/tests/mcp.rs`, which
 needs no database.
 
+A tool is a registry entry with an MCP exposure, and the MCP runner reads which entries have one. In
+the same file, `every_case_passes_over_mcp` also reads the reports of its run: each tool needs a step
+that ran over MCP and not as setup, so a new tool cannot ship untested on MCP.
+
 ## The Telemetry allowlist
 
 `crates/gnomon/tests/support/telemetry.rs` defines the field names and metric labels that Telemetry

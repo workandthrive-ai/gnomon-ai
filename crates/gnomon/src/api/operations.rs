@@ -1,6 +1,6 @@
 //! The registry of the Operations (ADR-0017). Each one is declared here
-//! once, in [`REGISTRY`], and [`call`](super::call), the HTTP API and the
-//! OpenAPI document read it.
+//! once, in [`REGISTRY`], and [`call`](super::call), the HTTP API, the
+//! OpenAPI document and the MCP server read it.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -36,6 +36,10 @@ pub struct Operation {
     /// and the type has no default, so an Operation cannot be added without
     /// one (ADR-0030).
     pub deadline: DeadlineClass,
+    /// How MCP exposes the Operation: the tool it is, or `None`, and then no
+    /// MCP client can call it. Every entry states which, and there is no
+    /// default, so an Operation cannot become a tool unasked (ADR-0019).
+    pub mcp: Option<McpTool>,
     /// Reads the body as the request type and runs the call.
     run: for<'a> fn(&'a Pipeline, &'a Caller<'a>, Value) -> Answer<'a>,
 }
@@ -80,6 +84,72 @@ pub enum DeadlineClass {
     ExemptForNow,
 }
 
+/// The MCP tool an Operation is (ADR-0019). The tool's name is the
+/// Operation's.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct McpTool {
+    /// Where the tool stands in the list a client is served: a lower position
+    /// comes first. That list has an order of its own, which puts `context`,
+    /// the main read, first, and no two tools share a position.
+    pub position: u8,
+    /// The tool's title, which a client may show.
+    pub title: &'static str,
+    /// Which of the MCP server's descriptions says what the tool returns.
+    pub description: McpDescription,
+    /// What the tool may do to the graph.
+    pub effect: McpEffect,
+    /// The JSON Schema of the request type as a document of its own, from a
+    /// generator whose settings the caller chooses.
+    pub input_schema: fn(SchemaGenerator) -> Schema,
+    /// The same of the response type, or `None` when the tool publishes no
+    /// output schema.
+    pub output_schema: Option<fn(SchemaGenerator) -> Schema>,
+    /// The tool is listed, and can be called, only when the deployment turns
+    /// the Erasure switch on (`mcp.erasure`, ADR-0003).
+    pub erasure_gated: bool,
+}
+
+/// What a tool may do to the graph, which sets the hints a client is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpEffect {
+    /// Reads, and changes nothing.
+    Read,
+    /// Adds to the graph, and removes nothing a later As-of read could see.
+    Write,
+    /// Erasure: deletes rows for good (ADR-0003).
+    Erase,
+}
+
+/// Names a tool's description, whose text the MCP server holds: this crate
+/// holds nothing only MCP reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpDescription {
+    /// The description of `context`.
+    Context,
+    /// The description of `search`.
+    Search,
+    /// The description of `get_as_of`.
+    GetAsOf,
+    /// The description of `traverse`.
+    Traverse,
+    /// The description of `citations`.
+    Citations,
+    /// The description of `add_episode`.
+    AddEpisode,
+    /// The description of `retract_episode`.
+    RetractEpisode,
+    /// The description of `erase_episode`.
+    EraseEpisode,
+}
+
+/// The schema of `T` as a whole document, not as a part of another.
+fn document<T: JsonSchema>(generator: SchemaGenerator) -> Schema {
+    generator.into_root_schema_for::<T>()
+}
+
 fn schema<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     generator.subschema_for::<T>()
 }
@@ -94,22 +164,55 @@ fn answer<T: Serialize>(result: Result<T, ApiError>) -> Result<Value, ApiError> 
     Ok(serde_json::to_value(result?).expect("a response serializes"))
 }
 
-/// One entry of [`REGISTRY`]: the Operation's name, route and deadline class,
-/// and its function in `gnomon::api` with the request and response types.
-/// `pipeline` marks a function that takes the Pipeline, and `store` one that
-/// takes the caller alone.
+/// The [`Operation::mcp`] of one entry: `not_a_tool`, or the tool it is,
+/// whose schemas come from the entry's own request and response types.
+macro_rules! exposure {
+    (not_a_tool, $request:ident, $response:ident) => {
+        None
+    };
+    ({
+        position: $position:literal,
+        title: $title:literal,
+        description: $description:ident,
+        effect: $effect:ident,
+        output_schema: $output:tt,
+        erasure_gated: $gated:literal
+    }, $request:ident, $response:ident) => {
+        Some(McpTool {
+            position: $position,
+            title: $title,
+            description: McpDescription::$description,
+            effect: McpEffect::$effect,
+            input_schema: document::<$request>,
+            output_schema: exposure!(@output $output, $response),
+            erasure_gated: $gated,
+        })
+    };
+    (@output true, $response:ident) => {
+        Some(document::<$response>)
+    };
+    (@output false, $response:ident) => {
+        None
+    };
+}
+
+/// One entry of [`REGISTRY`]: the Operation's name, route, deadline class and
+/// MCP exposure, and its function in `gnomon::api` with the request and
+/// response types. `pipeline` marks a function that takes the Pipeline, and
+/// `store` one that takes the caller alone.
 macro_rules! operation {
-    ($name:ident, $route:ident, $deadline:ident,
+    ($name:ident, $route:ident, $deadline:ident, $mcp:tt,
      pipeline $function:ident($request:ident) -> $response:ident) => {
-        operation!(@entry $name, $route, $deadline, $request, $response,
+        operation!(@entry $name, $route, $deadline, $mcp, $request, $response,
             |pipeline, caller, request| $function(pipeline, caller, &request))
     };
-    ($name:ident, $route:ident, $deadline:ident,
+    ($name:ident, $route:ident, $deadline:ident, $mcp:tt,
      store $function:ident($request:ident) -> $response:ident) => {
-        operation!(@entry $name, $route, $deadline, $request, $response,
+        operation!(@entry $name, $route, $deadline, $mcp, $request, $response,
             |_, caller, request| $function(caller, &request))
     };
-    (@entry $name:ident, $route:ident, $deadline:ident, $request:ident, $response:ident,
+    (@entry $name:ident, $route:ident, $deadline:ident, $mcp:tt,
+     $request:ident, $response:ident,
      |$pipeline:pat_param, $caller:ident, $read:ident| $call:expr) => {
         Operation {
             name: $name,
@@ -117,6 +220,7 @@ macro_rules! operation {
             response: schema::<$response>,
             route: Route::$route,
             deadline: DeadlineClass::$deadline,
+            mcp: exposure!($mcp, $request, $response),
             run: |$pipeline, $caller, body| {
                 Box::pin(async move {
                     let $read: $request = read(body)?;
@@ -139,29 +243,139 @@ macro_rules! operation {
 ///   which the later spec on timeouts and resource bounds bounds.
 pub static REGISTRY: &[Operation] = &[
     // `wait` runs every stage inline, so no deadline fits `add_episode` yet.
-    operation!(ADD_EPISODE, Api, ExemptForNow, pipeline add_episode(AddEpisodeRequest) -> AddEpisodeResponse),
-    operation!(MAINTAIN, Api, ExemptOwnDeadline, pipeline maintain(MaintainRequest) -> MaintainResponse),
-    operation!(CONTEXT, Api, Bounded, pipeline context(ContextRequest) -> ContextResponse),
+    operation!(
+        ADD_EPISODE, Api, ExemptForNow, {
+            position: 6,
+            title: "Add Episode",
+            description: AddEpisode,
+            effect: Write,
+            output_schema: true,
+            erasure_gated: false
+        },
+        pipeline add_episode(AddEpisodeRequest) -> AddEpisodeResponse
+    ),
+    operation!(
+        MAINTAIN, Api, ExemptOwnDeadline, not_a_tool,
+        pipeline maintain(MaintainRequest) -> MaintainResponse
+    ),
+    operation!(
+        CONTEXT, Api, Bounded, {
+            position: 1,
+            title: "Context",
+            description: Context,
+            effect: Read,
+            output_schema: false,
+            erasure_gated: false
+        },
+        pipeline context(ContextRequest) -> ContextResponse
+    ),
     // The queue routes take a worker token, and run as the worker in the
     // Tenant and Scope its claims name (ADR-0018).
-    operation!(RUN_QUEUE, Queue, ExemptOwnDeadline, pipeline run_queue(RunQueueRequest) -> RunQueueResponse),
-    operation!(COUNT_DUE, Queue, Bounded, store count_due(CountDueRequest) -> DueView),
-    operation!(GET_AS_OF, Api, Bounded, store get_as_of(GetAsOfRequest) -> GetAsOfResponse),
-    operation!(TRAVERSE, Api, Bounded, store traverse(TraverseRequest) -> TraverseResponse),
-    operation!(SEARCH, Api, Bounded, store search(SearchRequest) -> SearchResponse),
-    operation!(CITATIONS, Api, Bounded, store citations(CitationsRequest) -> CitationsResponse),
-    operation!(LIST_NODE_EPISODES, Api, Bounded, store list_node_episodes(ListNodeEpisodesRequest) -> ListNodeEpisodesResponse),
-    operation!(RETRACT_EPISODE, Api, Bounded, store retract_episode(RetractEpisodeRequest) -> RetractEpisodeResponse),
+    operation!(
+        RUN_QUEUE, Queue, ExemptOwnDeadline, not_a_tool,
+        pipeline run_queue(RunQueueRequest) -> RunQueueResponse
+    ),
+    operation!(
+        COUNT_DUE, Queue, Bounded, not_a_tool,
+        store count_due(CountDueRequest) -> DueView
+    ),
+    operation!(
+        GET_AS_OF, Api, Bounded, {
+            position: 3,
+            title: "As-of read",
+            description: GetAsOf,
+            effect: Read,
+            output_schema: true,
+            erasure_gated: false
+        },
+        store get_as_of(GetAsOfRequest) -> GetAsOfResponse
+    ),
+    operation!(
+        TRAVERSE, Api, Bounded, {
+            position: 4,
+            title: "Traverse",
+            description: Traverse,
+            effect: Read,
+            output_schema: true,
+            erasure_gated: false
+        },
+        store traverse(TraverseRequest) -> TraverseResponse
+    ),
+    operation!(
+        SEARCH, Api, Bounded, {
+            position: 2,
+            title: "Search",
+            description: Search,
+            effect: Read,
+            output_schema: true,
+            erasure_gated: false
+        },
+        store search(SearchRequest) -> SearchResponse
+    ),
+    operation!(
+        CITATIONS, Api, Bounded, {
+            position: 5,
+            title: "Citations",
+            description: Citations,
+            effect: Read,
+            output_schema: true,
+            erasure_gated: false
+        },
+        store citations(CitationsRequest) -> CitationsResponse
+    ),
+    operation!(
+        LIST_NODE_EPISODES, Api, Bounded, not_a_tool,
+        store list_node_episodes(ListNodeEpisodesRequest) -> ListNodeEpisodesResponse
+    ),
+    operation!(
+        RETRACT_EPISODE, Api, Bounded, {
+            position: 7,
+            title: "Retract Episode",
+            description: RetractEpisode,
+            effect: Write,
+            output_schema: true,
+            erasure_gated: false
+        },
+        store retract_episode(RetractEpisodeRequest) -> RetractEpisodeResponse
+    ),
     // The Erasures and Kind registration run for any verified caller: the
     // database refuses them with `forbidden` unless the deployment granted
     // EXECUTE on them to the caller's role (ADR-0009).
-    operation!(ERASE_EPISODE, Api, ExemptForNow, store erase_episode(EraseEpisodeRequest) -> EraseEpisodeResponse),
-    operation!(ERASE_NODE, Api, ExemptForNow, store erase_node(EraseNodeRequest) -> GraphErasureResponse),
-    operation!(ERASE_EDGE, Api, ExemptForNow, store erase_edge(EraseEdgeRequest) -> GraphErasureResponse),
-    operation!(ERASE_SCOPE, Api, ExemptForNow, store erase_scope(EraseScopeRequest) -> GraphErasureResponse),
-    operation!(REGISTER_KIND, Api, Bounded, store register_kind(RegisterKindRequest) -> KindView),
-    operation!(READ_KIND, Api, Bounded, store read_kind(ReadKindRequest) -> ReadKindResponse),
-    operation!(KIND_SCHEMAS, Api, Bounded, store kind_schemas(KindSchemasRequest) -> KindSchemasResponse),
+    operation!(
+        ERASE_EPISODE, Api, ExemptForNow, {
+            position: 8,
+            title: "Erase Episode",
+            description: EraseEpisode,
+            effect: Erase,
+            output_schema: true,
+            erasure_gated: true
+        },
+        store erase_episode(EraseEpisodeRequest) -> EraseEpisodeResponse
+    ),
+    operation!(
+        ERASE_NODE, Api, ExemptForNow, not_a_tool,
+        store erase_node(EraseNodeRequest) -> GraphErasureResponse
+    ),
+    operation!(
+        ERASE_EDGE, Api, ExemptForNow, not_a_tool,
+        store erase_edge(EraseEdgeRequest) -> GraphErasureResponse
+    ),
+    operation!(
+        ERASE_SCOPE, Api, ExemptForNow, not_a_tool,
+        store erase_scope(EraseScopeRequest) -> GraphErasureResponse
+    ),
+    operation!(
+        REGISTER_KIND, Api, Bounded, not_a_tool,
+        store register_kind(RegisterKindRequest) -> KindView
+    ),
+    operation!(
+        READ_KIND, Api, Bounded, not_a_tool,
+        store read_kind(ReadKindRequest) -> ReadKindResponse
+    ),
+    operation!(
+        KIND_SCHEMAS, Api, Bounded, not_a_tool,
+        store kind_schemas(KindSchemasRequest) -> KindSchemasResponse
+    ),
 ];
 
 /// The name of every Operation, in [`REGISTRY`]'s order.
