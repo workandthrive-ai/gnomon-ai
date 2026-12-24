@@ -161,7 +161,7 @@ grant execute on function gnomon.count_kinds(uuid) to authenticated;
 /// Applies `sql` as one file, in one transaction, under the server's lock:
 /// `open_change()` may let the migrating role act as the owner roles until
 /// `close_change()`, which the test of the definer roles' members must not
-/// see (`tests/sql_boundary.rs`). The caller must not hold the lock
+/// see (`tests/sql_boundary/catalog.rs`). The caller must not hold the lock
 /// already: a second take in one process waits for ever.
 pub async fn apply(client: &mut Client, sql: &str) -> Result<(), tokio_postgres::Error> {
     let _lock = Server::get().await.lock();

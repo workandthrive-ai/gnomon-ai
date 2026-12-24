@@ -93,7 +93,7 @@ executes some of it.
 
 A function inherits its callers' test files even when Rust also calls it directly, because both
 paths run it. `gnomon.search_vector` is called directly only by `vector_search.rs` and
-`sql_boundary.rs`, but every Search through the Store reaches it through `gnomon.search`, so it maps
+`sql_boundary/main.rs`, but every Search through the Store reaches it through `gnomon.search`, so it maps
 to 18 test files. That costs time per mutant, against the prototype's one test file, and buys a
 mutant the tests of every path that runs it.
 

@@ -4,7 +4,7 @@
 //! Versions, Summaries and Communities at full precision, exactly over the
 //! rows the caller can see. Everything goes through the Rust core's Store API
 //! against real Postgres, and a search is the one Search call with every
-//! other branch weighted 0. The adversarial cases live in sql_boundary.rs.
+//! other branch weighted 0. The adversarial cases live in sql_boundary/embeddings.rs.
 
 #![allow(clippy::unwrap_used)]
 

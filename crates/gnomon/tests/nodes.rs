@@ -2,7 +2,7 @@
 //! Episode, reading the Node As-of a valid-at and a known-at instant, and
 //! listing the Citations behind a Version, through the Rust core's Store API
 //! against real Postgres (ADR-0004, ADR-0007, ADR-0008). The adversarial
-//! cases live in sql_boundary.rs.
+//! cases live in sql_boundary/node_history.rs.
 
 #![allow(clippy::unwrap_used)]
 

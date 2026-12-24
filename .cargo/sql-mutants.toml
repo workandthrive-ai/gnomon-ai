@@ -22,7 +22,7 @@
 # remaining checks keeps the result empty (#200's triage measured it). So
 # dropping one is equivalent. Dropping them all together is not: then
 # `every_read_returns_nothing_to_a_direct_call_naming_another_tenant`
-# (crates/gnomon/tests/sql_boundary.rs) finds the caller's own rows through a
+# (crates/gnomon/tests/sql_boundary/tenant_reads.rs) finds the caller's own rows through a
 # call that names another Tenant, and fails (#200).
 [[accepted]]
 function = "gnomon.search_vector"
@@ -308,7 +308,7 @@ reason = "Equivalent at the totals row: a change with no text added or removed m
 # caller naming its own Tenant. For a direct call naming another Tenant, the
 # lookups of token rows and search texts by `p_tenant_id` still find nothing
 # (`every_read_returns_nothing_to_a_direct_call_naming_another_tenant`,
-# crates/gnomon/tests/sql_boundary.rs, passes on each of these mutants), as
+# crates/gnomon/tests/sql_boundary/tenant_reads.rs, passes on each of these mutants), as
 # #200 decided for gnomon.search_vector.
 [[accepted]]
 function = "gnomon.search_full_text"
@@ -1411,7 +1411,7 @@ reason = "Equivalent: gnomon_eraser's policy on node_name holds rows to the call
 # Every key and foreign key pairs the ID with the Scope, so a Scope predicate
 # beside an ID that picks the row is equivalent too. The insert checks
 # that only the writer role meets are killed by its direct inserts in
-# sql_boundary.rs, not accepted.
+# sql_boundary/node_history.rs and sql_boundary/summaries.rs, not accepted.
 
 [[accepted]]
 function = "gnomon.bound_statement_check_insert"

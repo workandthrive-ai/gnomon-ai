@@ -3,7 +3,7 @@
 //! writing and reading a Summary of a Node and a Community of Nodes with
 //! their Citations, regenerating one by closing the old row, the one-Scope
 //! rule, Tenant and Scope isolation, and Erasure of an Episode, a Node and a
-//! Scope. The adversarial cases live in sql_boundary.rs, and the no-residue
+//! Scope. The adversarial cases live in sql_boundary/summaries.rs, and the no-residue
 //! test in erase_episode.rs covers all five tables.
 
 #![allow(clippy::unwrap_used)]

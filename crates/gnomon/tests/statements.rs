@@ -4,7 +4,8 @@
 //! core's Store API against real Postgres (ADR-0007, ADR-0008). A write in a
 //! transaction that another write to its Node or Edge overtook, a statement
 //! or bound statement among them, is refused so the caller runs it again
-//! (#259, ADR-0026). The adversarial cases live in sql_boundary.rs.
+//! (#259, ADR-0026). The adversarial cases live in
+//! sql_boundary/corrections.rs.
 
 #![allow(clippy::unwrap_used)]
 
