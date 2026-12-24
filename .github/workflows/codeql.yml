@@ -1,0 +1,55 @@
+# Scans the code that ships for security problems, on each pull request, on each
+# push to main and each week (ADR-0020). It replaces GitHub's default setup,
+# which cannot leave out test code. .github/codeql/codeql-config.yml says what
+# is left out.
+#
+# The two do not run together, because GitHub refuses an analysis from a
+# workflow while the default setup is on. A language is scanned without a build
+# (`build-mode: none`), so the job needs no Postgres container and no mise.
+#
+# The result check is not one of the ruleset's required checks.
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 5 * * 3" # Wednesdays, 05:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # uploads the results
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript, python, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Rust extractor reads the workspace through cargo, which needs the
+      # toolchain that rust-toolchain.toml pins.
+      - name: Install the pinned Rust toolchain
+        if: matrix.language == 'rust'
+        run: rustup toolchain install
+
+      - uses: github/codeql-action/init@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - uses: github/codeql-action/analyze@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
