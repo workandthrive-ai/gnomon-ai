@@ -3,19 +3,20 @@
 //! writing and reading a Summary of a Node and a Community of Nodes with
 //! their Citations, regenerating one by closing the old row, the one-Scope
 //! rule, Tenant and Scope isolation, and Erasure of an Episode, a Node and a
-//! Scope. The adversarial cases live in sql_boundary.rs, and the no-residue
-//! test in erase_episode.rs covers all five tables.
+//! Scope, and what an erased Edge reaches (ADR-0054). The adversarial cases
+//! live in sql_boundary.rs, and the no-residue test in erase_episode.rs covers
+//! all five tables.
 
 #![allow(clippy::unwrap_used)]
 
 mod support;
 
 use gnomon::{
-    AsOf, Community, CommunityId, DerivedCitation, EpisodeId, Error, NewCommunity, NewSummary,
-    NodeId, Scope, Summary, SummaryId,
+    AsOf, Community, CommunityId, DerivedCitation, EdgeId, EpisodeId, Error, NewCommunity,
+    NewSummary, NodeId, Scope, Summary, SummaryId, ValidTime,
 };
 use serde_json::json;
-use support::erasure::{ALL_SCOPES, SCOPE, World, at, values};
+use support::erasure::{ALL_SCOPES, Residue, SCOPE, World, assert_no_residue, at, values};
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
@@ -233,6 +234,8 @@ async fn regenerating_a_summary_its_own_transaction_wrote_replaces_that_row_alon
         rows_naming(&w, "summary_citation", "summary_id", other.0).await,
         1
     );
+    // Only an Erasure that removes a Summary asks for a run of maintain.
+    assert_eq!(maintain_requests(&w).await, vec![]);
 }
 
 #[tokio::test]
@@ -1133,14 +1136,15 @@ async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller
         0
     );
     assert_eq!(rows_naming(&w, "community_member", "node_id", x.0).await, 0);
-    // The Erasure removes only the Summaries of the Node it erased: y's
-    // Summary in billing, which the worker cannot see either, stands, and so
-    // does every row that does not draw on x.
+    // Acme's Community drew on the Edge from x, which went with x.
+    assert!(!w.exists("community", billing_community.0).await);
+    // y is Acme's other neighbour. Its Summary in billing, which the worker
+    // cannot see either, stands, and so does every row that does not draw on x
+    // or on an Edge of x.
     for (table, id) in [
         ("summary", y_billing.0),
         ("summary", y_support.0),
         ("community", just_y.0),
-        ("community", billing_community.0),
     ] {
         assert!(w.exists(table, id).await, "{table} {id} went with x");
     }
@@ -1177,9 +1181,14 @@ async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries
         .node_in("hr", "company", h, json!({ "name": "People" }))
         .await;
     w.edge_in("hr", a, dept, h, json!({ "share": 2 })).await;
+    // A Node of billing that no Edge of hr or of hr's Nodes joins.
+    let other = w
+        .node_in(BILLING, "company", b, json!({ "name": "Other" }))
+        .await;
     // hr's own Summaries and Community, among them a Summary in hr of
-    // support's Node a; a Summary in billing of hr's Node; and rows that owe
-    // nothing to hr.
+    // support's Node a; a Summary in billing of hr's Node; Summaries of the
+    // Nodes the erased Edges join, which drew on those Edges; and rows that
+    // owe nothing to hr.
     let in_hr = write_summary(&w, &summary("hr", person, "in hr", &[h])).await;
     let a_in_hr = write_summary(&w, &summary("hr", a, "a seen from hr", &[h])).await;
     let hr_community = write_community(&w, &community("hr", &[person], "hr", &[h], &[])).await;
@@ -1188,6 +1197,9 @@ async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries
     let a_in_support = write_summary(&w, &summary(SCOPE, a, "a", &[f])).await;
     let billing_community =
         write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
+    let other_summary = write_summary(&w, &summary(BILLING, other, "Other", &[b])).await;
+    let other_community =
+        write_community(&w, &community(BILLING, &[other], "Other", &[b], &[])).await;
 
     // The worker of hr erases hr. It cannot see billing or support.
     w.erase_scope("hr").await;
@@ -1197,13 +1209,15 @@ async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries
         ("summary", a_in_hr.0),
         ("community", hr_community.0),
         ("summary", person_in_billing.0),
+        ("summary", acme_in_billing.0),
+        ("summary", a_in_support.0),
+        ("community", billing_community.0),
     ] {
         assert!(!w.exists(table, id).await, "{table} {id} stands");
     }
     for (table, id) in [
-        ("summary", acme_in_billing.0),
-        ("summary", a_in_support.0),
-        ("community", billing_community.0),
+        ("summary", other_summary.0),
+        ("community", other_community.0),
     ] {
         assert!(w.exists(table, id).await, "{table} {id} went with hr");
     }
@@ -1280,4 +1294,291 @@ async fn a_summary_commits_with_the_stage_records_of_its_transaction() {
         .map(|r| r.stage)
         .collect();
     assert_eq!(stages, vec!["summaries".to_owned()]);
+}
+
+/// Text only a Summary or Community that an Erasure must remove holds.
+const DOOMED: &str = "doomed-8d21";
+
+/// The Scope that holds the Edge the tests erase.
+const HR: &str = "hr";
+
+/// An Edge of hr from x to y, two Nodes of support, and another of support
+/// from z to y, with a Summary or Community of each kind that drew on the hr
+/// Edge and each kind that did not. All are written by hand and cite only
+/// Episodes that no test erases, so only what an erased Edge reaches removes
+/// them.
+struct Neighbours {
+    w: World,
+    x: NodeId,
+    edge: EdgeId,
+    /// The Summaries and Communities that drew on the hr Edge or on x.
+    doomed: Vec<(&'static str, Uuid)>,
+    /// Those that drew on neither.
+    kept: Vec<(&'static str, Uuid)>,
+}
+
+async fn neighbours() -> Neighbours {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let y = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let z = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let edge = w.edge_in(HR, x, y, h, json!({ "share": 5 })).await;
+    w.edge(z, y, f, ValidTime::UNKNOWN, json!({ "share": 6 }))
+        .await;
+
+    let doomed_summary = |scope, node, cites, what: &str| {
+        summary(scope, node, &format!("{DOOMED} {what}"), &[cites])
+    };
+    // y's Summary, then the one that closes it, and one in billing, which no
+    // caller that erases reads.
+    let y_closed = write_summary(&w, &doomed_summary(SCOPE, y, f, "y before")).await;
+    let y_open = write_summary(&w, &doomed_summary(SCOPE, y, f, "y now")).await;
+    let y_billing = write_summary(&w, &doomed_summary(BILLING, y, b, "y in billing")).await;
+    let x_open = write_summary(&w, &doomed_summary(SCOPE, x, f, "x now")).await;
+    // z's Community, closed by one that holds y as well, and y's before it.
+    let z_closed = write_community(&w, &community(SCOPE, &[z], "z alone", &[f], &[])).await;
+    let y_community = write_community(
+        &w,
+        &community(SCOPE, &[y], &format!("{DOOMED} y's group"), &[f], &[]),
+    )
+    .await;
+    let yz_community = write_community(
+        &w,
+        &community(
+            SCOPE,
+            &[y, z],
+            &format!("{DOOMED} y and z"),
+            &[f],
+            &[y_community, z_closed],
+        ),
+    )
+    .await;
+    let z_summary = write_summary(&w, &summary(SCOPE, z, "z's", &[f])).await;
+    let z_billing = write_summary(&w, &summary(BILLING, z, "z in billing", &[b])).await;
+
+    let mut rng = support::vectors::Rng::new(3);
+    for scope in [SCOPE, BILLING] {
+        support::vectors::embed_every_gap(&w, scope, &mut rng).await;
+    }
+
+    Neighbours {
+        x,
+        edge,
+        doomed: vec![
+            ("summary", y_closed.0),
+            ("summary", y_open.0),
+            ("summary", y_billing.0),
+            ("community", y_community.0),
+            ("community", yz_community.0),
+            ("summary", x_open.0),
+        ],
+        kept: vec![
+            ("summary", z_summary.0),
+            ("summary", z_billing.0),
+            ("community", z_closed.0),
+        ],
+        w,
+    }
+}
+
+/// Each Scope asked for a run of `maintain` and the times it was asked, past
+/// RLS.
+async fn maintain_requests(w: &World) -> Vec<(String, i64)> {
+    w.db.admin()
+        .await
+        .query_typed(
+            "select scope, request_seq from gnomon.maintain_request order by 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+fn once_each(scopes: &[&str]) -> Vec<(String, i64)> {
+    scopes.iter().map(|s| (s.to_string(), 1)).collect()
+}
+
+/// How many of these Summaries and Communities have a search text with a full
+/// vector, past RLS.
+async fn embedded(w: &World, texts: &[(&str, Uuid)]) -> i64 {
+    let ids: Vec<Uuid> = texts.iter().map(|(_, id)| *id).collect();
+    w.db.admin()
+        .await
+        .query_typed(
+            "select count(*) from gnomon.search_text t
+             join gnomon.embedding e using (tenant_id, scope, text_hash)
+             where t.id = any($1)",
+            &[(&ids, Type::UUID_ARRAY)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0)
+}
+
+#[tokio::test]
+async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_erased_edge() {
+    for erasure in ["node", "edge", "scope"] {
+        let n = neighbours().await;
+        let w = &n.w;
+        assert_eq!(embedded(w, &n.doomed).await, 6, "each is embedded");
+        assert_eq!(embedded(w, &n.kept).await, 3, "each is embedded");
+
+        match erasure {
+            // The worker of support reads neither hr nor billing.
+            "node" => {
+                let done = w.erase_node(n.x).await;
+                assert_eq!(done.erased_nodes, vec![n.x]);
+                assert_eq!(done.erased_edges, vec![], "the Edge is hr's");
+            }
+            // The worker of hr reads hr alone.
+            "edge" => {
+                let done = w.worker_in(HR).erase_edge(w.tenant, n.edge).await.unwrap();
+                assert_eq!(done.erased_nodes, vec![]);
+                assert_eq!(done.erased_edges, vec![n.edge]);
+            }
+            _ => {
+                let done = w.erase_scope(HR).await;
+                assert_eq!(done.erased_nodes, vec![]);
+                assert_eq!(done.erased_edges, vec![n.edge]);
+            }
+        }
+
+        // x's own Summary goes with x; an Erasure of the Edge or of hr takes
+        // it because x is an end of the Edge.
+        let gone: Vec<String> = n.doomed.iter().map(|(_, id)| id.to_string()).collect();
+        let mut markers: Vec<&str> = gone.iter().map(String::as_str).collect();
+        markers.push(DOOMED);
+        assert_no_residue(
+            &w.db.admin().await,
+            &Residue {
+                markers: &markers,
+                ..Residue::default()
+            },
+        )
+        .await;
+        // The kept texts and the vectors that embed them stay.
+        for (table, id) in &n.kept {
+            assert!(w.exists(table, *id).await, "{erasure}: {table} {id} went");
+        }
+        assert_eq!(embedded(w, &n.kept).await, 3, "{erasure}");
+        // billing loses a Summary and nothing else. An erased Scope has
+        // nothing left to rebuild.
+        let asked: &[&str] = if erasure == "scope" {
+            &[BILLING, SCOPE]
+        } else {
+            &[BILLING, HR, SCOPE]
+        };
+        assert_eq!(maintain_requests(w).await, once_each(asked), "{erasure}");
+    }
+}
+
+#[tokio::test]
+async fn a_scope_that_loses_only_a_community_is_asked_for_a_run_of_maintain() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let y = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let edge = w.edge_in(HR, x, y, h, json!({ "share": 5 })).await;
+    let group = write_community(&w, &community(SCOPE, &[y], "y's group", &[f], &[])).await;
+
+    w.worker_in(HR).erase_edge(w.tenant, edge).await.unwrap();
+
+    assert!(!w.exists("community", group.0).await);
+    assert_eq!(maintain_requests(&w).await, once_each(&[HR, SCOPE]));
+}
+
+#[tokio::test]
+async fn erase_episode_removes_the_texts_that_drew_on_an_edge_it_erases_and_no_others() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let account = async |plan: &str| {
+        w.node("account", f, ValidTime::UNKNOWN, json!({ "plan": plan }))
+            .await
+    };
+    let company = async |name: &str| {
+        w.node("company", f, ValidTime::UNKNOWN, json!({ "name": name }))
+            .await
+    };
+    // Only e states the Edge from x to y. f states the one from z to w, and e
+    // writes to it, so the Erasure recomputes it and it stays.
+    let (x, y) = (account("pro").await, company("Acme").await);
+    let (z, other) = (account("basic").await, company("Other").await);
+    w.edge(x, y, e, ValidTime::UNKNOWN, json!({ "share": 5 }))
+        .await;
+    let kept_edge = w
+        .edge(z, other, f, ValidTime::UNKNOWN, json!({ "share": 6 }))
+        .await;
+    w.write_edge(kept_edge, e, ValidTime::UNKNOWN, json!({ "share": 7 }))
+        .await;
+    let gone = [
+        write_summary(&w, &summary(SCOPE, x, "x", &[f])).await.0,
+        write_summary(&w, &summary(SCOPE, y, "y", &[f])).await.0,
+        write_summary(&w, &summary(BILLING, y, "y in billing", &[b]))
+            .await
+            .0,
+    ];
+    let y_community = write_community(&w, &community(SCOPE, &[y], "y", &[f], &[])).await;
+    let kept = [
+        write_summary(&w, &summary(SCOPE, z, "z", &[f])).await.0,
+        write_summary(&w, &summary(SCOPE, other, "other", &[f]))
+            .await
+            .0,
+    ];
+    let z_community = write_community(&w, &community(SCOPE, &[z], "z", &[f], &[])).await;
+
+    let erasure = w.erase(e).await;
+
+    assert_eq!(erasure.erased_edges.len(), 1, "{erasure:?}");
+    assert_eq!(erasure.erased_nodes, vec![], "x and y keep their values");
+    for id in gone {
+        assert!(!w.exists("summary", id).await, "summary {id} stands");
+    }
+    assert!(!w.exists("community", y_community.0).await);
+    for id in kept {
+        assert!(w.exists("summary", id).await, "summary {id} went");
+    }
+    assert!(w.exists("community", z_community.0).await);
+    // billing loses a Summary and nothing else.
+    assert_eq!(maintain_requests(&w).await, once_each(&[BILLING, SCOPE]));
+}
+
+#[tokio::test]
+async fn a_bare_end_of_an_erased_edge_goes_with_the_summary_that_drew_on_the_edge() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    // No Episode describes b, so only its Edge and its Summary say anything
+    // of it, and the Summary was written from the Edge.
+    let b = w.bare_node_in(SCOPE, "company").await;
+    w.edge(x, b, e, ValidTime::UNKNOWN, json!({ "share": 5 }))
+        .await;
+    let s = write_summary(&w, &summary(SCOPE, b, "b is owned", &[f])).await;
+
+    let erasure = w.erase(e).await;
+
+    assert!(!w.exists("summary", s.0).await);
+    assert!(!w.exists("node", b.0).await);
+    assert_eq!(erasure.erased_nodes, vec![b]);
 }

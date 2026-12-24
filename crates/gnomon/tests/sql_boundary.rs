@@ -7404,6 +7404,38 @@ async fn cleanup_world() -> CleanupWorld {
         .unwrap()[0]
         .get(0);
     tx.commit().await.unwrap();
+    // A Summary and a Community of a Node no driver deletes.
+    let caller = store.as_worker(TenantId(t1), Scope::new("support"), None);
+    let summary = caller
+        .write_summary(
+            TenantId(t1),
+            &gnomon::NewSummary {
+                scope: Scope::new("support"),
+                node: gnomon::NodeId(made[1]),
+                content: "a Summary to delete".into(),
+                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
+                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
+            },
+        )
+        .await
+        .unwrap()
+        .0;
+    let community = caller
+        .write_community(
+            TenantId(t1),
+            &gnomon::NewCommunity {
+                scope: Scope::new("support"),
+                replaces: vec![],
+                inherits: None,
+                members: vec![gnomon::NodeId(made[1])],
+                content: "a Community to delete".into(),
+                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
+                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
+            },
+        )
+        .await
+        .unwrap()
+        .0;
     // A search text that has a hash, as a Sentence's has, so that the trigger
     // that forgets a failure fires on its delete.
     w.db.admin()
@@ -7484,6 +7516,30 @@ async fn cleanup_world() -> CleanupWorld {
             trigger: "edge_request_maintain",
             role: "gnomon_eraser",
             fire: format!("delete from gnomon.edge where tenant_id = '{t1}' and id = '{edge}'"),
+        },
+        // The two fire for the eraser alone, and its function deletes the
+        // rows that reference them first.
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "summary",
+            trigger: "summary_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "select gnomon.erase_summaries_and_communities('{t1}', array['{summary}']::uuid[], \
+                 '{{}}')"
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "community",
+            trigger: "community_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "select gnomon.erase_summaries_and_communities('{t1}', '{{}}', \
+                 array['{community}']::uuid[])"
+            ),
         },
     ];
     CleanupWorld { w, drivers }
@@ -7790,8 +7846,9 @@ async fn a_commit_time_cleanup_still_commits_and_does_its_work_after_a_change_of
                 (r[0].get(0), r[0].get(1))
             };
             // The change went into the Scope's counts: the Node of
-            // `searchable_world` and the one this driver wrote.
-            assert_eq!(counted, (0, 2), "the count apply after {later}");
+            // `searchable_world`, the Summary and Community of
+            // `cleanup_world` and the Node this driver wrote.
+            assert_eq!(counted, (0, 4), "the count apply after {later}");
         }
         if driver.function == "gnomon.request_maintain_after_erasure()" {
             // The Scope still holds Nodes, so each commit asked for a run.
@@ -8872,11 +8929,84 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
 }
 
 #[tokio::test]
-async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_nodes_summaries_in_every_scope()
+async fn an_erasure_leaves_no_setting_that_names_a_scope_the_caller_cannot_see() {
+    // The Erasure removes n1's Summary in billing, which a worker of support
+    // cannot see, and asks for a run of maintain there. `set constraints`
+    // makes it ask before the commit, so the caller reads the settings after.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    tx.query_typed(
+        "select from gnomon.erase_node($1, $2)",
+        &[(&w.t1, Type::UUID), (&d.g.n.n1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("set constraints all immediate")
+        .await
+        .unwrap();
+    let asked: String = tx
+        .query_typed("select current_setting('gnomon.maintain_requested')", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert!(!asked.is_empty(), "the Erasure asked for no run");
+    assert!(!asked.contains("billing"), "the setting reads {asked}");
+    tx.commit().await.unwrap();
+    let requested: i64 =
+        w.db.admin()
+            .await
+            .query_typed(
+                "select count(*) from gnomon.maintain_request where scope = 'billing'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(requested, 1, "billing was asked for no run");
+}
+
+#[tokio::test]
+async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_the_summaries_that_drew_on_its_node_in_every_scope()
  {
     let d = summarized().await;
     let w = &d.g.n.w;
     let t1 = w.t1;
+    // A Node of billing that no Edge joins to n1, with a Summary of its own.
+    let store = Store::connect(&w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let billing = store.as_worker(TenantId(t1), Scope::new("billing"), None);
+    let (apart, _) = billing
+        .create_node(
+            &gnomon::NewNode {
+                tenant: Some(TenantId(t1)),
+                scope: Scope::new("billing"),
+                kind: gnomon::ROOT_NODE_KIND.into(),
+            },
+            &gnomon::Patch::new(
+                EpisodeId(w.t1_billing),
+                gnomon::ValidTime::UNKNOWN,
+                serde_json::from_value(json!({ "name": "apart" })).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let apart_summary = billing
+        .write_summary(
+            TenantId(t1),
+            &gnomon::NewSummary {
+                scope: Scope::new("billing"),
+                node: apart,
+                content: "billing's other Node".into(),
+                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
+                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_billing))],
+            },
+        )
+        .await
+        .unwrap()
+        .0;
     for role in [USER, WORKER] {
         let mut client = w.db.login().await;
         let tx = as_caller(&mut client, role, &claims(t1, &["support", "billing"])).await;
@@ -8910,14 +9040,16 @@ async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_node
     );
     tx.commit().await.unwrap();
 
-    // n1's Summaries in both Scopes and its Community are gone. billing's
-    // Node, whose Edge to n1 went too, was not erased, so its Summary stands.
+    // n1's Summaries in both Scopes and its Community are gone, and so is the
+    // Summary of billing's Node, whose Edge to n1 went too. The Summary of a
+    // Node no erased Edge joins stands.
     let admin = w.db.admin().await;
     for (table, id, stands) in [
         ("summary", d.support_summary, false),
         ("summary", d.billing_summary, false),
         ("community", d.community, false),
-        ("summary", d.billing_node_summary, true),
+        ("summary", d.billing_node_summary, false),
+        ("summary", apart_summary, true),
     ] {
         let n = admin
             .query_typed(
@@ -8932,14 +9064,14 @@ async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_node
     let cited: i64 = admin
         .query_typed(
             "select count(*) from gnomon.summary_citation where summary_id = $1",
-            &[(&d.billing_node_summary, Type::UUID)],
+            &[(&apart_summary, Type::UUID)],
         )
         .await
         .unwrap()[0]
         .get(0);
     assert_eq!(
         cited, 1,
-        "the Summary of a Node not erased lost its Citation"
+        "the Summary that drew on nothing erased lost its Citation"
     );
 }
 

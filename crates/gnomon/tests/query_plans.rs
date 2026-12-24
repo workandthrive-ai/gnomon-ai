@@ -390,7 +390,17 @@ const GUARD_BLOCKS: f64 = 16.0;
 
 /// Each read the test follows, as the check it belongs to, its table and the
 /// index it goes through.
-const EXPECTED_READS: [(&str, &str, &str); 21] = [
+const EXPECTED_READS: [(&str, &str, &str); 23] = [
+    (
+        "read of the Communities an erased Edge reaches",
+        "community_member",
+        "community_member_node",
+    ),
+    (
+        "read of the Communities an erased Edge reaches",
+        "node",
+        "node_pkey",
+    ),
     ("foreign key check", "statement", "statement_node"),
     ("foreign key check", "statement", "statement_edge"),
     (
@@ -536,11 +546,23 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
                 &["statement", "bound_statement"],
                 PROBE_BLOCKS,
             )
-        } else if text.contains("delete from gnomon.edge e") {
+        } else if text.contains("select e.id from gnomon.edge e") && text.contains("not exists") {
+            // The Edges nothing is left of, found before they are deleted.
             (
                 "probe before an Edge is deleted",
                 &NODE_TABLES,
                 PROBE_BLOCKS,
+            )
+        } else if text.contains("v_nodes")
+            && (text.contains("from gnomon.community_member m")
+                || text.contains("select distinct n.scope from gnomon.node n"))
+        {
+            // The Communities, and the Scopes of the Nodes, which that read
+            // names. One descent for each end of the erased Edge.
+            (
+                "read of the Communities an erased Edge reaches",
+                &["community_member", "node"],
+                GUARD_BLOCKS,
             )
         } else if text.contains("delete from gnomon.node n") {
             ("probe before a Node is deleted", &NODE_TABLES, PROBE_BLOCKS)

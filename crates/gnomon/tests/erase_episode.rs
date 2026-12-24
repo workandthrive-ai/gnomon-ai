@@ -187,8 +187,9 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     }
     // Summaries and Communities the Pipeline would have written (ADR-0014,
     // ADR-0015). a's first Summary cites E and its regeneration F alone, so a
-    // closed row cites E. A Community of a and c cites E and F, and one of c
-    // cites F alone. Every row that cites E goes, closed or open.
+    // closed row cites E. A Community of a and c cites E and F, and one of d,
+    // which no Edge the Erasure erases joins, cites F alone. Every row that
+    // cites E goes, closed or open.
     let summarize = |content: String, cites: Vec<EpisodeId>| NewSummary {
         scope: Scope::new(SCOPE),
         node: a,
@@ -229,7 +230,7 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         .unwrap();
     let f_community = w
         .caller()
-        .write_community(w.tenant, &community(vec![c], "Acme".into(), vec![f]))
+        .write_community(w.tenant, &community(vec![d], "d's group".into(), vec![f]))
         .await
         .unwrap();
     // Each is embedded for Search (`0004_search.sql`), and each has token rows

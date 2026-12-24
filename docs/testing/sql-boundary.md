@@ -149,8 +149,10 @@
   worker, naming another Tenant or another Scope's Episode, or under claims that bind no Tenant or
   Scope, claims nothing and leaves those records pending. For Summaries and Communities they show
   that each caller sees only its own Tenant's and Scopes' rows, and that no caller may run the
-  Summary deletes, while an Erasure of a Node removes its Summary in a Scope the caller cannot see
-  and not the Summary of a Node it did not erase. For Resolution's name table they show that a
+  Summary deletes, while an Erasure of a Node removes its Summary, and that of the Node at the other
+  end of an Edge it erases, in a Scope the caller cannot see, and not the Summary of a Node no erased
+  Edge joins. An Erasure leaves no setting that names such a Scope, even when the caller makes its
+  deferred triggers fire before the commit. For Resolution's name table they show that a
   caller reads only its own Tenant's and Scopes' name rows and resolves only those; that it writes
   no name row in any Scope, either as its own statement or from a trigger of its own on a temporary
   table, nor calls the functions that derive the rows; that `gnomon.store_embedding` refuses a name

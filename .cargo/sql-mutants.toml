@@ -2799,7 +2799,7 @@ function = "gnomon.erase_episode"
 operator = "drop term"
 original = "e.id = any(v_touched)"
 replacement = "true"
-reason = "Equivalent at the Edge delete, the occurrence that survives (the two in the lock loop are killed): outside an Erasure every Edge has a Contribution, and this Erasure deletes only the Episode's rows, which are all on Edges in v_touched, so an Edge outside it keeps a Contribution and a Version and is not deleted."
+reason = "Equivalent at the select of the Edges to delete, the occurrence that survives (the two in the lock loop are killed): outside an Erasure every Edge has a Contribution, and this Erasure deletes only the Episode's rows, which are all on Edges in v_touched, so an Edge outside it keeps a Contribution and a Version and is not deleted."
 
 [[accepted]]
 function = "gnomon.erase_episode"
@@ -4095,3 +4095,31 @@ operator = "drop term"
 original = "r.tenant_id = x.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.reached_nodes"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "m.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
