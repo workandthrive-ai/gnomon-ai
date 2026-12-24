@@ -3086,14 +3086,12 @@ async fn a_statement_another_could_save_is_not_skipped_before_one_none_could() {
 async fn what_could_save_a_statement_that_stands_alone() {
     use BoundSide::{End, Start};
     let january = |day: i8| at(2024, 1, day);
-    // A statement's Authority, a day of the Version it names, its side and its
-    // instant, or the statement whose Episode is retracted, by its place.
-    let cases: [(&str, _, [(i8, i8); 2], &[Step], [(i8, i8); 2]); 4] = [
-        (
-            "what does not save a start",
-            MergeRule::Ranked,
-            [(2, 16), (16, 24)],
-            &[
+    let cases = [
+        SavingCase {
+            name: "what does not save a start",
+            rule: MergeRule::Ranked,
+            values: [(2, 16), (16, 24)],
+            steps: &[
                 Step::State(0, 4, End, 18),    // Z
                 Step::State(0, 4, End, 8),     // A
                 Step::State(0, 4, End, 22),    // B
@@ -3103,13 +3101,13 @@ async fn what_could_save_a_statement_that_stands_alone() {
                 Step::State(0, 15, End, 22), // E
                 Step::State(0, 9, End, 10),  // D
             ],
-            [(2, 8), (8, 10)],
-        ),
-        (
-            "what does not save an end",
-            MergeRule::Ranked,
-            [(16, 30), (8, 16)],
-            &[
+            expected: [(2, 8), (8, 10)],
+        },
+        SavingCase {
+            name: "what does not save an end",
+            rule: MergeRule::Ranked,
+            values: [(16, 30), (8, 16)],
+            steps: &[
                 Step::State(0, 27, Start, 14), // Z
                 Step::State(0, 27, Start, 24), // A
                 Step::State(0, 27, Start, 10), // B
@@ -3119,13 +3117,13 @@ async fn what_could_save_a_statement_that_stands_alone() {
                 Step::State(0, 16, Start, 10), // E
                 Step::State(0, 22, Start, 22), // D
             ],
-            [(24, 30), (22, 24)],
-        ),
-        (
-            "a group held for standing alone saves none",
-            MergeRule::Ranked,
-            [(2, 16), (16, 21)],
-            &[
+            expected: [(24, 30), (22, 24)],
+        },
+        SavingCase {
+            name: "a group held for standing alone saves none",
+            rule: MergeRule::Ranked,
+            values: [(2, 16), (16, 21)],
+            steps: &[
                 Step::State(0, 3, End, 8),    // A
                 Step::State(1, 17, End, 28),  // M
                 Step::State(0, 27, End, 10),  // D
@@ -3133,13 +3131,13 @@ async fn what_could_save_a_statement_that_stands_alone() {
                 Step::State(0, 3, Start, 18), // C
                 Step::Retract(1),
             ],
-            [(2, 8), (8, 10)],
-        ),
-        (
-            "the lower of two that could be saved",
-            MergeRule::Recency,
-            [(2, 16), (16, 24)],
-            &[
+            expected: [(2, 8), (8, 10)],
+        },
+        SavingCase {
+            name: "the lower of two that could be saved",
+            rule: MergeRule::Recency,
+            values: [(2, 16), (16, 24)],
+            steps: &[
                 Step::State(0, 5, End, 6),    // A
                 Step::State(0, 4, End, 22),   // K
                 Step::State(0, 4, End, 18),   // B
@@ -3148,13 +3146,14 @@ async fn what_could_save_a_statement_that_stands_alone() {
                 Step::Retract(2),
                 Step::State(0, 8, End, 9), // D
             ],
-            [(2, 6), (6, 9)],
-        ),
+            expected: [(2, 6), (6, 9)],
+        },
     ];
     for on in [On::Node, On::Edge] {
-        for (case, rule, [gold, platinum], steps, expected) in cases {
+        for case in &cases {
+            let [gold, platinum] = case.values;
             let w = World::meeting().await;
-            w.set_rule(on.kind(), rule).await.unwrap();
+            w.set_rule(on.kind(), case.rule).await.unwrap();
             let l = w.episode(january(1), Some(0)).await;
             let over = |(from, to)| ValidTime::between(january(from), january(to));
             let s = w
@@ -3163,7 +3162,7 @@ async fn what_could_save_a_statement_that_stands_alone() {
             w.write_to(s, l, over(platinum), json!({ "plan": "platinum" }))
                 .await;
             let mut episodes = vec![];
-            for step in steps {
+            for step in case.steps {
                 match *step {
                     Step::State(authority, day, side, bound) => {
                         let episode = w.episode(january(1), Some(authority)).await;
@@ -3179,17 +3178,32 @@ async fn what_could_save_a_statement_that_stands_alone() {
                     }
                 }
             }
-            for (plan, (from, to)) in ["gold", "platinum"].into_iter().zip(expected) {
+            for (plan, (from, to)) in ["gold", "platinum"].into_iter().zip(case.expected) {
                 let version = w.read_at(s, january(from)).await.unwrap();
-                assert_eq!(version.values["plan"], plan, "{on:?}: {case}");
-                assert_eq!(version.valid_time, over((from, to)), "{on:?}: {case}");
+                assert_eq!(version.values["plan"], plan, "{on:?}: {}", case.name);
+                assert_eq!(
+                    version.valid_time,
+                    over((from, to)),
+                    "{on:?}: {}",
+                    case.name
+                );
             }
         }
     }
 }
 
-/// A step of [`what_could_save_a_statement_that_stands_alone`].
-#[derive(Clone, Copy)]
+/// A case of [`what_could_save_a_statement_that_stands_alone`]: the days gold
+/// and platinum are written over, and those they hold after the steps.
+struct SavingCase {
+    name: &'static str,
+    rule: MergeRule,
+    values: [(i8, i8); 2],
+    steps: &'static [Step],
+    expected: [(i8, i8); 2],
+}
+
+/// A statement's Authority, a day of the Version it names, its side and its
+/// instant, or the statement whose Episode is retracted, by its place.
 enum Step {
     State(i32, i8, BoundSide, i8),
     Retract(usize),
