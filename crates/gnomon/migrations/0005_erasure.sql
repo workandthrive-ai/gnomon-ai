@@ -580,7 +580,9 @@ create function gnomon.replay_versions(
 -- Contribution, statement, bound statement or Version, no Edge that joins it
 -- and no Summary or Community that names it. It does so in whichever Scope
 -- the Node is (see the header), and returns the erased Nodes the caller can
--- read, in order of ID.
+-- read, in order of ID. An end of an erased Edge has no Summary or Community
+-- left by then (`gnomon.erase_reached_texts`). Another Node an Erase Episode
+-- touched can have one, and stays with it.
 create function gnomon.erase_empty_nodes(p_tenant_id uuid, p_candidates uuid[])
   returns uuid[]
   language sql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -957,13 +959,19 @@ create function gnomon.erase_reached_texts(p_tenant_id uuid, p_nodes uuid[], p_e
   as $$
   declare
     v_nodes constant uuid[] := gnomon.reached_nodes(p_tenant_id, p_nodes, p_edges);
+    -- A Community is in the Scope of each Node it holds, and the index of its
+    -- members by Node leads with the Scope.
+    v_scopes constant text[] := array(
+      select distinct n.scope from gnomon.node n
+      where n.tenant_id = p_tenant_id and n.id = any(v_nodes));
   begin
     return gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select s.id from gnomon.summary s
             where s.tenant_id = p_tenant_id and s.node_id = any(v_nodes)),
       array(select distinct m.community_id from gnomon.community_member m
-            where m.tenant_id = p_tenant_id and m.node_id = any(v_nodes)));
+            where m.tenant_id = p_tenant_id and m.scope = any(v_scopes)
+              and m.node_id = any(v_nodes)));
   end
   $$;
 

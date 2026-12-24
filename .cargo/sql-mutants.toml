@@ -4116,3 +4116,10 @@ operator = "drop term"
 original = "m.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "n.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
