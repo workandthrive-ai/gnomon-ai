@@ -154,7 +154,6 @@
       "crates/gnomon-server/tests/worker_exit.rs"
     ],
     "crates/gnomon-server/src/http.rs": [
-      "crates/gnomon-server/src/lib.rs",
       "crates/gnomon-server/tests/bounds.rs",
       "crates/gnomon-server/tests/deadline.rs",
       "crates/gnomon-server/tests/gate.rs",
@@ -267,6 +266,25 @@
       "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/queue.rs",
       "crates/gnomon/tests/queue_tracing.rs",
+      "crates/gnomon/tests/tenancy.rs"
+    ],
+    "crates/gnomon/src/api/operations.rs": [
+      "crates/gnomon-server/src/lib.rs",
+      "crates/gnomon-server/tests/bounds.rs",
+      "crates/gnomon-server/tests/deadline.rs",
+      "crates/gnomon-server/tests/gate.rs",
+      "crates/gnomon-server/tests/http.rs",
+      "crates/gnomon-server/tests/limits.rs",
+      "crates/gnomon-server/tests/log_fields.rs",
+      "crates/gnomon-server/tests/mcp.rs",
+      "crates/gnomon-server/tests/model_slots.rs",
+      "crates/gnomon-server/tests/operations.rs",
+      "crates/gnomon-server/tests/readyz.rs",
+      "crates/gnomon-server/tests/serve.rs",
+      "crates/gnomon-server/tests/tenant_calls.rs",
+      "crates/gnomon-server/tests/worker_exit.rs",
+      "crates/gnomon/src/lib.rs",
+      "crates/gnomon/tests/conformance.rs",
       "crates/gnomon/tests/tenancy.rs"
     ],
     "crates/gnomon/src/api/pipeline.rs": [
@@ -4633,7 +4651,6 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
-      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary/main.rs",
       "crates/gnomon/tests/summaries.rs"
