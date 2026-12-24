@@ -1368,9 +1368,13 @@ create function gnomon.request_maintain_after_erasure() returns trigger
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
-    v_key constant text := old.tenant_id::text || '/' || old.scope;
-    -- Every Tenant and Scope the transaction has asked for. The triggers
-    -- fire row by row, in no order of Scope.
+    -- A key that names no Scope. A caller that makes the triggers fire before
+    -- the commit can read the setting, and an Erasure reaches Scopes the
+    -- caller cannot see. `pg_locks` shows the same key while the Erasure's
+    -- transaction holds its Scope locks.
+    v_key constant text := gnomon.scope_lock_key(old.tenant_id, old.scope)::text;
+    -- The key of every Scope the transaction has asked for. The triggers fire
+    -- row by row, in no order of Scope.
     v_asked constant jsonb := coalesce(
       nullif(pg_catalog.current_setting('gnomon.maintain_requested', true), ''), '{}')::jsonb;
   begin

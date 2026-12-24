@@ -8885,6 +8885,45 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
 }
 
 #[tokio::test]
+async fn an_erasure_leaves_no_setting_that_names_a_scope_the_caller_cannot_see() {
+    // The Erasure removes n1's Summary in billing, which a worker of support
+    // cannot see, and asks for a run of maintain there. `set constraints`
+    // makes it ask before the commit, so the caller reads the settings after.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    tx.query_typed(
+        "select from gnomon.erase_node($1, $2)",
+        &[(&w.t1, Type::UUID), (&d.g.n.n1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("set constraints all immediate")
+        .await
+        .unwrap();
+    let asked: String = tx
+        .query_typed("select current_setting('gnomon.maintain_requested')", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert!(!asked.is_empty(), "the Erasure asked for no run");
+    assert!(!asked.contains("billing"), "the setting reads {asked}");
+    tx.commit().await.unwrap();
+    let requested: i64 =
+        w.db.admin()
+            .await
+            .query_typed(
+                "select count(*) from gnomon.maintain_request where scope = 'billing'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(requested, 1, "billing was asked for no run");
+}
+
+#[tokio::test]
 async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_the_summaries_that_drew_on_its_node_in_every_scope()
  {
     let d = summarized().await;
