@@ -750,9 +750,10 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
     ) x
   $$;
 
--- Writes the search text rows, token rows and, for Versions, name rows of
--- these sources, which the search index trigger calls. A source that has its
--- search text already is skipped, or, with `p_replace`, written again. The
+-- Writes the search text rows, token rows and, for Node Versions, name rows
+-- of these sources, which the search index trigger calls, and an Erasure for
+-- Edge Versions (0005). A source that has its search text already is skipped,
+-- or, with `p_replace`, written again. The
 -- texts are read in order of their IDs, for speed alone. At 50,000 texts of
 -- 41 words on average, on both images, the count trigger, which sorts the
 -- token rows by text, took 2.2 to 2.3 s with this order and 3.8 to 3.9 s
@@ -772,7 +773,12 @@ create function gnomon.index_search_text(
       perform gnomon.delete_unused_embeddings(
         p_tenant_id, gnomon.delete_search_texts(p_tenant_id, p_ids));
     end if;
-    if p_source = 'version' then
+    -- Only a Node Version has name rows. An Erasure indexes Edge Versions
+    -- alone, as `gnomon_eraser`, which may not insert a name row nor run the
+    -- function that does.
+    if p_source = 'version' and exists (
+         select from gnomon.version v
+         where v.tenant_id = p_tenant_id and v.id = any(p_ids) and v.node_id is not null) then
       perform gnomon.index_node_names(p_tenant_id, p_ids);
     end if;
     if not p_replace then

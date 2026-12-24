@@ -66,6 +66,13 @@ impl World {
             store,
             tenant: super::tenant(),
         };
+        w.register_kinds().await;
+        w
+    }
+
+    /// Registers the Kinds of [`World::new`] in the World's Tenant, for a
+    /// test that works in a second one.
+    pub async fn register_kinds(&self) {
         for (name, of, properties) in [
             (
                 "account",
@@ -82,9 +89,9 @@ impl World {
                 json!({ "share": { "type": "integer" } }),
             ),
         ] {
-            w.caller()
+            self.caller()
                 .register_kind(&NewKind {
-                    tenant: Some(w.tenant),
+                    tenant: Some(self.tenant),
                     name: name.into(),
                     of,
                     parent: None,
@@ -94,7 +101,6 @@ impl World {
                 .await
                 .unwrap();
         }
-        w
     }
 
     pub fn caller(&self) -> gnomon::Caller<'_> {

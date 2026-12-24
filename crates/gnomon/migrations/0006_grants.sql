@@ -362,7 +362,7 @@ grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser
 
 grant select on gnomon.node_name to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.node_name to gnomon_definer;
-grant select, insert, delete on gnomon.node_name to gnomon_eraser;
+grant select, delete on gnomon.node_name to gnomon_eraser;
 grant update (q) on gnomon.node_name to gnomon_writer;
 
 -- The functions. Callers execute the read functions and the helpers those
@@ -607,9 +607,9 @@ grant execute on function gnomon.store_embedding(uuid, text, text, real[])
 grant execute on function gnomon.search_vector(uuid, real[], timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.node_names(uuid, uuid[])
-  to gnomon_definer, gnomon_eraser;
+  to gnomon_definer;
 grant execute on function gnomon.index_node_names(uuid, uuid[])
-  to gnomon_definer, gnomon_eraser;
+  to gnomon_definer;
 grant execute on function gnomon.resolve_full_text(uuid, text, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.resolve_vector(uuid, real[], timestamptz, integer)

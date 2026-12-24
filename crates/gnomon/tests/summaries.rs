@@ -17,6 +17,7 @@ use gnomon::{
     SummaryId, ValidTime, VersionId, Versioned,
 };
 use serde_json::json;
+use std::collections::BTreeSet;
 use support::erasure::{ALL_SCOPES, Residue, SCOPE, World, assert_no_residue, at, values};
 use tokio_postgres::types::Type;
 use uuid::Uuid;
@@ -1874,9 +1875,9 @@ async fn an_alias_is_not_a_name_that_another_nodes_text_holds() {
     assert_eq!(o.standing().await, [true; 3]);
 }
 
-#[tokio::test]
-async fn an_edge_version_that_loses_its_sentence_is_still_found_by_its_marked_properties() {
-    let w = World::new().await;
+/// Registers the Edge Kind `supplies`, from an account to a company, whose
+/// `goods` Search matches.
+async fn register_supplies(w: &World) {
     w.caller()
         .register_kind(&NewKind {
             tenant: Some(w.tenant),
@@ -1891,6 +1892,42 @@ async fn an_edge_version_that_loses_its_sentence_is_still_found_by_its_marked_pr
         })
         .await
         .unwrap();
+}
+
+/// A `supplies` Edge of `scope` from `source` to `target`, stated by `episode`.
+async fn supplies(
+    w: &World,
+    scope: &str,
+    (source, target): (NodeId, NodeId),
+    episode: EpisodeId,
+    goods: &str,
+) -> (EdgeId, VersionId) {
+    let edge = w
+        .seeing(ALL_SCOPES)
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(scope),
+                kind: "supplies".into(),
+                source,
+                target,
+            },
+            &Patch::new(
+                episode,
+                ValidTime::UNKNOWN,
+                values(json!({ "goods": goods })),
+            ),
+        )
+        .await
+        .unwrap()
+        .0;
+    (edge, edge_versions(w, edge).await[0])
+}
+
+#[tokio::test]
+async fn an_edge_version_that_loses_its_sentence_is_still_found_by_its_marked_properties() {
+    let w = World::new().await;
+    register_supplies(&w).await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let e = w.episode(at(2024, 2, 1), None).await;
     let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
@@ -1901,26 +1938,7 @@ async fn an_edge_version_that_loses_its_sentence_is_still_found_by_its_marked_pr
         .node("company", e, ValidTime::UNKNOWN, json!({ "name": NAME }))
         .await;
     // An Edge of hr, which the worker that erases does not read.
-    let edge = w
-        .seeing(ALL_SCOPES)
-        .create_edge(
-            &NewEdge {
-                tenant: Some(w.tenant),
-                scope: Scope::new(HR),
-                kind: "supplies".into(),
-                source: x,
-                target: y,
-            },
-            &Patch::new(
-                h,
-                ValidTime::UNKNOWN,
-                values(json!({ "goods": "turbines" })),
-            ),
-        )
-        .await
-        .unwrap()
-        .0;
-    let version = edge_versions(&w, edge).await[0];
+    let (edge, version) = supplies(&w, HR, (x, y), h, "turbines").await;
     w.store_sentence_in(HR, version.0, &format!("x supplies {NAME}"))
         .await;
     let hit = SearchHit::Version {
@@ -1946,6 +1964,89 @@ async fn an_edge_version_that_loses_its_sentence_is_still_found_by_its_marked_pr
     )
     .await;
     support::erasure::assert_search_counts_match_the_token_rows(&admin).await;
+}
+
+/// What [`supplied`] wrote in one Tenant.
+struct Supplied {
+    /// The only Episode that states a name of `y`.
+    e: EpisodeId,
+    /// The Version of the Edge of hr from x to y, with a Sentence.
+    worded: VersionId,
+}
+
+/// In the World's Tenant: an account x, and a company y that only `e` names.
+/// An Edge of hr from x to y with a Sentence, another from x to y without
+/// one, and one from x to Acme with one. Each Edge has `goods`.
+async fn supplied(w: &World) -> Supplied {
+    register_supplies(w).await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let y = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    let acme = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let (_, worded) = supplies(w, HR, (x, y), h, "turbines").await;
+    w.store_sentence_in(HR, worded.0, &format!("x supplies {NAME}"))
+        .await;
+    supplies(w, SCOPE, (x, y), f, "gaskets").await;
+    let (_, other) = supplies(w, SCOPE, (x, acme), f, "valves").await;
+    w.store_sentence(other, "x supplies Acme").await;
+    Supplied { e, worded }
+}
+
+/// Every search text and token row, past RLS: its Tenant, its source, its
+/// word, which a search text has none of, and the transaction that wrote it.
+async fn search_rows(w: &World) -> BTreeSet<(Uuid, Uuid, String, String)> {
+    w.db.admin()
+        .await
+        .query_typed(
+            "select tenant_id, id, '', xmin::text from gnomon.search_text
+             union all
+             select tenant_id, text_id, token, xmin::text from gnomon.search_token",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
+/// The eraser may insert search texts and token rows in every Scope of its
+/// caller's Tenant (ADR-0009), so this holds an Erasure that removes a
+/// Sentence to the rows of that Version: none for a Version it left alone,
+/// and none for another Tenant, whose rows are written the same way.
+#[tokio::test]
+async fn erase_episode_writes_search_rows_only_for_the_versions_it_takes_a_sentence_from() {
+    let mut w = World::new().await;
+    let tenant = w.tenant;
+    w.tenant = support::tenant();
+    w.register_kinds().await;
+    supplied(&w).await;
+    w.tenant = tenant;
+    let Supplied { e, worded } = supplied(&w).await;
+    let before = search_rows(&w).await;
+
+    w.erase(e).await;
+
+    let written: BTreeSet<_> = search_rows(&w)
+        .await
+        .difference(&before)
+        .map(|(tenant, source, word, _)| (*tenant, *source, word.clone()))
+        .collect();
+    assert_eq!(
+        written,
+        BTreeSet::from([
+            (tenant.0, worded.0, String::new()),
+            (tenant.0, worded.0, "turbines".to_owned()),
+        ])
+    );
 }
 
 #[tokio::test]

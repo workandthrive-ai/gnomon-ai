@@ -9348,7 +9348,8 @@ async fn callers_hold_only_select_on_the_name_table_and_the_writer_a_bits_update
             .collect();
         let expected: Vec<&str> = match role {
             r if r == support::LOGIN_ROLE => vec![],
-            "gnomon_definer" | "gnomon_eraser" => vec!["SELECT", "INSERT", "DELETE"],
+            "gnomon_definer" => vec!["SELECT", "INSERT", "DELETE"],
+            "gnomon_eraser" => vec!["SELECT", "DELETE"],
             "gnomon_writer" => vec!["SELECT", "UPDATE (q)"],
             _ => vec!["SELECT"],
         };
