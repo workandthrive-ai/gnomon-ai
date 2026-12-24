@@ -45,9 +45,10 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   Erasing a Node removes its Summaries in every Scope, one in a Scope the worker cannot see among
   them, and the Communities that hold it. Erasing a Scope removes its rows and the Summaries of its
   Nodes in other Scopes. Each Erasure also removes the Summaries of the Nodes at both ends of an Edge
-  it erases and the Communities that hold them, and leaves those of a Node no erased Edge joins
-  (ADR-0054, [erasure.md](erasure.md)). A Node Erase Episode would leave bare, and that is no end of
-  an Edge it erases, stays while a Summary that cites another Episode names it. A Summary commits
+  it erases and the Communities that hold them, and leaves those of a Node no erased Edge joins.
+  Erase Episode removes more for a Node that loses a name (ADR-0054, [erasure.md](erasure.md)). A
+  Node Erase Episode would leave bare, that loses no name and is no end of an Edge it erases, stays
+  while a Summary that cites another Episode names it. A Summary commits
   with the stage records its transaction writes.
 - `crates/gnomon/tests/sentences.rs` is seam 1 for storing a Sentence (ADR-0013). Storing one adds,
   removes and changes no Version row or Recorded time, and the next call finds the Edge Version by a

@@ -9,11 +9,11 @@
 
 mod support;
 
-use gnomon::{AsOf, Error, StageWrite, ValidTime, VersionId, Versioned};
+use gnomon::{AsOf, Error, Gap, Scope, StageWrite, ValidTime, VersionId, Versioned};
 use serde_json::json;
 use support::branches;
 use support::erasure::{
-    World, assert_no_unused_full_vector, assert_search_counts_match_the_token_rows, at,
+    SCOPE, World, assert_no_unused_full_vector, assert_search_counts_match_the_token_rows, at,
 };
 use support::vectors::{Rng, embed_text, text_hash};
 use tokio_postgres::Client;
@@ -523,4 +523,45 @@ async fn a_sentence_commits_with_the_stage_records_of_its_transaction() {
         .await;
     assert!(matches!(tx.commit().await, Err(gnomon::Error::RolledBack)));
     assert_eq!(w.caller().stage_records(w.tenant, f).await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_sentence_erase_episode_removes_for_a_lost_name_is_listed_again_and_stored_again() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    // Only e names the company, and f states the Edge to it.
+    let acme = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let owns = w
+        .edge(ada, acme, f, ValidTime::UNKNOWN, json!({ "share": 7 }))
+        .await;
+    let version = w.current_edge_version(owns, at(2024, 6, 1)).await;
+    w.store_sentence(version, "Ada holds seven percent of Acme")
+        .await;
+
+    w.erase(e).await;
+
+    assert_eq!(w.sentence_of(version).await, None);
+    assert_eq!(found(&w, "percent").await, vec![]);
+    let gaps = w
+        .caller()
+        .list_gaps(w.tenant, &Scope::new(SCOPE), None, 100)
+        .await
+        .unwrap()
+        .gaps;
+    assert!(
+        gaps.contains(&Gap::Sentence {
+            version,
+            edge: owns
+        }),
+        "{gaps:?}"
+    );
+    w.store_sentence(version, "Ada holds seven percent of a company")
+        .await;
+    assert_eq!(found(&w, "percent").await, vec![Versioned::Edge(owns)]);
 }

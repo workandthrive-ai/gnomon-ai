@@ -99,6 +99,17 @@
   run of `maintain`, one that lost only a Summary and one that lost only a Community among them.
   Erase Episode does the same for an Edge only the erased Episode stated, and not for one it only
   recomputes, and a bare endpoint goes with the Summary that drew on the erased Edge.
+
+  It is also seam 1 for a name Erase Episode leaves a Node without (#641). Only the erased Episode
+  states a Node's name, and other Episodes state its Edges. The Sentences of those Edges, current
+  and closed, one in a Scope the caller cannot see among them, and the Summaries and Communities of
+  the Node and its neighbours go, past row-level security, and Search finds the name nowhere. The
+  texts of a neighbour's other neighbour stay, and a Scope that lost only a Sentence is asked for
+  `maintain`. The other tests show that a name another Episode also states removes nothing, that a
+  Node that keeps one name and loses another is reached, that a name only a closed Version holds
+  counts both before and after, that an Alias is not a name, that an Edge Version that loses its
+  Sentence is still found by its marked properties, and that a Node left bare by the loss goes with
+  the texts that held the name. `sentences.rs` shows the gap listing naming such a Version again.
 - `crates/gnomon/tests/scope_locks.rs` is seam 1 for the Scope lock (ADR-0052, #279, #519). Each
   definer function that writes, held against its Scope's lock in exclusive mode, waits and then
   succeeds, and the test reads the functions from the catalog, so a new one without a case fails it.
@@ -110,7 +121,8 @@
   Scope locks. A write that waits for a Scope's lock holds no other, an Erasure waits first for the
   lock with the lower key, and it holds the lock of each Scope it reaches, one reached by a Summary
   alone among them. Each of the four Erasures locks the Scope of a Summary it removes only because
-  it drew on an erased Edge. A queue claim and scheduling `maintain` leave out a Scope that is being
+  it drew on an erased Edge. Erase Episode locks the Scope of each text a lost name reaches, and
+  fails with a serialization failure when an Edge of a Node it touched appears in a further Scope. A queue claim and scheduling `maintain` leave out a Scope that is being
   erased and do not wait for it, and a call of another Tenant is refused without waiting.
   A write, a claim and an Erasure lock no Scope they do not reach. A call
   that waited for an Erasure which erased what it names is refused, an Erasure of a Node or an Edge
@@ -169,6 +181,11 @@ locks' keys, except that Erase Scope takes the lock of the Scope it erases in ex
 write to a Scope therefore waits while that Scope is erased, then goes ahead, unless it reaches its
 statement timeout first. What it adds lands in the Scope, and one that names something the Erasure
 removed is refused. An application stops recording for a user before it erases their Scopes.
+
+Erase Episode learns which Nodes lose a name only after its replay, when the Scope locks must
+already be held. So it locks as if every Node the Episode touched lost one: the Scopes of their
+Edges, of their neighbours and of those Nodes' Summaries. An Erasure that removes nothing on that
+account therefore still waits for an Erase Scope of a neighbour's Scope.
 
 An Erase Episode then takes the advisory lock of the Episode's ID, then the advisory lock
 (`gnomon.node_lock_key`) of every Node and Edge the Episode touched and of both endpoints of every

@@ -135,11 +135,10 @@
   another Scope does, and it leaves the bits of the stored vector whatever it supplied. A
   transaction that stores a vector, or replaces a source it wrote itself that used one, and then
   sets claims that do not show its Scope cannot commit. So no commit skips the check for an unused
-  vector. On the search texts, callers hold SELECT, the writer SELECT and UPDATE of the bits, the
-  definer SELECT, INSERT and DELETE, and the eraser SELECT and DELETE. On the token rows the writer
-  holds nothing and the others the same. On the full vectors, callers hold SELECT, the writer SELECT
-  and INSERT, and the definer and the eraser SELECT and DELETE. No caller may execute the trigger
-  functions. The eraser's policies are the only ones on the three tables that reach beyond the
+  vector. On the search texts, callers hold SELECT, the writer SELECT and UPDATE of the bits, and
+  the definer and the eraser SELECT, INSERT and DELETE. On the token rows the writer holds nothing
+  and the others the same. On the full vectors, callers hold SELECT, the writer SELECT and INSERT,
+  and the definer and the eraser SELECT and DELETE. No caller may execute the trigger functions. The eraser's policies are the only ones on the three tables that reach beyond the
   caller's Scopes. With pgvector in a schema of its own, which the caller roles could not reach
   before the files ran, the store call and the search work, and a caller whose search path puts a
   look-alike `binary_quantize` first still gets the same result. For stage records they show that no
@@ -157,9 +156,8 @@
   no name row in any Scope, either as its own statement or from a trigger of its own on a temporary
   table, nor calls the functions that derive the rows; that `gnomon.store_embedding` refuses a name
   of another Scope or Tenant, and one the caller's Scope does not have; and that callers hold SELECT
-  alone, the writer SELECT and UPDATE of the bits, the definer role SELECT, INSERT and DELETE, and
-  the eraser SELECT and DELETE, with the eraser's policy the one that reaches every Scope of the
-  Tenant. The pgvector-schema test also resolves a name, so the definer role reaches pgvector's
+  alone, the writer SELECT and UPDATE of the bits, and the definer and eraser roles SELECT, INSERT
+  and DELETE, with the eraser's policy the one that reaches every Scope of the Tenant. The pgvector-schema test also resolves a name, so the definer role reaches pgvector's
   schema. For Search they show that a caller finds only its own Tenant's and Scopes' Versions,
   Summaries and Communities through `gnomon.search`, and nothing when the call names another Tenant.
   `gnomon.search`, `search_full_text`, `search_vector`, `read_summaries` and `read_communities`

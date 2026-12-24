@@ -12,8 +12,9 @@
 mod support;
 
 use gnomon::{
-    AsOf, Community, CommunityId, DerivedCitation, EdgeId, EpisodeId, Error, NewCommunity,
-    NewSummary, NodeId, Scope, Summary, SummaryId, ValidTime,
+    AsOf, Community, CommunityId, DerivedCitation, EdgeId, EpisodeId, Error, KindOf, NewCommunity,
+    NewEdge, NewKind, NewSummary, NodeId, Patch, Scope, SearchHit, SearchRequest, Summary,
+    SummaryId, ValidTime, VersionId, Versioned,
 };
 use serde_json::json;
 use support::erasure::{ALL_SCOPES, Residue, SCOPE, World, assert_no_residue, at, values};
@@ -1581,4 +1582,387 @@ async fn a_bare_end_of_an_erased_edge_goes_with_the_summary_that_drew_on_the_edg
     assert!(!w.exists("summary", s.0).await);
     assert!(!w.exists("node", b.0).await);
     assert_eq!(erasure.erased_nodes, vec![b]);
+}
+
+/// A name only the erased Episode states in these tests. Search's token rows
+/// hold it in lower case, so both spellings mark it.
+const NAME: &str = "Zephyrine";
+const NAME_MARKERS: &[&str] = &[NAME, "zephyrine"];
+
+/// The IDs of every Version of an Edge, current and closed, in the order they
+/// were written, past RLS.
+async fn edge_versions(w: &World, edge: EdgeId) -> Vec<VersionId> {
+    w.db.admin()
+        .await
+        .query_typed(
+            "select id from gnomon.version where edge_id = $1 order by id",
+            &[(&edge.0, Type::UUID)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| VersionId(r.get(0)))
+        .collect()
+}
+
+/// What a Search for `query` finds for a user of every Scope.
+async fn found(w: &World, query: &str) -> Vec<SearchHit> {
+    w.seeing(ALL_SCOPES)
+        .search(
+            w.tenant,
+            &SearchRequest::text(query, AsOf::current(at(2025, 1, 1))),
+            50,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.hit)
+        .collect()
+}
+
+#[tokio::test]
+async fn erasing_the_only_episode_that_states_a_name_removes_the_texts_of_other_nodes_that_hold_it()
+{
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
+    let account = async |plan: &str| {
+        w.node("account", f, ValidTime::UNKNOWN, json!({ "plan": plan }))
+            .await
+    };
+    // Only e names y. The other Episodes state its Edges.
+    let y = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    let (x, z) = (account("pro").await, account("basic").await);
+    let other = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let owns = w
+        .edge(x, y, f, ValidTime::UNKNOWN, json!({ "share": 5 }))
+        .await;
+    w.write_edge(owns, f, ValidTime::UNKNOWN, json!({ "share": 6 }))
+        .await;
+    let hr_owns = w.edge_in(HR, z, y, h, json!({ "share": 7 })).await;
+    let elsewhere = w
+        .edge(x, other, f, ValidTime::UNKNOWN, json!({ "share": 8 }))
+        .await;
+
+    // Each text is written by hand, and none cites e.
+    let versions = edge_versions(&w, owns).await;
+    assert_eq!(versions.len(), 2, "one closed and one current");
+    for v in &versions {
+        w.store_sentence(*v, &format!("x owns {NAME}")).await;
+    }
+    let hr_version = edge_versions(&w, hr_owns).await[0];
+    w.store_sentence_in(HR, hr_version.0, &format!("z owns {NAME} too"))
+        .await;
+    let kept_version = edge_versions(&w, elsewhere).await[0];
+    w.store_sentence(kept_version, "x owns Acme").await;
+
+    let drew =
+        |scope, node, cites, what: &str| summary(scope, node, &format!("{what} {NAME}"), &[cites]);
+    let gone = [
+        write_summary(&w, &drew(SCOPE, y, f, "about")).await.0,
+        write_summary(&w, &drew(SCOPE, x, f, "x before")).await.0,
+        write_summary(&w, &drew(SCOPE, x, f, "x owns")).await.0,
+        write_summary(&w, &drew(BILLING, x, b, "x pays for"))
+            .await
+            .0,
+        write_summary(&w, &drew(SCOPE, z, f, "z owns")).await.0,
+    ];
+    let closed_group = write_community(
+        &w,
+        &community(SCOPE, &[x], &format!("{NAME}'s owner"), &[f], &[]),
+    )
+    .await;
+    let open_group = write_community(
+        &w,
+        &community(
+            SCOPE,
+            &[x],
+            &format!("who owns {NAME}"),
+            &[f],
+            &[closed_group],
+        ),
+    )
+    .await;
+    // other is a neighbour of a neighbour of y, so its texts never held the
+    // name.
+    let kept = write_summary(&w, &summary(SCOPE, other, "Acme is owned", &[f]))
+        .await
+        .0;
+    let other_group = write_community(&w, &community(SCOPE, &[other], "Acme", &[f], &[])).await;
+
+    let mut rng = support::vectors::Rng::new(5);
+    for scope in [SCOPE, BILLING, HR] {
+        support::vectors::embed_every_gap(&w, scope, &mut rng).await;
+    }
+    assert!(found(&w, NAME).await.len() >= 6, "Search holds the name");
+
+    let erasure = w.erase(e).await;
+
+    assert_eq!(erasure.erased_nodes, vec![], "y's Edges still join it");
+    assert_eq!(erasure.erased_edges, vec![]);
+    // The result names what the Erasure recomputed, as before, and nothing
+    // of the texts it removed.
+    assert_eq!(erasure.recomputed_nodes, vec![y]);
+    assert_eq!(erasure.recomputed_edges, vec![]);
+    let reached: Vec<uuid::Uuid> = versions.iter().chain([&hr_version]).map(|v| v.0).collect();
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            episodes: &[e.0],
+            recomputed: &reached,
+            markers: NAME_MARKERS,
+            ..Residue::default()
+        },
+    )
+    .await;
+    for id in gone {
+        assert!(!w.exists("summary", id).await, "summary {id} stands");
+    }
+    assert!(!w.exists("community", closed_group.0).await);
+    assert!(!w.exists("community", open_group.0).await);
+    assert_eq!(found(&w, NAME).await, vec![]);
+    assert!(w.exists("summary", kept).await);
+    assert!(w.exists("community", other_group.0).await);
+    assert_eq!(
+        w.sentence_of(kept_version).await.as_deref(),
+        Some("x owns Acme")
+    );
+    assert_eq!(
+        maintain_requests(&w).await,
+        once_each(&[BILLING, HR, SCOPE])
+    );
+}
+
+/// A Node `y` named by `f`, the Node `x` that owns it, the Sentence of that
+/// Edge, and a Summary and a Community of `x`, all written by hand. The Edge
+/// is `f`'s, so no text cites another Episode.
+struct Owned {
+    w: World,
+    f: EpisodeId,
+    y: NodeId,
+    version: VersionId,
+    summary: SummaryId,
+    group: CommunityId,
+}
+
+async fn owned(y_values: serde_json::Value) -> Owned {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let y = w.node("company", f, ValidTime::UNKNOWN, y_values).await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let edge = w
+        .edge(x, y, f, ValidTime::UNKNOWN, json!({ "share": 5 }))
+        .await;
+    let version = edge_versions(&w, edge).await[0];
+    w.store_sentence(version, "x owns y").await;
+    let summary = write_summary(&w, &summary(SCOPE, x, "x owns y", &[f])).await;
+    let group = write_community(&w, &community(SCOPE, &[x], "x's group", &[f], &[])).await;
+    Owned {
+        w,
+        f,
+        y,
+        version,
+        summary,
+        group,
+    }
+}
+
+impl Owned {
+    async fn standing(&self) -> [bool; 3] {
+        [
+            self.w.sentence_of(self.version).await.is_some(),
+            self.w.exists("summary", self.summary.0).await,
+            self.w.exists("community", self.group.0).await,
+        ]
+    }
+}
+
+#[tokio::test]
+async fn a_name_another_episode_also_states_removes_nothing_from_other_nodes() {
+    let o = owned(json!({ "name": "Acme" })).await;
+    let w = &o.w;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    w.write(o.y, e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+
+    let erasure = w.erase(e).await;
+
+    assert_eq!(erasure.recomputed_nodes, vec![o.y]);
+    assert_eq!(o.standing().await, [true; 3]);
+    assert_eq!(maintain_requests(w).await, once_each(&[SCOPE]));
+}
+
+#[tokio::test]
+async fn a_node_that_keeps_one_name_and_loses_another_is_reached() {
+    let o = owned(json!({ "name": "Acme" })).await;
+    let w = &o.w;
+    // e renames y, and states for another Node the name f gave it first, so
+    // that Node keeps the name y loses.
+    let z = w
+        .node("company", o.f, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    w.write(o.y, e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    w.write(z, e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+
+    w.erase(e).await;
+
+    assert_eq!(o.standing().await, [false; 3]);
+}
+
+#[tokio::test]
+async fn the_names_are_compared_over_current_and_closed_versions() {
+    // The erased Episode's name is held only by a Version a later rename
+    // closed.
+    let o = owned(json!({ "aliases": ["the supplier"] })).await;
+    let w = &o.w;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    w.write(o.y, e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    let later = w.episode(at(2024, 3, 1), None).await;
+    w.write(o.y, later, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+
+    w.erase(e).await;
+
+    assert_eq!(
+        o.standing().await,
+        [false; 3],
+        "only a closed Version held it"
+    );
+
+    // A name a closed Version still holds afterwards is held.
+    let o = owned(json!({ "name": "Acme" })).await;
+    let w = &o.w;
+    let later = w.episode(at(2024, 3, 1), None).await;
+    w.write(o.y, later, ValidTime::UNKNOWN, json!({ "name": "Apex" }))
+        .await;
+    let e = w.episode(at(2024, 4, 1), None).await;
+    w.write(
+        o.y,
+        e,
+        ValidTime::UNKNOWN,
+        json!({ "aliases": ["Apex Ltd"] }),
+    )
+    .await;
+
+    w.erase(e).await;
+
+    assert_eq!(o.standing().await, [true; 3], "a closed Version holds Acme");
+}
+
+#[tokio::test]
+async fn an_alias_is_not_a_name_that_another_nodes_text_holds() {
+    let o = owned(json!({ "name": "Acme" })).await;
+    let w = &o.w;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    w.write(o.y, e, ValidTime::UNKNOWN, json!({ "aliases": [NAME] }))
+        .await;
+
+    w.erase(e).await;
+
+    assert_eq!(o.standing().await, [true; 3]);
+}
+
+#[tokio::test]
+async fn an_edge_version_that_loses_its_sentence_is_still_found_by_its_marked_properties() {
+    let w = World::new().await;
+    w.caller()
+        .register_kind(&NewKind {
+            tenant: Some(w.tenant),
+            name: "supplies".into(),
+            of: KindOf::Edge {
+                source: vec!["account".into()],
+                target: vec!["company".into()],
+            },
+            parent: None,
+            properties: json!({ "type": "object", "properties": { "goods": { "type": "string" } } }),
+            search: vec!["goods".into()],
+        })
+        .await
+        .unwrap();
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let y = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    // An Edge of hr, which the worker that erases does not read.
+    let edge = w
+        .seeing(ALL_SCOPES)
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(HR),
+                kind: "supplies".into(),
+                source: x,
+                target: y,
+            },
+            &Patch::new(
+                h,
+                ValidTime::UNKNOWN,
+                values(json!({ "goods": "turbines" })),
+            ),
+        )
+        .await
+        .unwrap()
+        .0;
+    let version = edge_versions(&w, edge).await[0];
+    w.store_sentence_in(HR, version.0, &format!("x supplies {NAME}"))
+        .await;
+    let hit = SearchHit::Version {
+        version,
+        of: Versioned::Edge(edge),
+    };
+    assert!(found(&w, "turbines").await.contains(&hit));
+
+    w.erase(e).await;
+
+    assert_eq!(w.sentence_of(version).await, None);
+    assert!(found(&w, "turbines").await.contains(&hit));
+    assert_eq!(found(&w, NAME).await, vec![]);
+    let admin = w.db.admin().await;
+    assert_no_residue(
+        &admin,
+        &Residue {
+            episodes: &[e.0],
+            recomputed: &[version.0],
+            markers: NAME_MARKERS,
+            ..Residue::default()
+        },
+    )
+    .await;
+    support::erasure::assert_search_counts_match_the_token_rows(&admin).await;
+}
+
+#[tokio::test]
+async fn a_node_left_bare_by_the_loss_of_its_name_goes_with_the_texts_that_held_it() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let y = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": NAME }))
+        .await;
+    let s = write_summary(&w, &summary(SCOPE, y, NAME, &[f])).await;
+    let group = write_community(&w, &community(SCOPE, &[y], NAME, &[f], &[])).await;
+
+    let erasure = w.erase(e).await;
+
+    assert!(!w.exists("summary", s.0).await);
+    assert!(!w.exists("community", group.0).await);
+    assert!(!w.exists("node", y.0).await);
+    assert_eq!(erasure.erased_nodes, vec![y]);
 }

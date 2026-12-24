@@ -300,7 +300,7 @@ grant update (calls, input_tokens, output_tokens, cost_usd) on gnomon.stage_usag
 
 grant select on gnomon.search_text to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.search_text to gnomon_definer;
-grant select, delete on gnomon.search_text to gnomon_eraser;
+grant select, insert, delete on gnomon.search_text to gnomon_eraser;
 grant update (q) on gnomon.search_text to gnomon_writer;
 
 -- The view runs as its caller, who holds these rights on what it reads.
@@ -309,7 +309,7 @@ grant execute on function gnomon.sees_node(uuid, uuid) to authenticated, gnomon_
 
 grant select on gnomon.search_token to authenticated, gnomon_worker;
 grant select, insert, delete on gnomon.search_token to gnomon_definer;
-grant select, delete on gnomon.search_token to gnomon_eraser;
+grant select, insert, delete on gnomon.search_token to gnomon_eraser;
 
 grant select on gnomon.search_token_frequency to authenticated, gnomon_worker;
 grant select, insert, delete, update on gnomon.search_token_frequency to gnomon_definer;
@@ -362,7 +362,7 @@ grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser
 
 grant select on gnomon.node_name to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.node_name to gnomon_definer;
-grant select, delete on gnomon.node_name to gnomon_eraser;
+grant select, insert, delete on gnomon.node_name to gnomon_eraser;
 grant update (q) on gnomon.node_name to gnomon_writer;
 
 -- The functions. Callers execute the read functions and the helpers those
@@ -375,7 +375,7 @@ grant update (q) on gnomon.node_name to gnomon_writer;
 -- may replace, `gnomon.tenant_id()` and the others of 0001, are granted to
 -- each role they run as.
 grant execute on function gnomon.embedding_dimension()
-  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.uuid_v7()
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.require_read_committed()
@@ -404,7 +404,7 @@ grant execute on function gnomon.default_tenant()
 grant execute on function gnomon.call_tenant(uuid)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.root_kinds()
-  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.root_properties()
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.kind_profile_keywords()
@@ -424,7 +424,7 @@ grant execute on function gnomon.kind_merge_rule(uuid, text)
 grant execute on function gnomon.edge_builtin_rules()
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.reserved_kinds()
-  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.kind_lineage(uuid, text)
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.read_kind(uuid, text)
@@ -456,6 +456,10 @@ grant execute on function gnomon.reached_scopes(uuid, uuid[], uuid[])
 grant execute on function gnomon.reached_nodes(uuid, uuid[], uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erase_reached_texts(uuid, uuid[], uuid[])
+  to gnomon_eraser;
+grant execute on function gnomon.held_names(uuid, text, uuid[])
+  to gnomon_eraser;
+grant execute on function gnomon.joining_edges(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.refuse_further_scope(text[], text[])
   to gnomon_eraser;
@@ -577,11 +581,11 @@ grant execute on function gnomon.read_communities(uuid, uuid, timestamptz, times
 grant execute on function gnomon.read_community(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.kind_search(uuid, text)
-  to authenticated, gnomon_worker, gnomon_definer;
+  to authenticated, gnomon_worker, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.text_hash(text)
-  to gnomon_definer;
+  to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.search_texts(uuid, text, uuid[])
-  to authenticated, gnomon_worker, gnomon_definer;
+  to authenticated, gnomon_worker, gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.embedding_lock_key(uuid, text, text)
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.embedding_in_use(uuid, text, text)
@@ -593,7 +597,7 @@ grant execute on function gnomon.delete_unused_embeddings(uuid, gnomon.scoped_ha
 grant execute on function gnomon.delete_search_texts(uuid, uuid[])
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.index_search_text(uuid, text, uuid[], boolean)
-  to gnomon_definer;
+  to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.search_full_text(uuid, text, timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.embedding_vector(real[])
@@ -603,9 +607,9 @@ grant execute on function gnomon.store_embedding(uuid, text, text, real[])
 grant execute on function gnomon.search_vector(uuid, real[], timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.node_names(uuid, uuid[])
-  to gnomon_definer;
+  to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.index_node_names(uuid, uuid[])
-  to gnomon_definer;
+  to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.resolve_full_text(uuid, text, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.resolve_vector(uuid, real[], timestamptz, integer)

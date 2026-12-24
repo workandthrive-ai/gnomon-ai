@@ -124,6 +124,17 @@
 -- (`gnomon.erase_reached_texts`). The texts of those Nodes' other neighbours
 -- never drew on that Edge and stay.
 --
+-- A Sentence is written with the names of both ends of its Edge and cites
+-- neither. So a name is all of a Node that another Node's text holds without
+-- a Citation. When Erase Episode leaves a name a Node held before in none of
+-- its remaining Versions, current or closed, the same reach also removes the
+-- Sentences of the Node's Edges, its own Summaries, its neighbours' and the
+-- Communities that hold any of them (`gnomon.held_names`). Aliases are not
+-- names here, because no Sentence is written with one. A Node that keeps
+-- every name is reached only as an end of an erased Edge: reaching the
+-- neighbours of every Node recomputed would delete most Sentences, since a
+-- busy Node is in most Episodes (ADR-0054).
+--
 -- A Node or Edge the Episode touched that is left with no Contribution, and
 -- so with no Version, is erased with it. A Node left so stays as a bare
 -- identity while any Edge joins it, and is erased with its last Edge
@@ -138,12 +149,14 @@
 -- transaction:
 --
 --   1. in shared mode, the advisory lock (`gnomon.scope_lock_key`) of the
---      Episode's Scope, of the Scopes of the endpoints of the Edges the
---      Episode touched, which may be erased with them, and of the Scopes of
---      the Summaries of those endpoints, which go if the Edge goes, in order
---      of their keys (`gnomon.lock_scopes`). Every write takes the lock of
---      each Scope it writes to before any other, and Erase Scope holds its
---      own in exclusive mode;
+--      Episode's Scope and of every Scope its reach could write to, in order
+--      of their keys (`gnomon.lock_scopes`). Which Nodes lose a name is known
+--      only after the replay, so it takes them as if every Node the Episode
+--      touched lost one: the Scopes of the Edges that join those Nodes, of
+--      their neighbours and of the Summaries of any of them, and the same
+--      for both ends of every Edge the Episode touched, which may be erased
+--      with its Edge. Every write takes the lock of each Scope it writes to
+--      before any other, and Erase Scope holds its own in exclusive mode;
 --   2. the advisory lock of the Episode's ID, which Retract Episode also
 --      takes;
 --   3. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
@@ -169,10 +182,10 @@
 -- because a reopened or replayed Version that has one of those texts takes
 -- its full vector. Only after the reopen and the replay does it delete the
 -- full vectors nothing uses (`gnomon.delete_unused_embeddings`), so one whose
--- text a kept Version still has stays (#191). The Summaries and Communities
--- that drew on an erased Edge are known only once the replay shows which
--- Edges go, so `gnomon.delete_unused_embeddings` locks their full vectors
--- then, those that another row still appears to use.
+-- text a kept Version still has stays (#191). The texts that drew on an
+-- erased Edge or a lost name are known only once the replay shows which
+-- Edges and names go, so `gnomon.delete_unused_embeddings` locks their full
+-- vectors then, those that another row still appears to use.
 --
 -- Two Erasures can still deadlock on the full vectors themselves. A replay
 -- takes the stored full vector of each text it writes, and waits for a
@@ -641,6 +654,9 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     v_edges uuid[] := '{}';
     v_nodes uuid[] := '{}';
     v_gone uuid[];
+    -- The names held before the replay, and the Nodes that lose one.
+    v_held jsonb;
+    v_renamed uuid[];
     v_lock uuid[];
     v_locked uuid[] := '{}';
     v_row_locked boolean := false;
@@ -685,9 +701,10 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
             join gnomon.version v on v.tenant_id = c.tenant_id and v.id = c.version_id
             where c.tenant_id = p_tenant_id and c.episode_id = p_episode_id
         ) x;
-      -- The Episode's Scope, and those of the endpoints of the Edges it
-      -- touched, which may be erased with them.
-      v_reached := v_scope || gnomon.reached_scopes(p_tenant_id, '{}', v_touched);
+      -- The Episode's Scope, and those the reach could write to were every
+      -- Node it touched to lose a name and every Edge it touched to go.
+      -- `v_touched` holds both, and each ID is one or the other.
+      v_reached := v_scope || gnomon.reached_scopes(p_tenant_id, v_touched, v_touched);
       if v_scopes is null then
         v_scopes := v_reached;
         perform gnomon.lock_scopes(p_tenant_id, v_scopes);
@@ -804,6 +821,10 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
         left join gnomon.edge e on e.tenant_id = p_tenant_id and e.id = x.id
       ) p;
 
+    -- The names, before any Version is deleted.
+    select coalesce(jsonb_agg(to_jsonb(h)), '[]') into v_held
+      from gnomon.held_names(p_tenant_id, v_scope, v_touched) h;
+
     -- The Episode's rows, while the Citations still show what it alone
     -- supplied.
     v_texts := gnomon.erase_episode_rows(p_tenant_id, p_episode_id);
@@ -893,8 +914,17 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
                         where v.tenant_id = e.tenant_id and v.scope = e.scope
                           and v.edge_id = e.id));
 
-    -- What drew on those Edges, read from them before they go.
-    v_texts := v_texts || gnomon.erase_reached_texts(p_tenant_id, '{}', v_gone);
+    -- The Nodes left holding a name they held before in no Version.
+    v_renamed := array(
+      select x.node_id from (
+        select h.node_id, h.name from jsonb_to_recordset(v_held) h(node_id uuid, name text)
+        except
+        select h.node_id, h.name
+          from gnomon.held_names(p_tenant_id, v_scope, v_touched) h
+      ) x);
+
+    -- What drew on those names and Edges, read from the Edges before they go.
+    v_texts := v_texts || gnomon.erase_reached_texts(p_tenant_id, v_renamed, v_gone);
 
     -- Only now, once every Version that stays is indexed, do the full
     -- vectors that nothing uses go. One whose text a reopened or replayed
@@ -928,31 +958,60 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
   end
   $$;
 
+-- Each name the Nodes among `p_ids`, all of the Scope `p_scope`, hold in a
+-- Version, current or closed. Aliases are not names here (see the header).
+create function gnomon.held_names(p_tenant_id uuid, p_scope text, p_ids uuid[])
+  returns table (node_id uuid, name text)
+  language sql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select distinct v.node_id, v.props ->> 'name'
+    from gnomon.version v
+    where v.tenant_id = p_tenant_id and v.scope = p_scope and v.versioned_id = any(p_ids)
+      and pg_catalog.jsonb_typeof(v.props -> 'name') = 'string'
+  $$;
+
+-- The Edges that join a Node of `p_nodes`, in every Scope of the Tenant.
+create function gnomon.joining_edges(p_tenant_id uuid, p_nodes uuid[])
+  returns uuid[]
+  language sql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select coalesce(pg_catalog.array_agg(e.id), '{}') from gnomon.edge e
+    where e.tenant_id = p_tenant_id
+      and (e.source_id = any(p_nodes) or e.target_id = any(p_nodes))
+  $$;
+
 -- The Nodes whose Summaries and Communities an Erasure removes (ADR-0054):
--- `p_nodes`, the Nodes it reaches, and those at both ends of the Edges
--- `p_edges`, which it erases. Their other neighbours' texts never drew on an
--- erased Edge. The Edges must still be there.
+-- `p_nodes`, the Nodes it reaches, their neighbours, and the Nodes at both
+-- ends of the Edges `p_edges`, which it erases. An erased Edge reaches no
+-- other neighbour of its ends, whose texts never drew on it. The Edges must
+-- still be there.
 create function gnomon.reached_nodes(p_tenant_id uuid, p_nodes uuid[], p_edges uuid[])
   returns uuid[]
   language sql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+    with edges as (
+      select e.source_id, e.target_id from gnomon.edge e
+      where e.tenant_id = p_tenant_id
+        and e.id = any(p_edges || gnomon.joining_edges(p_tenant_id, p_nodes))
+    )
     select coalesce(pg_catalog.array_agg(x.id), '{}') from (
       select u.id from pg_catalog.unnest(p_nodes) u(id)
       union
-      select e.source_id from gnomon.edge e
-        where e.tenant_id = p_tenant_id and e.id = any(p_edges)
+      select e.source_id from edges e
       union
-      select e.target_id from gnomon.edge e
-        where e.tenant_id = p_tenant_id and e.id = any(p_edges)
+      select e.target_id from edges e
     ) x
   $$;
 
--- The reach all four Erasures share (ADR-0054). It deletes the Summaries of
--- `gnomon.reached_nodes` and the Communities that hold one of them, current
--- and closed, in every Scope of the Tenant, whether or not they cite what is
--- erased. It returns the texts whose full vectors those used. Erase Episode
--- calls it with the Edges it is about to erase, and the other three with the
--- Nodes and the Edges they erase.
+-- The reach all four Erasures share (ADR-0054). A reached Node, of `p_nodes`,
+-- loses the Sentences of its Edges, its Summaries, its neighbours' and the
+-- Communities that hold any of those Nodes. An erased Edge, of `p_edges`,
+-- reaches the Summaries and Communities of the Nodes at both ends of it. It
+-- removes current and closed texts, in every Scope of the Tenant, whether or
+-- not they cite what is erased, and returns the texts whose full vectors
+-- those used. Erase Episode calls it with the Nodes that lost a name and the
+-- Edges it is about to erase, and the other three with the Nodes and the
+-- Edges they erase.
 create function gnomon.erase_reached_texts(p_tenant_id uuid, p_nodes uuid[], p_edges uuid[])
   returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -964,8 +1023,29 @@ create function gnomon.erase_reached_texts(p_tenant_id uuid, p_nodes uuid[], p_e
     v_scopes constant text[] := array(
       select distinct n.scope from gnomon.node n
       where n.tenant_id = p_tenant_id and n.id = any(v_nodes));
+    -- The Edges of the Nodes `p_nodes` that stay. An erased Edge loses its
+    -- Versions, and their Sentences with them.
+    v_kept constant uuid[] := array(
+      select j.id from pg_catalog.unnest(gnomon.joining_edges(p_tenant_id, p_nodes)) j(id)
+      except
+      select d.id from pg_catalog.unnest(p_edges) d(id));
+    -- Their Versions that have a Sentence, current and closed.
+    v_worded constant uuid[] := array(
+      select s.version_id
+      from gnomon.edge e
+      join gnomon.version v
+        on v.tenant_id = e.tenant_id and v.scope = e.scope and v.versioned_id = e.id
+      join gnomon.sentence s
+        on s.tenant_id = v.tenant_id and s.scope = v.scope and s.version_id = v.id
+      where e.tenant_id = p_tenant_id and e.id = any(v_kept));
+    v_texts gnomon.scoped_hash[];
   begin
-    return gnomon.erase_summaries_and_communities(
+    -- Those Versions stay, so their search texts are written again from what
+    -- is left of them. The eraser writes them itself: the search index
+    -- trigger reads under the caller's claims, which may not show the Scope.
+    v_texts := gnomon.erase_version_text(p_tenant_id, v_worded);
+    perform gnomon.index_search_text(p_tenant_id, 'version', v_worded, false);
+    return v_texts || gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select s.id from gnomon.summary s
             where s.tenant_id = p_tenant_id and s.node_id = any(v_nodes)),
@@ -1017,28 +1097,28 @@ create function gnomon.erase_versioned_rows(p_tenant_id uuid, p_ids uuid[])
   end
   $$;
 
--- The Scopes an Erasure of the Nodes `p_nodes` and the Edges `p_edges`
--- writes to: theirs, those of the Edges' endpoints, which may be erased with
--- the Edges, and those of the Summaries `gnomon.erase_reached_texts` deletes.
--- A Community is in the Scope of each Node it holds, so it adds none.
+-- The Scopes an Erasure that reaches the Nodes `p_nodes` and erases the Edges
+-- `p_edges` writes to: those of the reached Nodes, which hold the Edges'
+-- ends, those of the Edges, whose Sentences go, and those of the Summaries
+-- `gnomon.erase_reached_texts` deletes. A Community is in the Scope of each
+-- Node it holds, so it adds none.
 create function gnomon.reached_scopes(p_tenant_id uuid, p_nodes uuid[], p_edges uuid[])
   returns text[]
   language sql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
+    with nodes as (
+      select gnomon.reached_nodes(p_tenant_id, p_nodes, p_edges) as ids
+    )
     select coalesce(pg_catalog.array_agg(x.scope), '{}') from (
-      select n.scope from gnomon.node n
-        where n.tenant_id = p_tenant_id and n.id = any(p_nodes)
+      select n.scope from gnomon.node n, nodes r
+        where n.tenant_id = p_tenant_id and n.id = any(r.ids)
       union
       select e.scope from gnomon.edge e
-        where e.tenant_id = p_tenant_id and e.id = any(p_edges)
+        where e.tenant_id = p_tenant_id
+          and e.id = any(p_edges || gnomon.joining_edges(p_tenant_id, p_nodes))
       union
-      select n.scope from gnomon.edge e
-        join gnomon.node n on n.tenant_id = e.tenant_id and n.id in (e.source_id, e.target_id)
-        where e.tenant_id = p_tenant_id and e.id = any(p_edges)
-      union
-      select s.scope from gnomon.summary s
-        where s.tenant_id = p_tenant_id
-          and s.node_id = any(gnomon.reached_nodes(p_tenant_id, p_nodes, p_edges))
+      select s.scope from gnomon.summary s, nodes r
+        where s.tenant_id = p_tenant_id and s.node_id = any(r.ids)
     ) x
   $$;
 
@@ -1422,9 +1502,14 @@ create constraint trigger edge_request_maintain after delete on gnomon.edge
   deferrable initially deferred
   for each row execute function gnomon.request_maintain_after_erasure();
 
--- A Scope may lose a Summary or a Community and nothing else
+-- A Scope may lose a Sentence, a Summary or a Community and nothing else
 -- (`gnomon.erase_reached_texts`). A write that replaces its own transaction's
--- row deletes it too, and asks for nothing.
+-- row deletes a Summary or a Community too, and asks for nothing.
+create constraint trigger sentence_request_maintain after delete on gnomon.sentence
+  deferrable initially deferred
+  for each row when (gnomon.running_as_eraser())
+  execute function gnomon.request_maintain_after_erasure();
+
 create constraint trigger summary_request_maintain after delete on gnomon.summary
   deferrable initially deferred
   for each row when (gnomon.running_as_eraser())

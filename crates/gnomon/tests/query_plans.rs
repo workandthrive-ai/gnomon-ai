@@ -306,6 +306,10 @@ async fn load_other_rows(w: &World, n: i32) {
            x(node_id, edge_id)",
         "insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
          select $1, $2, gen_random_uuid(), node_id from loaded",
+        "insert into gnomon.sentence (tenant_id, scope, version_id, sentence)
+         select v.tenant_id, v.scope, v.id, 'a Sentence' from gnomon.version v
+         join loaded l on l.edge_id = v.edge_id
+         where v.tenant_id = $1 and v.scope = $2",
     ] {
         tx.execute_typed(insert, &[(&w.tenant.0, Type::UUID), (&scope, Type::TEXT)])
             .await
@@ -390,7 +394,32 @@ const GUARD_BLOCKS: f64 = 16.0;
 
 /// Each read the test follows, as the check it belongs to, its table and the
 /// index it goes through.
-const EXPECTED_READS: [(&str, &str, &str); 23] = [
+const EXPECTED_READS: [(&str, &str, &str); 28] = [
+    (
+        "read of the names a Node holds",
+        "version",
+        "version_versioned",
+    ),
+    (
+        "read of the Edges of a reached Node",
+        "edge",
+        "edge_source and edge_target",
+    ),
+    (
+        "read of the Sentences a lost name reaches",
+        "edge",
+        "edge_pkey",
+    ),
+    (
+        "read of the Sentences a lost name reaches",
+        "version",
+        "version_no_overlap",
+    ),
+    (
+        "read of the Sentences a lost name reaches",
+        "sentence",
+        "sentence_pkey",
+    ),
     (
         "read of the Communities an erased Edge reaches",
         "community_member",
@@ -507,6 +536,14 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
     let company = w.node("company", e, ValidTime::UNKNOWN, name).await;
     let share = json!({ "share": 100 });
     w.edge(account, company, e, ValidTime::UNKNOWN, share).await;
+    // Another Episode's Edge to the company, with a Sentence, which the loss
+    // of the company's name reaches.
+    let plan = json!({ "plan": "pro" });
+    let owner = w.node("account", r, ValidTime::UNKNOWN, plan).await;
+    let share = json!({ "share": 5 });
+    let owns = w.edge(owner, company, r, ValidTime::UNKNOWN, share).await;
+    let sentence = w.current_edge_version(owns, support::utc(2024, 3, 1)).await;
+    w.store_sentence(sentence, "an account owns Acme").await;
     // A Retraction by another Episode of a Version only `e` supplied, which
     // the Erasure deletes with the statement that records it.
     let version = w.read(account, support::utc(2024, 1, 1)).await.unwrap().id;
@@ -562,6 +599,22 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
             (
                 "read of the Communities an erased Edge reaches",
                 &["community_member", "node"],
+                GUARD_BLOCKS,
+            )
+        } else if text.contains("v.props ->> 'name'") && text.contains("v.scope = p_scope") {
+            // One descent for each of the Nodes and Edges the Episode
+            // touched.
+            ("read of the names a Node holds", &["version"], GUARD_BLOCKS)
+        } else if text.contains("e.source_id = any(p_nodes)") {
+            (
+                "read of the Edges of a reached Node",
+                &["edge"],
+                GUARD_BLOCKS,
+            )
+        } else if text.contains("join gnomon.sentence s") {
+            (
+                "read of the Sentences a lost name reaches",
+                &["edge", "version", "sentence"],
                 GUARD_BLOCKS,
             )
         } else if text.contains("delete from gnomon.node n") {
