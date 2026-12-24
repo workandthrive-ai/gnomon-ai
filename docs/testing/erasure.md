@@ -96,9 +96,9 @@
   cannot read all three Scopes, leave no Summary of either end and no Community that holds one,
   current or closed, in any Scope, with no search text, token row or full vector of theirs.
   The texts of the far Node's other neighbour stay, and each Scope that lost a text is asked for one
-  run of `maintain`, one that lost only a Summary among them. Erase Episode does the same for an
-  Edge only the erased Episode stated, and not for one it only recomputes, and a bare endpoint goes
-  with the Summary that drew on the erased Edge.
+  run of `maintain`, one that lost only a Summary and one that lost only a Community among them.
+  Erase Episode does the same for an Edge only the erased Episode stated, and not for one it only
+  recomputes, and a bare endpoint goes with the Summary that drew on the erased Edge.
 - `crates/gnomon/tests/scope_locks.rs` is seam 1 for the Scope lock (ADR-0052, #279, #519). Each
   definer function that writes, held against its Scope's lock in exclusive mode, waits and then
   succeeds, and the test reads the functions from the catalog, so a new one without a case fails it.

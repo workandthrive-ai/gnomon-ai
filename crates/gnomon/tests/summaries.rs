@@ -1485,6 +1485,26 @@ async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_e
 }
 
 #[tokio::test]
+async fn a_scope_that_loses_only_a_community_is_asked_for_a_run_of_maintain() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let y = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let edge = w.edge_in(HR, x, y, h, json!({ "share": 5 })).await;
+    let group = write_community(&w, &community(SCOPE, &[y], "y's group", &[f], &[])).await;
+
+    w.worker_in(HR).erase_edge(w.tenant, edge).await.unwrap();
+
+    assert!(!w.exists("community", group.0).await);
+    assert_eq!(maintain_requests(&w).await, once_each(&[HR, SCOPE]));
+}
+
+#[tokio::test]
 async fn erase_episode_removes_the_texts_that_drew_on_an_edge_it_erases_and_no_others() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;

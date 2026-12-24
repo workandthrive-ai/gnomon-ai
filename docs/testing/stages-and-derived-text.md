@@ -41,11 +41,14 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   caller sees it, and so is a Community of no Node. Another Tenant and another Scope read neither.
   Retract Episode changes neither, and a Summary or Community that cites an Episode retracted by
   then is refused at commit, even beside one that stands (#258). Erase Episode removes every
-  Summary and Community that cites the Episode, closed or open, and no other. Erasing a Node removes its Summaries in every Scope, one in
-  a Scope the worker cannot see among them, and the Communities that hold it, and leaves the Summary
-  of a Node the Erasure did not list. Erasing a Scope removes its rows and the Summaries of its
-  Nodes in other Scopes. A Node an Erasure would leave bare stays while a Summary that cites another
-  Episode names it. A Summary commits with the stage records its transaction writes.
+  Summary and Community that cites the Episode, closed or open, and no other when it erases no Edge.
+  Erasing a Node removes its Summaries in every Scope, one in a Scope the worker cannot see among
+  them, and the Communities that hold it. Erasing a Scope removes its rows and the Summaries of its
+  Nodes in other Scopes. Each Erasure also removes the Summaries of the Nodes at both ends of an Edge
+  it erases and the Communities that hold them, and leaves those of a Node no erased Edge joins
+  (ADR-0054, [erasure.md](erasure.md)). A Node Erase Episode would leave bare, and that is no end of
+  an Edge it erases, stays while a Summary that cites another Episode names it. A Summary commits
+  with the stage records its transaction writes.
 - `crates/gnomon/tests/sentences.rs` is seam 1 for storing a Sentence (ADR-0013). Storing one adds,
   removes and changes no Version row or Recorded time, and the next call finds the Edge Version by a
   word only the Sentence holds while no embedding exists. Inside the storing transaction its words
