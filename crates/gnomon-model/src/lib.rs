@@ -341,13 +341,19 @@ pub fn stands(c: &Case, s: &Stored, er: &Erased, k: usize, x: &Contribution) -> 
         && !nothing_left(c, s, er, k, x.tx)
 }
 
-/// Whether the group of bound statements that call `call` of transaction `tx`
-/// stored is held whole in a read after `k` transactions (ADR-0008, #182): it
-/// records ranked merge, and a Contribution it names that stands ([`stands`])
-/// outranks the group's Episode. A borrowed bound is never in
-/// a group that is held (ADR-0058).
-pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: usize) -> bool {
-    let of_group = |b: &&BoundStatement| b.tx == tx && b.call == call && !b.borrowed;
+/// A group of bound statements: the transaction that stored it and the call
+/// within that transaction. A borrowed bound is in no group (ADR-0058).
+pub type Group = (usize, usize);
+
+fn group_of(b: &BoundStatement) -> Group {
+    (b.tx, b.call)
+}
+
+/// Whether a group of bound statements is held for Authority in a read after
+/// `k` transactions (ADR-0008, #182): it records ranked merge, and a
+/// Contribution it names that stands ([`stands`]) outranks the group's Episode.
+fn group_lacks_authority(c: &Case, s: &Stored, er: &Erased, k: usize, group: Group) -> bool {
+    let of_group = |b: &&BoundStatement| group_of(b) == group && !b.borrowed;
     s.bounds.iter().filter(of_group).any(|b| {
         let x = &s.contributions[b.contribution];
         b.rule == Rule::Ranked
@@ -356,19 +362,87 @@ pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: 
     })
 }
 
+/// Whether a bound statement's Episode states it in a read after `k`
+/// transactions: it was recorded by then, and its Episode remains and is not
+/// retracted by then.
+fn stated(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
+    b.tx < k && !er.episode_gone(c, b.episode) && !s.retracted_by(b.episode, k)
+}
+
+/// The bound statements that rank for their bounds in a read after `k`
+/// transactions: stated by then, naming a Contribution that counts, and not
+/// held for Authority. Under the ranked merge it records, a statement is held
+/// for Authority when its Episode's Authority is below that of the
+/// Contribution's Episode, or its group is. A statement held for Authority
+/// chooses no rule (ADR-0055), and one held for a lost bound
+/// ([`groups_held_for_a_bound`]) still does. A borrowed bound does not rank
+/// with them: it is never held and every one of them is taken before it
+/// (ADR-0058).
+fn ranking_statements(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<BoundStatement> {
+    s.bounds
+        .iter()
+        .filter(|b| {
+            let x = &s.contributions[b.contribution];
+            !b.borrowed
+                && stated(c, s, er, k, b)
+                && counts(c, s, er, k, x)
+                && !(b.rule == Rule::Ranked
+                    && (c.ep(b.episode).authority < c.ep(x.episode).authority
+                        || group_lacks_authority(c, s, er, k, group_of(b))))
+        })
+        .copied()
+        .collect()
+}
+
+/// The groups of bound statements that a read after `k` transactions holds
+/// whole because a row of the group is not the statement taken for the bound
+/// it names (ADR-0008, #576).
+///
+/// Groups are resolved from the top of the merge order down: a group counts
+/// only if each of its rows is taken once the groups above it that count are
+/// in place. That is the same as holding the highest group that has a row not
+/// taken, and again, until no group does, so a group that loses a bound to a
+/// higher group does not hold the lower group that shares another bound with
+/// it. A group recorded under latest-wins is never held.
+pub fn groups_held_for_a_bound(c: &Case, s: &Stored, er: &Erased, k: usize) -> Vec<Group> {
+    held_among(c, &ranking_statements(c, s, er, k))
+}
+
+/// [`groups_held_for_a_bound`], of the statements that rank.
+fn held_among(c: &Case, rows: &[BoundStatement]) -> Vec<Group> {
+    let mut held: Vec<Group> = vec![];
+    loop {
+        let highest = rows
+            .iter()
+            .filter(|b| b.rule == Rule::Ranked && !held.contains(&group_of(b)))
+            .filter(|b| taken_among(c, rows, &held, b.contribution, b.side) != Some(**b))
+            .max_by_key(|b| statement_key(c, Rule::Ranked, b));
+        match highest {
+            Some(b) => held.push(group_of(b)),
+            None => return held,
+        }
+    }
+}
+
+/// Whether the group of bound statements that call `call` of transaction `tx`
+/// stored is held whole in a read after `k` transactions (ADR-0008, #182,
+/// #576): for Authority, or because a row of it is not the statement taken for
+/// its bound. A borrowed bound is in no group (ADR-0058).
+pub fn group_held(c: &Case, s: &Stored, er: &Erased, k: usize, tx: usize, call: usize) -> bool {
+    group_lacks_authority(c, s, er, k, (tx, call))
+        || groups_held_for_a_bound(c, s, er, k).contains(&(tx, call))
+}
+
 /// Whether a bound statement counts for its Contribution in a read after `k`
-/// transactions: it was recorded by then, its Episode remains and is not
-/// retracted by then, and it is not held. Under the ranked merge it records,
-/// it is held when its Episode's Authority is below that of the
-/// Contribution's Episode, or its group is held. A borrowed bound is never
-/// held, whatever the Authority of the Episode that supplied it (ADR-0058).
+/// transactions: it is stated by then, the Contribution counts, and it is not
+/// held, for Authority or for a lost bound. A borrowed bound is never held,
+/// whatever the Authority of the Episode that supplied it (ADR-0058).
 pub fn statement_counts(c: &Case, s: &Stored, er: &Erased, k: usize, b: &BoundStatement) -> bool {
-    let x = &s.contributions[b.contribution];
-    let held = !b.borrowed
-        && b.rule == Rule::Ranked
-        && (c.ep(b.episode).authority < c.ep(x.episode).authority
-            || group_held(c, s, er, k, b.tx, b.call));
-    b.tx < k && !er.episode_gone(c, b.episode) && !s.retracted_by(b.episode, k) && !held
+    if b.borrowed {
+        return stated(c, s, er, k, b);
+    }
+    let rows = ranking_statements(c, s, er, k);
+    rows.contains(b) && !held_among(c, &rows).contains(&group_of(b))
 }
 
 /// A merge key. Tuples order lexicographically.
@@ -388,21 +462,44 @@ pub fn key(c: &Case, rule: Rule, x: &Contribution) -> Key {
 
 /// The order of the bound statements about one bound of a Contribution under
 /// `rule`: under ranked merge Authority first, then Reference time, then
-/// Recorded time, then order within the transaction; under latest-wins the
+/// Recorded time, then the call and the order within it; under latest-wins the
 /// latest recorded. The greatest is taken.
-fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> Key {
+fn statement_key(c: &Case, rule: Rule, b: &BoundStatement) -> (i64, i64, usize, usize, usize) {
     let ep = c.ep(b.episode);
     match rule {
-        Rule::Ranked => (ep.authority, ep.reference, b.tx, b.ord),
-        Rule::LatestWins => (0, 0, b.tx, b.ord),
+        Rule::Ranked => (ep.authority, ep.reference, b.tx, b.call, b.ord),
+        Rule::LatestWins => (0, 0, b.tx, b.call, b.ord),
     }
 }
 
-/// The bound statement taken for one bound of Contribution `i`, if any. Of
-/// those that count, the rule of the latest recorded orders them, so a held
-/// or retracted statement never chooses it (ADR-0055). A borrowed bound is
-/// taken only where no other statement counts, and its Episodes all supply
-/// one instant, so any is as good as another (ADR-0058).
+/// The statement taken for one bound of Contribution `i` among `rows`, the
+/// statements that rank, leaving out the groups `held` for a lost bound. The
+/// rule of the latest recorded of all of `rows` orders them, so a group held
+/// for a lost bound still chooses it, and the resolution cannot flip it
+/// (ADR-0055).
+fn taken_among(
+    c: &Case,
+    rows: &[BoundStatement],
+    held: &[Group],
+    i: usize,
+    side: Side,
+) -> Option<BoundStatement> {
+    let here = || {
+        rows.iter()
+            .filter(|b| b.contribution == i && b.side == side)
+    };
+    let rule = here().max_by_key(|b| (b.tx, b.call, b.ord))?.rule;
+    here()
+        .filter(|b| !held.contains(&group_of(b)))
+        .max_by_key(|b| statement_key(c, rule, b))
+        .copied()
+}
+
+/// The bound statement taken for one bound of Contribution `i`, if any: of
+/// those that rank, the rule of the latest recorded orders them, and the
+/// groups held for a lost bound take no part. A borrowed bound is taken only
+/// where no other statement counts, and its Episodes all supply one instant,
+/// so any is as good as another (ADR-0058).
 pub fn taken(
     c: &Case,
     s: &Stored,
@@ -411,19 +508,13 @@ pub fn taken(
     i: usize,
     side: Side,
 ) -> Option<BoundStatement> {
-    let (borrowed, counting): (Vec<BoundStatement>, Vec<BoundStatement>) = s
-        .bounds
-        .iter()
-        .filter(|b| b.contribution == i && b.side == side && statement_counts(c, s, er, k, b))
-        .copied()
-        .partition(|b| b.borrowed);
-    if counting.is_empty() {
-        return borrowed.first().copied();
-    }
-    let rule = counting.iter().max_by_key(|b| (b.tx, b.ord))?.rule;
-    counting
-        .into_iter()
-        .max_by_key(|b| statement_key(c, rule, b))
+    let rows = ranking_statements(c, s, er, k);
+    taken_among(c, &rows, &held_among(c, &rows), i, side).or_else(|| {
+        s.bounds
+            .iter()
+            .find(|b| b.borrowed && b.contribution == i && b.side == side && stated(c, s, er, k, b))
+            .copied()
+    })
 }
 
 /// The Valid time of Contribution `i` in a read after `k` transactions: each

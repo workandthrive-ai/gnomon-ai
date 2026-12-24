@@ -922,6 +922,282 @@ fn a_statement_group_moves_together_under_the_rule_it_recorded() {
     assert_eq!(read(&c, 6, 9), [(Name, "b")]);
 }
 
+/// A case of one Scope and two Nodes under ranked merge.
+fn ranked(episodes: Vec<Episode>, sequence: Vec<Tx>) -> Case {
+    Case {
+        rule: Rule::Ranked,
+        ..case(episodes, sequence)
+    }
+}
+
+/// The sequence of #576. Episode 0 (Authority 0) states "gold" over days 2 to
+/// 14. Episode 1 (Authority 5) ends it at 10, and Episode 2 states "platinum"
+/// from 10. Episode 3 (Authority 1) then moves the boundary to `at`. Its
+/// group names gold's end and platinum's start. Neither Contribution outranks
+/// Episode 3, but Episode 1's statement is taken for the end of gold, so the
+/// group is not taken whole and is held.
+fn the_sequence_of_576(at: Day) -> Case {
+    ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 5),
+            episode(0, 1, 0),
+            episode(0, 1, 1),
+        ],
+        vec![
+            Tx::Writes(vec![write(
+                0,
+                0,
+                Some(2),
+                Some(14),
+                &[(Name, Some("gold"))],
+            )]),
+            state_end(1, 5, 10),
+            Tx::Writes(vec![write(
+                0,
+                2,
+                Some(10),
+                None,
+                &[(Name, Some("platinum"))],
+            )]),
+            state_end(3, 5, at),
+        ],
+    )
+}
+
+/// Under ranked merge a group counts only if every row of it is the statement
+/// taken for its bound, and is otherwise held whole (ADR-0008, #576). Here
+/// the end of gold stays at 10 and platinum starts at 10, with no gap.
+#[test]
+fn a_group_that_loses_one_of_its_bounds_is_held_whole_so_no_gap_opens() {
+    let c = the_sequence_of_576(12);
+    assert_eq!(elaborate(&c).0, [true; 4]);
+    let s = stored(&c);
+    assert_eq!(s.bounds.len(), 3);
+    let none = Erased::default();
+    assert!(group_held(&c, &s, &none, 4, 3, 0));
+    assert!(!group_held(&c, &s, &none, 4, 1, 0));
+    assert_eq!(read(&c, 4, 9), [(Name, "gold")]);
+    assert_eq!(read(&c, 4, 10), [(Name, "platinum")]);
+    assert_eq!(read(&c, 4, 11), [(Name, "platinum")]);
+    // Before the group, nothing differs.
+    assert_eq!(read(&c, 3, 11), [(Name, "platinum")]);
+}
+
+/// The same sequence with an earlier bound: the group is held, so gold and
+/// platinum do not overlap.
+#[test]
+fn a_group_that_loses_one_of_its_bounds_is_held_whole_so_no_overlap_opens() {
+    let c = the_sequence_of_576(8);
+    assert_eq!(elaborate(&c).0, [true; 4]);
+    let s = stored(&c);
+    assert!(group_held(&c, &s, &Erased::default(), 4, 3, 0));
+    assert_eq!(read(&c, 4, 7), [(Name, "gold")]);
+    assert_eq!(read(&c, 4, 8), [(Name, "gold")]);
+    assert_eq!(read(&c, 4, 9), [(Name, "gold")]);
+    assert_eq!(read(&c, 4, 10), [(Name, "platinum")]);
+}
+
+/// Retracting or erasing the Episode of the statement that took the bound
+/// releases the group, and both sides move together.
+#[test]
+fn releasing_the_statement_that_took_the_bound_releases_the_group_whole() {
+    let mut c = the_sequence_of_576(12);
+    c.sequence.push(Tx::RetractEpisode(1));
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    let s = stored(&c);
+    assert!(!group_held(&c, &s, &Erased::default(), 5, 3, 0));
+    assert_eq!(read(&c, 5, 11), [(Name, "gold")]);
+    assert_eq!(read(&c, 5, 12), [(Name, "platinum")]);
+
+    // Erasure gives the same reads.
+    let c = the_sequence_of_576(12);
+    let s = stored(&c);
+    let erased = Erased::default().erase_episode(1);
+    assert!(!group_held(&c, &s, &erased, 4, 3, 0));
+    assert_eq!(read_at(&c, &s, &erased, 4, 0, 11), [(Name, "gold")]);
+    assert_eq!(read_at(&c, &s, &erased, 4, 0, 12), [(Name, "platinum")]);
+}
+
+/// Three groups in descending merge order. A names the end of the name, B
+/// names it and the end of the alias, and C names the end of the alias alone.
+/// B loses the end of the name to A, so B is held. C then takes the end of
+/// the alias, and the hold does not spread to it.
+#[test]
+fn the_hold_of_a_group_does_not_spread_to_a_lower_group_it_shared_a_bound_with() {
+    let c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 0),
+            episode(0, 1, 1), // C
+            episode(0, 1, 5), // A
+            episode(0, 1, 3), // B
+        ],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(4), &[(Name, Some("gold"))])]),
+            Tx::Writes(vec![write(0, 1, Some(1), Some(6), &[(Aliases, Some("x"))])]),
+            // C: the end of the alias, which nothing else ends at.
+            state_end(2, 5, 7),
+            // A: the end of the name, which nothing else ends at. It now
+            // meets the end of the alias.
+            state_end(3, 2, 7),
+            // B: the end both share.
+            state_end(4, 2, 9),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 5]);
+    let s = stored(&c);
+    let none = Erased::default();
+    assert!(!group_held(&c, &s, &none, 5, 2, 0), "C counts");
+    assert!(!group_held(&c, &s, &none, 5, 3, 0), "A counts");
+    assert!(group_held(&c, &s, &none, 5, 4, 0), "B is held");
+    assert_eq!(read(&c, 5, 6), [(Name, "gold"), (Aliases, "x")]);
+    assert_eq!(read(&c, 5, 7), []);
+    assert_eq!(read(&c, 5, 8), []);
+    // With A erased, B takes the end of the name and both ends move to 9.
+    let erased = Erased::default().erase_episode(3);
+    assert_eq!(
+        read_at(&c, &s, &erased, 5, 0, 8),
+        [(Name, "gold"), (Aliases, "x")]
+    );
+    assert_eq!(read_at(&c, &s, &erased, 5, 0, 9), []);
+}
+
+/// A group held for Authority stays held, and does not stop the group below
+/// it from counting where that one is not held.
+#[test]
+fn a_group_held_for_authority_stays_held_and_does_not_block_the_group_below_it() {
+    let c = ranked(
+        vec![
+            episode(0, 1, 5),
+            episode(0, 1, 0),
+            episode(0, 1, 2),
+            episode(0, 1, 5),
+        ],
+        vec![
+            Tx::Writes(vec![write(0, 0, Some(1), Some(10), &[(Name, Some("a"))])]),
+            Tx::Writes(vec![write(0, 1, Some(10), Some(20), &[(Name, Some("b"))])]),
+            // Episode 2's Authority 2 is below Contribution 0's 5: held.
+            state_end(2, 5, 8),
+            // Episode 3's Authority 5 is not: it takes both bounds, though the
+            // held group above it also named them.
+            state_end(3, 5, 12),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 4]);
+    let s = stored(&c);
+    let none = Erased::default();
+    assert!(group_held(&c, &s, &none, 4, 2, 0));
+    assert!(!group_held(&c, &s, &none, 4, 3, 0));
+    assert_eq!(read(&c, 4, 11), [(Name, "a")]);
+    assert_eq!(read(&c, 4, 12), [(Name, "b")]);
+}
+
+/// A group recorded under latest-wins is never held, and a ranked group's
+/// hold does not change the rule that orders a bound (ADR-0055). Episode 1
+/// (Authority 5) ends gold at 8 under ranked merge. Episode 2 (Authority 0)
+/// ends it at 10 under latest-wins, and it wins. Episode 4 (Authority 3)
+/// then states 12 under ranked merge, where gold's end and platinum's start
+/// meet at 10. The ranked group is the latest that counts for the end of
+/// gold, so ranked merge orders it: Episode 1's end at 8 is taken, and the
+/// group is held whole. Platinum starts at 10 as it stated.
+#[test]
+fn a_ranked_group_is_held_by_the_rule_of_the_latest_statement_that_counts() {
+    let c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 5),
+            episode(0, 1, 0),
+            episode(0, 1, 0),
+            episode(0, 1, 3),
+        ],
+        vec![
+            Tx::Writes(vec![write(
+                0,
+                0,
+                Some(2),
+                Some(20),
+                &[(Name, Some("gold"))],
+            )]),
+            state_end(1, 5, 8),
+            Tx::SetRule(Rule::LatestWins),
+            state_end(2, 5, 10),
+            Tx::Writes(vec![write(
+                0,
+                3,
+                Some(10),
+                None,
+                &[(Name, Some("platinum"))],
+            )]),
+            Tx::SetRule(Rule::Ranked),
+            state_end(4, 5, 12),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 7]);
+    let s = stored(&c);
+    let none = Erased::default();
+    assert!(
+        !group_held(&c, &s, &none, 7, 3, 0),
+        "a latest-wins group is never held"
+    );
+    assert!(group_held(&c, &s, &none, 7, 6, 0));
+    // The held group's end at 12 and start at 12 do not count. The held
+    // group still chooses the rule, so Authority takes Episode 1's end.
+    assert_eq!(read(&c, 7, 7), [(Name, "gold")]);
+    assert_eq!(read(&c, 7, 8), []);
+    assert_eq!(read(&c, 7, 10), [(Name, "platinum")]);
+    assert_eq!(read(&c, 7, 11), [(Name, "platinum")]);
+}
+
+/// A latest-wins group that loses one of its bounds is still not held, so it
+/// takes effect on the other one (ADR-0055). Episode 2 moves the boundary to
+/// day 10 under latest-wins. Episode 4's later ranked statement is held, and it
+/// makes ranked merge order both bounds, which brings Episode 1's end at 8
+/// back. Platinum keeps the start at 10 that Episode 2 stated.
+#[test]
+fn a_latest_wins_group_that_loses_one_of_its_bounds_is_not_held() {
+    let c = ranked(
+        vec![
+            episode(0, 1, 0),
+            episode(0, 1, 5),
+            episode(0, 1, 0),
+            episode(0, 1, 0),
+            episode(0, 1, 3),
+        ],
+        vec![
+            Tx::Writes(vec![write(
+                0,
+                0,
+                Some(2),
+                Some(20),
+                &[(Name, Some("gold"))],
+            )]),
+            state_end(1, 5, 8),
+            Tx::Writes(vec![write(
+                0,
+                3,
+                Some(8),
+                None,
+                &[(Name, Some("platinum"))],
+            )]),
+            Tx::SetRule(Rule::LatestWins),
+            state_end(2, 5, 10),
+            Tx::SetRule(Rule::Ranked),
+            state_end(4, 5, 12),
+        ],
+    );
+    assert_eq!(elaborate(&c).0, [true; 7]);
+    let s = stored(&c);
+    let none = Erased::default();
+    assert_eq!(s.bounds.iter().filter(|b| b.tx == 4).count(), 2);
+    assert!(!group_held(&c, &s, &none, 7, 4, 0));
+    assert!(group_held(&c, &s, &none, 7, 6, 0));
+    assert_eq!(read(&c, 7, 7), [(Name, "gold")]);
+    assert_eq!(read(&c, 7, 8), []);
+    assert_eq!(read(&c, 7, 9), []);
+    assert_eq!(read(&c, 7, 10), [(Name, "platinum")]);
+}
+
 /// What a statement of a bound stores, and what the Store refuses.
 #[test]
 fn a_statement_of_a_bound_is_refused_where_it_would_leave_a_valid_time_empty() {

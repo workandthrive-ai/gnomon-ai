@@ -1569,20 +1569,6 @@ reason = "Equivalent: the Store's write functions pass the Tenant lock_for_write
 [[accepted]]
 function = "gnomon.held_bound_groups"
 operator = "drop term"
-original = "b.versioned_id = p_id"
-replacement = "true"
-reason = "Equivalent: one call writes every statement of a group, all about one Node or Edge, so groups of other Nodes' or Edges' statements never match a statement its callers test."
-
-[[accepted]]
-function = "gnomon.held_bound_groups"
-operator = "drop term"
-original = "b.recorded_at <= p_at"
-replacement = "true"
-reason = "Equivalent: through the Store, one call writes every statement of a group in one transaction, so they share one recorded_at. Each caller (merge_candidates, state_bound_of, contribution_bound) reads only the bound statements recorded by the instant it passes. A group recorded after that instant is one whose statements the caller leaves out already, held or not."
-
-[[accepted]]
-function = "gnomon.held_bound_groups"
-operator = "drop term"
 original = "c.tenant_id = b.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
@@ -1591,6 +1577,13 @@ reason = "Equivalent: row-level security shows the caller only its own Tenant's 
 function = "gnomon.held_bound_groups"
 operator = "drop term"
 original = "ce.tenant_id = c.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.held_bound_groups"
+operator = "drop term"
+original = "r.tenant_id = b.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security shows the caller only its own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
 

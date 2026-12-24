@@ -477,9 +477,9 @@ grant execute on function gnomon.admit_write(uuid, uuid, boolean, uuid)
   to gnomon_writer;
 grant execute on function gnomon.retractions_with_nothing_left(uuid, text, uuid, timestamptz)
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.held_bound_groups(uuid, text, uuid, timestamptz)
+grant execute on function gnomon.held_bound_groups(uuid, text, uuid, timestamptz, uuid)
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.contribution_bound(uuid, bigint, text)
+grant execute on function gnomon.contribution_bound(uuid, bigint, text, uuid)
   to gnomon_writer;
 grant execute on function gnomon.recompute_versions(uuid, uuid, boolean, timestamptz, timestamptz)
   to gnomon_writer;

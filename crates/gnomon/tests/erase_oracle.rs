@@ -35,8 +35,10 @@
 //!
 //! A third property compares the merge's compute step on the extended cases,
 //! before any Erasure, with the Versions the model groups from the days of the
-//! same window (#584). Two tests run it on the sequences of #576 and #577,
-//! which the generator does not reach.
+//! same window (#584). The generator reaches the state of #576 in about 3 cases
+//! of 10, and a test of its own runs that sequence, and another that sequence
+//! under a rule change. A test runs the sequence of #577, which the generator
+//! does not reach.
 
 #![allow(clippy::unwrap_used)]
 
@@ -554,9 +556,10 @@ fn extended_case() -> impl Strategy<Value = Case> {
             (
                 Just(case),
                 proptest::collection::vec(statement, 1..STATEMENTS),
+                proptest::option::weighted(SHAPE_576, shape_576()),
             )
         })
-        .prop_map(|(mut case, mut statements)| {
+        .prop_map(|(mut case, mut statements, shape)| {
             // In the order of their places, so that each End of validity and
             // statement of a bound is aimed at the sequence before it,
             // statements included.
@@ -784,8 +787,92 @@ fn extended_case() -> impl Strategy<Value = Case> {
                 case.sequence.insert(place, tx);
                 inserted += 1;
             }
+            if let Some(shape) = shape {
+                add_the_shape_of_576(&mut case, shape);
+            }
             case
         })
+}
+
+/// The share of extended cases that end with the sequence of #576, so that
+/// the generator reaches the state `Shapes::state_576` counts. Left to chance
+/// it did not, in none of 2,048 cases, because the state needs two
+/// Contributions that meet, a statement of that bound that outranks another,
+/// and the other one stated after it.
+const SHAPE_576: f64 = 0.3;
+
+/// What picks the sequence of #576 added to a case: its Node, the start of the
+/// first value, the days from there to where the two values meet, the days the
+/// second value lasts, and whether the last statement moves the meeting bound
+/// earlier or later.
+type Shape = (usize, u32, u32, u32, bool);
+
+fn shape_576() -> impl Strategy<Value = Shape> {
+    (
+        0..NODE_SCOPES.len(),
+        1..14u32,
+        2..5u32,
+        4..8u32,
+        any::<bool>(),
+    )
+}
+
+/// Adds the sequence of #576 to the end of a case, under ranked merge. Three
+/// new Episodes of the Node's Scope have an Authority above the generated 0
+/// to 2, so that their values win where they overlap what the case wrote and
+/// their statements outrank it. A writer states "a" from `start` and "b" from
+/// where they meet. A high Episode ends "a" at the meeting day, and a middle
+/// Episode then states a new day for that boundary. Its group names the end of
+/// "a", which the high one's statement is taken for, and the start of "b", so
+/// it is held whole.
+/// The Store and the model refuse a transaction that does not fit the case
+/// before it, and the case is still a case.
+fn add_the_shape_of_576(case: &mut Case, (node, start, gap, tail, earlier): Shape) {
+    let scope = NODE_SCOPES[node];
+    let first = case.episodes.len();
+    case.episodes.extend([
+        traits(scope, 1, 3),
+        traits(scope, 1, 5),
+        traits(scope, 1, 4),
+    ]);
+    let (writer, high, middle) = (first, first + 1, first + 2);
+    let meet = start + gap;
+    let write = |from, to, name| {
+        Tx::Writes(vec![Write {
+            node,
+            episode: writer,
+            from: Some(from),
+            to: Some(to),
+            from_day: false,
+            to_day: false,
+            name: Some(Some(name)),
+            aliases: None,
+        }])
+    };
+    // What the case wrote before may already end the Version at `start` where
+    // a statement would state it, so each statement is aimed at the model's
+    // reads at its place, as the generated ones are.
+    let aimed = |case: &Case, episode, at| {
+        let reads = reads_after(case, case.sequence.len());
+        Tx::StateBound {
+            node,
+            episode,
+            day: start,
+            side: Side::To,
+            at: changing(&reads, node, start, Side::To, at),
+        }
+    };
+    case.sequence
+        .extend([Tx::SetRule(Rule::Ranked), write(start, meet + 3, "a")]);
+    let stated = aimed(case, high, meet);
+    case.sequence
+        .extend([stated, write(meet, meet + tail, "b")]);
+    let stated = aimed(case, middle, if earlier { start + 1 } else { meet + 1 });
+    case.sequence.push(stated);
+    // Erasing the high Episode releases the group. It is the one Erasure the
+    // sequence adds, because each reads every table and three of them took
+    // the property past its time limit in a full run.
+    case.erasures.push(Erasure::Episode(high));
 }
 
 /// The Valid time of a write of `length` days that states day `at` as `side`.
@@ -969,13 +1056,23 @@ fn aim_bound(case: &Case, place: usize, pick: usize, side: Side, at: u32) -> (us
     let Some(&(node, day)) = held.get(pick % held.len().max(1)) else {
         return (0, 1, at);
     };
+    (node, day, changing(&reads, node, day, side, at))
+}
+
+/// The day a statement of a bound states: `at`, or the next day where `at` is
+/// the bound the Version of `node` that holds at `day` already has, which the
+/// model's reads give. A statement of that same instant stores nothing in the
+/// model, which does not see precision, but the Store takes one at another
+/// precision as a refinement, and keeps it as the statement taken for the
+/// bound, where a lower statement then loses (#576).
+fn changing(reads: &[Vec<oracle::Read>], node: usize, day: u32, side: Side, at: u32) -> u32 {
     let read = |d: u32| &reads[node][d as usize];
     let here = read(day);
     let old = match side {
         Side::From => (1..=day).rev().find(|&d| read(d - 1) != here),
         Side::To => (day + 1..=LAST_DAY).find(|&d| read(d) != here),
     };
-    (node, day, if old == Some(at) { at + 1 } else { at })
+    if old == Some(at) { at + 1 } else { at }
 }
 
 /// The extended cases, checked against the model before every Erasure and
@@ -1148,8 +1245,9 @@ struct Shapes {
     /// A rule change in the sequence, and a bound statement stored.
     rule_change: usize,
     bound: usize,
-    /// The state of #576, a statement group taken in part, and of #577, a
-    /// Contribution with an empty Valid time.
+    /// The state of #576, a group of two or more bound statements held for a
+    /// bound one of its rows loses (it was taken in part before the fix), and
+    /// of #577, a Contribution with an empty Valid time.
     state_576: usize,
     state_577: usize,
 }
@@ -1158,10 +1256,10 @@ impl Shapes {
     /// Fails when a run of at least [`VERSION_CASES`] cases reaches a shape the
     /// property is there for in a smaller share of them than its floor, so that
     /// a change to the generator cannot leave the property vacuous. A run of
-    /// 2,048 cases measured the shares 0.77, 0.58, 0.66, 0.19, 0.20 and 0.78 in
-    /// the order below. A run of 128 falls below any one floor by chance less
-    /// than once in ten million runs, and below that of `corroborated` only when
-    /// no case at all reaches it.
+    /// 2,048 cases measured the shares 0.85, 0.69, 0.68, 0.25, 0.43, 0.83 and
+    /// 0.25 in the order below. A run of 128 falls below any one floor by chance
+    /// less than once in ten million runs, and below that of `corroborated` only
+    /// when no case at all reaches it.
     fn assert_reached(&self) {
         if self.cases < VERSION_CASES as usize {
             return;
@@ -1173,6 +1271,7 @@ impl Shapes {
             ("corroborated", self.corroborated, 0.005),
             ("rule_change", self.rule_change, 0.03),
             ("bound", self.bound, 0.12),
+            ("state_576", self.state_576, 0.05),
         ];
         for (shape, count, floor) in floors {
             #[allow(clippy::cast_precision_loss)]
@@ -1244,7 +1343,12 @@ async fn compare_versions(
     shapes.corroborated += usize::from(corroborated);
     shapes.rule_change += usize::from(case.sequence.iter().any(|tx| matches!(tx, Tx::SetRule(_))));
     shapes.bound += usize::from(model.stores_a_bound_statement());
-    shapes.state_576 += usize::from(model.takes_a_statement_group_in_part());
+    shapes.state_576 += usize::from(model.holds_a_group_for_a_lost_bound());
+    if let Some(group) = model.takes_a_ranked_group_in_part() {
+        wrong.push(format!(
+            "the model takes the group {group:?} in part, which ADR-0008 forbids"
+        ));
+    }
     shapes.state_577 += usize::from(model.leaves_a_valid_time_empty());
     wrong
 }
@@ -1341,11 +1445,11 @@ fn write_of(
 
 /// The sequence of #576, under ranked merge. Episode 1 (Authority 5) ends
 /// Episode 0's "gold" at day 10, Episode 2 writes "platinum" from day 10, and
-/// Episode 3 (Authority 1) moves the boundary to day 12. Its statement is
-/// taken for the start of "platinum" and loses to Episode 1's on the end of
-/// "gold", so no Version holds over `[10, 12)`. ADR-0008 says the two sides
-/// move together. Compute and the model both leave the gap: the property
-/// holds what the Store does here, and a fix of #576 changes the model too.
+/// Episode 3 (Authority 1) moves the boundary to day 12. Its statement loses
+/// to Episode 1's on the end of "gold", so its group is held whole and
+/// "platinum" starts at day 10 as it did: the two sides move together
+/// (ADR-0008). Compute and the model both give "gold" to day 10 and
+/// "platinum" from it, with no gap.
 #[tokio::test]
 async fn compute_and_the_model_agree_on_the_sequence_of_576() {
     let (db, store, tenant) = setup().await;
@@ -1393,7 +1497,70 @@ async fn compute_and_the_model_agree_on_the_sequence_of_576() {
         .collect();
     assert_eq!(
         gold_then_platinum,
-        [(day_text(2), day_text(10)), (day_text(12), day_text(20))]
+        [(day_text(2), day_text(10)), (day_text(10), day_text(20))]
+    );
+}
+
+/// The sequence of #576 under a rule change, where the rule that orders a bound
+/// is chosen by the latest statement that is not held for Authority, and a
+/// group held for a lost bound still counts for that choice (ADR-0055).
+/// Episode 1 (Authority 5) ends "gold" at day 8 under ranked merge. Episode 2
+/// (Authority 0) ends it at day 10 under latest-wins, and wins. Episode 3
+/// writes "platinum" from day 10. Episode 4 (Authority 3) states day 12
+/// under ranked merge, where "gold" ends and "platinum" starts. Its statement
+/// is the latest that counts, so ranked merge orders the end of "gold": Episode
+/// 1's day 8 is taken and Episode 4's group is held whole. "platinum" starts at
+/// day 10. Were the held group left out of that choice, latest-wins would take
+/// Episode 2's day 10, and Episode 1's statement would be the one held, and the
+/// result would depend on where the resolution began. Compute and the model
+/// give one result.
+#[tokio::test]
+async fn compute_and_the_model_agree_on_the_sequence_of_576_under_mixed_rules() {
+    let (db, store, tenant) = setup().await;
+    let state = |episode, at| Tx::StateBound {
+        node: 0,
+        episode,
+        day: 5,
+        side: Side::To,
+        at,
+    };
+    let case = Case {
+        rule: Rule::Ranked,
+        episodes: vec![
+            traits(0, 1, 0),
+            traits(0, 1, 5),
+            traits(0, 1, 0),
+            traits(0, 1, 0),
+            traits(0, 1, 3),
+            // The Scope of Node 2 and its Edges needs an Episode.
+            traits(1, 1, 0),
+        ],
+        sequence: vec![
+            Tx::Writes(vec![write_of(0, 2, Some(20), Some("gold"), None)]),
+            state(1, 8),
+            Tx::SetRule(Rule::LatestWins),
+            state(2, 10),
+            Tx::Writes(vec![write_of(3, 10, None, Some("platinum"), None)]),
+            Tx::SetRule(Rule::Ranked),
+            state(4, 12),
+        ],
+        erasures: vec![],
+    };
+    let mut shapes = Shapes::default();
+    let windows = [(Some(1), Some(30)), (Some(9), None)];
+    let wrong = compare_versions(&db, &store, tenant, &case, &windows, &mut shapes).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(shapes.state_576, 1);
+    let model = oracle::Versions::of(&case);
+    assert_eq!(model.accepted, [true; 7]);
+    let versions: Vec<_> = model
+        .over(7, 0, (Some(1), Some(30)))
+        .into_iter()
+        .map(|v| (v.from, v.to))
+        .collect();
+    assert_eq!(
+        versions,
+        [(day_text(2), day_text(8)), (day_text(10), day_text(30))]
     );
 }
 
@@ -2772,30 +2939,47 @@ mod oracle {
             !self.stored.bounds.is_empty()
         }
 
-        /// Whether a bound statement is taken and another of its group is
-        /// not, for Contributions that count at the end of the sequence
-        /// (#576). A group is what one call of a transaction stated, and a
-        /// borrowed bound is a group of its own that is never held.
-        pub fn takes_a_statement_group_in_part(&self) -> bool {
+        /// Whether a group of two or more bound statements is held at the end
+        /// of the sequence because a row of it is not the statement taken for
+        /// its bound (#576).
+        pub fn holds_a_group_for_a_lost_bound(&self) -> bool {
             let (c, s) = (&self.case, &self.stored);
             let (none, k) = (model::Erased::default(), c.sequence.len());
-            let calls = s.bounds.iter().map(|b| b.call).max().map_or(0, |m| m + 1);
-            (0..k)
-                .flat_map(|tx| (0..calls).map(move |call| (tx, call)))
-                .any(|(tx, call)| {
-                    let taken: Vec<bool> = s
-                        .bounds
-                        .iter()
-                        .filter(|b| {
-                            b.tx == tx
-                                && b.call == call
-                                && !b.borrowed
-                                && model::counts(c, s, &none, k, &s.contributions[b.contribution])
-                        })
-                        .map(|b| model::taken(c, s, &none, k, b.contribution, b.side) == Some(*b))
-                        .collect();
-                    taken.contains(&true) && taken.contains(&false)
+            model::groups_held_for_a_bound(c, s, &none, k)
+                .into_iter()
+                .any(|group| {
+                    let of_group =
+                        |b: &&model::BoundStatement| (b.tx, b.call) == group && !b.borrowed;
+                    s.bounds.iter().filter(of_group).count() >= 2
                 })
+        }
+
+        /// The transaction and call of a group recorded under ranked merge of which
+        /// one row is the statement taken for its bound and another is not,
+        /// for Contributions that count at the end of the sequence. A group
+        /// is taken whole or held whole (ADR-0008, #576). A group recorded
+        /// under latest-wins is never held, so it can lose a bound to a ranked
+        /// statement of a later transaction and be taken in part. A borrowed
+        /// bound is in no group (ADR-0058).
+        pub fn takes_a_ranked_group_in_part(&self) -> Option<model::Group> {
+            let (c, s) = (&self.case, &self.stored);
+            let (none, k) = (model::Erased::default(), c.sequence.len());
+            let groups: std::collections::BTreeSet<model::Group> =
+                s.bounds.iter().map(|b| (b.tx, b.call)).collect();
+            groups.into_iter().find(|&group| {
+                let taken: Vec<bool> = s
+                    .bounds
+                    .iter()
+                    .filter(|b| {
+                        (b.tx, b.call) == group
+                            && !b.borrowed
+                            && b.rule == model::Rule::Ranked
+                            && model::counts(c, s, &none, k, &s.contributions[b.contribution])
+                    })
+                    .map(|b| model::taken(c, s, &none, k, b.contribution, b.side) == Some(*b))
+                    .collect();
+                taken.contains(&true) && taken.contains(&false)
+            })
         }
 
         /// Whether a Contribution that counts at the end of the sequence is
@@ -3150,4 +3334,44 @@ mod oracle {
             100.0 * model as f64 / total.as_nanos() as f64
         );
     }
+}
+
+/// The shape of #576 that the generator adds to a case is aimed: where the case
+/// already ends the Version it states at the day the first statement gives, that
+/// statement states the next day, so that it changes the bound. A statement of
+/// the bound the Version has stores nothing in the model, which does not see
+/// precision, and a refinement in the Store, where it is the statement taken for
+/// that bound and a lower group loses to it. Here an Alias written from day 6 by
+/// day, before the shape's own writes, is such a case.
+#[tokio::test]
+async fn the_shape_of_576_states_a_bound_that_changes_where_the_case_already_ends_the_version() {
+    let (db, store, tenant) = setup().await;
+    let mut case = Case {
+        rule: Rule::LatestWins,
+        // The Scope of Node 2 and its Edges needs an Episode.
+        episodes: vec![traits(0, 2, 2), traits(1, 1, 0)],
+        sequence: vec![Tx::Writes(vec![Write {
+            node: 0,
+            episode: 0,
+            from: Some(6),
+            to: Some(11),
+            from_day: true,
+            to_day: false,
+            name: None,
+            aliases: Some(Some("y")),
+        }])],
+        erasures: vec![],
+    };
+    add_the_shape_of_576(&mut case, (0, 3, 3, 4, false));
+    let Some(Tx::StateBound { at, .. }) = case
+        .sequence
+        .iter()
+        .find(|tx| matches!(tx, Tx::StateBound { .. }))
+    else {
+        panic!("the shape adds a statement of a bound");
+    };
+    assert_eq!(*at, 7, "the Version at day 3 ends at day 6 already");
+    let mut shapes = Shapes::default();
+    let wrong = compare_versions(&db, &store, tenant, &case, &[(None, None)], &mut shapes).await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
