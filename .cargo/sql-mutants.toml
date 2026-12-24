@@ -3891,13 +3891,6 @@ reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant
 [[accepted]]
 function = "gnomon.reached_scopes"
 operator = "drop term"
-original = "n.tenant_id = e.tenant_id"
-replacement = "true"
-reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
-
-[[accepted]]
-function = "gnomon.reached_scopes"
-operator = "drop term"
 original = "s.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
@@ -4102,6 +4095,48 @@ operator = "drop term"
 original = "e.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.held_names"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.joining_edges"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "v.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: the eraser's policy shows only the caller's own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "s.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the eraser's policy shows only the caller's own Tenant's rows, so the two rows this predicate joins are always of the same Tenant."
+
+[[accepted]]
+function = "gnomon.erase_reached_texts"
+operator = "drop term"
+original = "v.scope = e.scope"
+replacement = "true"
+reason = "Equivalent: no write supplies an ID, so e.id is one Edge's alone, and version_edge ties each Version of that Edge to its Scope. versioned_id already fixes the Scope."
 
 [[accepted]]
 function = "gnomon.erase_reached_texts"
