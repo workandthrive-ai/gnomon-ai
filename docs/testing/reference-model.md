@@ -266,8 +266,17 @@ sequence that builds one to 7 cases in 10 (`APPENDED`):
 
 A run of 640 cases reached them in 169, 103 and 123 (0.26, 0.16 and 0.19), with 71,124
 comparisons and no disagreement.
-`Shapes::assert_reached` fails a run of 128 or more cases when fewer than 5 in 100 reach any of
-them. The sequences state each bound as a change: the model stores
+Twelve runs of 128 cases, each from its own random seed, reached them in shares of:
+
+| State | Least | Median | Most | Floor |
+| --- | --- | --- | --- | --- |
+| `state_576` | 0.22 | 0.27 | 0.33 | 0.05 |
+| `released_577` | 0.15 | 0.18 | 0.23 | 0.05 |
+| `restated_577` | 0.12 | 0.14 | 0.20 | 0.02 |
+
+`Shapes::assert_reached` fails a run of 128 or more cases when a share is below its floor. The seed
+is random, so a floor near a true share fails by chance: at 0.05, `restated_577` would fail about one
+run in 4,000. The sequences state each bound as a change: the model stores
 nothing for a statement of the bound a Version already has, and the Store keeps one of another
 precision as a refinement, where it can take the bound from a lower group, so
 `the_shape_of_576_states_a_bound_that_changes_where_the_case_already_ends_the_version` holds a case
