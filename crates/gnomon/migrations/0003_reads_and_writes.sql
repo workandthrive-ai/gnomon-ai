@@ -2029,8 +2029,8 @@ create function gnomon.state_bound_of(
 -- opens Versions in one case, after a change of the Kind's rule: a group held
 -- for what would become of its bounds still chooses the rule that orders each
 -- bound, so it can bring back an older statement that one recorded under
--- latest-wins had replaced (ADR-0055). `change` compares the bound with the Version's either
--- way.
+-- latest-wins had replaced (ADR-0055). `change` compares the bound with the
+-- Version's either way.
 create function gnomon.state_bound(
   p_tenant_id uuid,
   p_node_id uuid,

@@ -276,9 +276,8 @@ where other writes of the case already end the Version at that day.
 No Contribution of a case may be left with no Valid time (ADR-0008, #577). After each transaction
 and after each Erasure, the test reads both bounds of every Contribution of the case's Nodes and
 Edges that a bound statement names, with `gnomon.contribution_bound`, and fails if a start is at or
-after its end. The property over the
-compute step also fails if the model leaves one empty after any number of transactions. The
-sequences of #576 and #577 have tests of their own, two each:
+after its end. The property over the compute step also fails if the model leaves one empty after any
+number of transactions. The sequences of #576 and #577 have tests of their own, two each:
 `compute_and_the_model_agree_on_the_sequence_of_576`, `..._under_mixed_rules`, where a rule change
 makes the latest statement that counts choose the order,
 `compute_and_the_model_agree_on_the_sequence_of_577` and `..._of_bound_statements_alone`.
