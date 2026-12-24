@@ -2027,9 +2027,9 @@ create function gnomon.state_bound_of(
 -- states, so it opens no Versions, and an empty `versions` list
 -- with a `change` other than 'unchanged' means it was held. A held statement
 -- opens Versions in one case, after a change of the Kind's rule: a group held
--- for a lost bound still chooses the rule that orders the bound, so it can
--- bring back an older statement that one recorded under latest-wins had
--- replaced (ADR-0055). `change` compares the bound with the Version's either
+-- for what would become of its bounds still chooses the rule that orders each
+-- bound, so it can bring back an older statement that one recorded under
+-- latest-wins had replaced (ADR-0055). `change` compares the bound with the Version's either
 -- way.
 create function gnomon.state_bound(
   p_tenant_id uuid,

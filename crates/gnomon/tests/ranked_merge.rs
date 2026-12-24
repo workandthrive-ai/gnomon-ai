@@ -2032,16 +2032,16 @@ async fn the_hold_of_a_group_does_not_spread_to_the_group_below_it() {
     }
 }
 
-/// A group recorded under latest-wins is never held, and a group held for a
-/// lost bound still counts for the rule that orders that bound (ADR-0055), so
-/// the result is one and the same however often it is computed. A (Authority
-/// 5) ends gold in April under ranked merge. L (Authority 0) ends it in June
-/// under latest-wins, and wins. Platinum starts in June. G (Authority 3)
-/// states August under ranked merge, where gold's end and platinum's start
-/// meet. G is the latest statement that counts, so ranked merge orders the
-/// end of gold: A's April is taken, and G is held whole. Platinum starts in
-/// June as it was written, and an Erasure that replays the subject gives the
-/// same.
+/// A group recorded under latest-wins is never held for a lost bound, and a
+/// group held for one still counts for the rule that orders that bound
+/// (ADR-0055), so the result is one and the same however often it is computed.
+/// A (Authority 5) ends gold in April under ranked merge. L (Authority 0) ends
+/// it in June under latest-wins, and wins. Platinum starts in June. G
+/// (Authority 3) states August under ranked merge, where gold's end and
+/// platinum's start meet. G is the latest statement that counts, so ranked
+/// merge orders the end of gold: A's April is taken, and G is held whole.
+/// Platinum starts in June as it was written, and an Erasure that replays the
+/// subject gives the same.
 #[tokio::test]
 async fn a_group_held_for_a_lost_bound_still_chooses_the_rule_that_orders_it() {
     for on in [On::Node, On::Edge] {
@@ -2190,11 +2190,11 @@ async fn a_bound_statement_that_waited_for_the_lock_is_judged_against_what_commi
     );
 }
 
-/// A latest-wins group is never held, even where one of its statements is not
-/// the one taken (ADR-0055). L moves the boundary of gold and platinum to June
-/// under latest-wins. G's later ranked statement is held, and it makes ranked
-/// merge order both bounds, so A's end of gold in April comes back. Platinum
-/// keeps the start in June that L stated.
+/// A latest-wins group is never held for a lost bound: it takes effect where
+/// another of its statements is the one taken (ADR-0055). L moves the boundary
+/// of gold and platinum to June under latest-wins. G's later ranked statement
+/// is held, and it makes ranked merge order both bounds, so A's end of gold in
+/// April comes back. Platinum keeps the start in June that L stated.
 #[tokio::test]
 async fn a_latest_wins_group_that_loses_one_of_its_bounds_is_not_held() {
     for on in [On::Node, On::Edge] {
@@ -2811,8 +2811,8 @@ async fn a_released_statement_that_would_leave_no_valid_time_stays_held() {
 /// Steps 1 to 4 of the second sequence of #577, of bound statements alone,
 /// with the Kind latest-wins at the end. L states gold over [Jan, Jul) under
 /// latest-wins. H (Authority 5) ends it in March under ranked merge, unless
-/// `end_of_h` says otherwise. Under latest-wins again, X moves the end to July and Y states a start of May.
-/// Returns the subject, then holding [May, Jul).
+/// `end_of_h` says otherwise. Under latest-wins again, X moves the end to July
+/// and Y states a start of May. Returns the subject, then holding [May, Jul).
 async fn gold_from_may_to_july(
     w: &World,
     on: On,

@@ -1093,14 +1093,14 @@ fn a_group_held_for_authority_stays_held_and_does_not_block_the_group_below_it()
     assert_eq!(read(&c, 4, 12), [(Name, "b")]);
 }
 
-/// A group recorded under latest-wins is never held, and a ranked group's
-/// hold does not change the rule that orders a bound (ADR-0055). Episode 1
-/// (Authority 5) ends gold at 8 under ranked merge. Episode 2 (Authority 0)
-/// ends it at 10 under latest-wins, and it wins. Episode 4 (Authority 3)
-/// then states 12 under ranked merge, where gold's end and platinum's start
-/// meet at 10. The ranked group is the latest that counts for the end of
-/// gold, so ranked merge orders it: Episode 1's end at 8 is taken, and the
-/// group is held whole. Platinum starts at 10 as it stated.
+/// A group recorded under latest-wins is never held for a lost bound, and a
+/// ranked group's hold does not change the rule that orders a bound (ADR-0055).
+/// Episode 1 (Authority 5) ends gold at 8 under ranked merge. Episode 2
+/// (Authority 0) ends it at 10 under latest-wins, and it wins. Episode 4
+/// (Authority 3) then states 12 under ranked merge, where gold's end and
+/// platinum's start meet at 10. The ranked group is the latest that counts for
+/// the end of gold, so ranked merge orders it: Episode 1's end at 8 is taken,
+/// and the group is held whole. Platinum starts at 10 as it stated.
 #[test]
 fn a_ranked_group_is_held_by_the_rule_of_the_latest_statement_that_counts() {
     let c = ranked(
@@ -1138,7 +1138,7 @@ fn a_ranked_group_is_held_by_the_rule_of_the_latest_statement_that_counts() {
     let none = Erased::default();
     assert!(
         !group_held(&c, &s, &none, 7, 3, 0),
-        "a latest-wins group is never held"
+        "a latest-wins group is not held for a lost bound"
     );
     assert!(group_held(&c, &s, &none, 7, 6, 0));
     // The held group's end at 12 and start at 12 do not count. The held

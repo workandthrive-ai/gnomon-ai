@@ -2309,9 +2309,9 @@ struct Written {
 }
 
 /// The Contributions of the case's Nodes and Edges that the Store leaves with
-/// no Valid time, which is none (ADR-0008, #577), each as the merge reads its bounds
-/// now, and `after` what. Only one that a bound statement names can be, since
-/// a Contribution's own Valid time is not empty.
+/// no Valid time, which is none (ADR-0008, #577), each as the merge reads its
+/// bounds now, and `after` what. Only one that a bound statement names can be,
+/// since a Contribution's own Valid time is not empty.
 async fn emptied(
     admin: &tokio_postgres::Client,
     tenant: TenantId,
@@ -2761,15 +2761,8 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
             Err(e) => panic!("{tx:?}: {e:?}"),
         }
         accepted.push(outcome.is_ok());
-        // Only a bound statement or a Retraction releases or reorders one, so
-        // only those can leave a Contribution with no Valid time.
-        if matches!(
-            tx,
-            Tx::StateBound { .. } | Tx::Restate { .. } | Tx::EpisodeRetraction(_)
-        ) {
-            let after = format!("transaction {}", t + 1);
-            left_empty.extend(emptied(&admin, tenant, &nodes, &edges, &after).await);
-        }
+        let after = format!("transaction {}", t + 1);
+        left_empty.extend(emptied(&admin, tenant, &nodes, &edges, &after).await);
     }
 
     Written {
@@ -3203,9 +3196,9 @@ mod oracle {
         /// one row is the statement taken for its bound and another is not,
         /// for Contributions that count at the end of the sequence. A group
         /// is taken whole or held whole (ADR-0008, #576). A group recorded
-        /// under latest-wins is never held, so it can lose a bound to a ranked
-        /// statement of a later transaction and be taken in part. A borrowed
-        /// bound is in no group (ADR-0058).
+        /// under latest-wins is never held for a lost bound, so it can lose one
+        /// to a ranked statement of a later transaction and be taken in part. A
+        /// borrowed bound is in no group (ADR-0058).
         pub fn takes_a_ranked_group_in_part(&self) -> Option<model::Group> {
             let (c, s) = (&self.case, &self.stored);
             let (none, k) = (model::Erased::default(), c.sequence.len());

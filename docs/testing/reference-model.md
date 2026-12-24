@@ -238,7 +238,7 @@ A case takes about 0.4 s, so it runs 128 by default, in about 50 s alone.
 `GNOMON_ORACLE_CASES` sets that number too. The test prints how many cases reach each shape it is
 there for, and a run of 128 or more fails when a share falls below a floor set from a run of 2,048
 (`Shapes::assert_reached`). The last 2,048 cases, as four runs of 512 side by side, made 178,212
-comparisons in 345 s with no disagreement:
+comparisons in 345 s with no disagreement. They ran before the sequences of #577 were appended:
 
 | Shape | Cases of 2,048 |
 | --- | --- |
@@ -249,7 +249,6 @@ comparisons in 345 s with no disagreement:
 | a rule change | 889 |
 | a stored bound statement | 1,701 |
 | the state of #576 | 512 |
-| the state of #577 | 0 |
 
 The model groups the days up to day 34 and reads that day as the open end, so every bound a case
 states has to lie between day 1 and day 32. The property fails with `a bound off the axis` when the
@@ -275,9 +274,9 @@ precision as a refinement, where it can take the bound from a lower group, so
 where other writes of the case already end the Version at that day.
 
 No Contribution of a case may be left with no Valid time (ADR-0008, #577). After each transaction
-that states a bound or retracts an Episode, and after each Erasure, the test reads both bounds of
-every Contribution of the case's Nodes that a bound statement names, with
-`gnomon.contribution_bound`, and fails if a start is at or after its end. The property over the
+and after each Erasure, the test reads both bounds of every Contribution of the case's Nodes and
+Edges that a bound statement names, with `gnomon.contribution_bound`, and fails if a start is at or
+after its end. The property over the
 compute step also fails if the model leaves one empty after any number of transactions. The
 sequences of #576 and #577 have tests of their own, two each:
 `compute_and_the_model_agree_on_the_sequence_of_576`, `..._under_mixed_rules`, where a rule change
