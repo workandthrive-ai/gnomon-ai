@@ -1370,10 +1370,14 @@ impl Shapes {
     /// 2,048 cases measured the shares 0.85, 0.69, 0.68, 0.25, 0.43, 0.83 and
     /// 0.25 of the first seven below, before the sequences of #577 were
     /// appended. The generator aims at `state_576` in 30 of 100 cases and at
-    /// each of the last two in 20. A run of 128 falls below the floor of
-    /// `released_577`, which about 16 in 100 cases reach, about once in 16,000
-    /// runs by chance, below any other less than about once in 500,000, and
-    /// below that of `corroborated` only when no case at all reaches it.
+    /// each of the last two in 20. Twelve runs of 128 cases measured 0.22 to
+    /// 0.33 for `state_576`, 0.15 to 0.23 for `released_577` and 0.12 to 0.20
+    /// for `restated_577`, with means of 0.27, 0.18 and 0.15. At those means a
+    /// run of 128 falls below the floor of `released_577` by chance about once
+    /// in 150,000 runs, and below the other two less than once in 3,000,000.
+    /// The floor of `restated_577` is lower than the others' because at 0.05 a
+    /// run would fail about once in 4,000. None of the three states is reached
+    /// without its appended sequence.
     fn assert_reached(&self) {
         if self.cases < VERSION_CASES as usize {
             return;
@@ -1387,7 +1391,7 @@ impl Shapes {
             ("bound", self.bound, 0.12),
             ("state_576", self.state_576, 0.05),
             ("released_577", self.released_577, 0.05),
-            ("restated_577", self.restated_577, 0.05),
+            ("restated_577", self.restated_577, 0.02),
         ];
         for (shape, count, floor) in floors {
             #[allow(clippy::cast_precision_loss)]
