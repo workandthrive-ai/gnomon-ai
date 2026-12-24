@@ -970,8 +970,11 @@ mod tests {
             let refused = operation.run(&pipeline, &caller, body.clone()).await;
             let refused = refused.unwrap_err();
             assert_eq!(refused.code(), ErrorCode::InvalidRequest, "{name}");
-            // `call` reaches this entry's runner and no other: the refusal
-            // names the fields of this entry's request type.
+            // The name finds this entry and no other. The refusals below
+            // cannot show that alone: `retract_episode` and `erase_episode`
+            // take the same fields, and so refuse a body in the same words.
+            let found = Operation::named(name).unwrap();
+            assert!(std::ptr::eq(found, operation), "{name}: {}", found.name);
             let by_name = call(&pipeline, &caller, name, body).await;
             assert_eq!(
                 by_name.unwrap_err().to_string(),
