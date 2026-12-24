@@ -99,6 +99,15 @@ as a binding, uses `gnomon_conformance::endpoint::ScriptedEndpoint`: a fake chat
 OpenAI's Chat Completions API that answers with the same rules. `endpoint.config()` is the model
 configuration that points both chat roles at it.
 
+## Error codes
+
+Every stable error code (`ErrorCode::ALL`) is asserted by some step's `expect`, or is on
+`UNREACHABLE_CODES` in `crates/gnomon-conformance/src/lib.rs`, which gives each code's reason: no
+request a case can send makes every Surface return it (#322). The tests in
+`crates/gnomon-conformance/tests/error_codes.rs` fail on a code that is neither, so a new code
+forces a decision, and on a listed code that a case asserts, so the list cannot go stale. They read
+`cases/` and `cases/tokens/` and need no database.
+
 ## Grants
 
 A case may list `grants`: `erasure` and `kind_registration`. The runner grants EXECUTE on those
@@ -133,13 +142,14 @@ no runner change unless it uses a new operation.
 
 ## The Python runner
 
-`crates/gnomon-python/tests/conformance.py` is the Python runner (#51). It reads the same case files,
-applies the same rules in Python, and calls the binding's `Caller`: `add_episode` and `get_as_of` for
-the async form, `add_episode_sync` and `get_as_of_sync` for the sync form. An `error` expectation is
-compared with the exception's `code`. The model is a fake chat endpoint
-(`crates/gnomon-python/tests/fake_model.py`) that extracts nothing, reached through the configuration
-dict, so the cases run through the real HTTP adapter. It does not yet run the Store operations, the
-scripted model or `grants`, so the cases those use fail on it until the binding exposes them (#57).
+`crates/gnomon-python/tests/conformance.py` is the Python runner (#51). It reads one case file,
+applies the same rules in Python and calls the binding's `Caller` method named after each step's
+operation, with the step's input as keyword arguments, in its async form (`add_episode`) or its sync
+form (`add_episode_sync`). A queue operation (`run_queue`, `count_due`) runs on
+`client.as_worker(tenant, first_scope)` and every other on `client.as_user(claims)`. An `error`
+expectation is compared with the `GnomonError`'s `code`. `conformance_python.rs`, which drives the
+runner, serves the scripted model with `ScriptedEndpoint` and applies the case's `grants`, so the
+runner runs every case in `cases/`.
 
 `crates/gnomon/tests/conformance_python.rs` replays every case through the runner, once for each
 form, on a fresh database. It also runs the binding's pytest suite, and runs

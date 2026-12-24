@@ -1,0 +1,11 @@
+{
+  "name": "a Search depth that the database refuses is the code database",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "billing", "depth": 3 },
+      "expect": { "error": "database" }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "retracting an Episode the caller cannot see is an invalid write",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "retract_episode",
+      "input": { "tenant": "${tenant}", "episode_id": "0192e5a0-0000-7000-8000-000000000001" },
+      "expect": { "error": "invalid_write" }
+    }
+  ]
+}

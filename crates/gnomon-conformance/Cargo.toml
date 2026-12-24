@@ -15,3 +15,8 @@ workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# For the walk of the core's error codes, in `tests/error_codes.rs`. The
+# library itself knows no request type.
+[dev-dependencies]
+gnomon = { path = "../gnomon" }

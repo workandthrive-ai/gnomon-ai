@@ -94,6 +94,12 @@
 //! many callers in many Tenants at once, which every runner also makes, and
 //! [`isolation::run_isolation`] runs it on any [`Surface`].
 //!
+//! # Error codes
+//!
+//! Every stable error code of the core is asserted by some step's `expect`,
+//! or is on [`UNREACHABLE_CODES`] with its reason. `tests/error_codes.rs`
+//! fails on a code that is neither, and on a listed code that a case asserts.
+//!
 //! # Token cases
 //!
 //! `cases/tokens/` holds the cases for a surface that verifies a JWT: the
@@ -185,6 +191,52 @@ pub const GRANT_ERASURE: &str = "erasure";
 /// The grant of EXECUTE on Kind registration and the merge-rule setter, in a
 /// case's `grants`.
 pub const GRANT_KIND_REGISTRATION: &str = "kind_registration";
+
+/// The stable error codes that no case asserts, each with why: no request a
+/// case can send makes every Surface return it. Every other stable code is
+/// asserted by a case (`tests/error_codes.rs` holds both).
+pub const UNREACHABLE_CODES: [(&str, &str); 8] = [
+    (
+        "schema_version",
+        "only the check of the database's migration ledger raises it, and no Operation writes the \
+         ledger",
+    ),
+    (
+        "invalid_embedding_dimension",
+        "only the schema's own `gnomon.embedding_dimension()` decides it, which the migration \
+         files state and no Operation writes",
+    ),
+    (
+        "invalid_connection",
+        "only the deployment's connection settings raise it, while the Store is built",
+    ),
+    (
+        "tenant_required",
+        "only a multi-tenant deployment raises it, for a caller whose claims bind no Tenant, and \
+         every case's caller carries the case's Tenant, which fills a Tenant left out of a request",
+    ),
+    (
+        "stage_claim_lost",
+        "a claim is lost only to a second worker after the lease expires, and `add_episode` and \
+         `run_queue` then go on without returning it",
+    ),
+    (
+        "conflict",
+        "Postgres raises it only against a concurrent transaction, and a case runs one call at a \
+         time",
+    ),
+    (
+        "rolled_back",
+        "only the commit of a `Transaction` after a failed call raises it, and no Operation hands \
+         a `Transaction` to its caller",
+    ),
+    (
+        "rate_limited",
+        "the per-Tenant cap (#305, `[limits] tenant_calls`) has landed, but it is off unless set \
+         and counts only calls in flight, a case runs one call at a time, and the Rust API and the \
+         bindings have no limiter",
+    ),
+];
 
 /// Who a case's steps run as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
