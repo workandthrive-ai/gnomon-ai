@@ -97,6 +97,11 @@ coordinator files a finding as its own issue, with the `needs-triage` label, onl
 4. blocks a spec ticket, or
 5. makes a test or CI fail for a reason unrelated to the change under test.
 
+A finding that comes from a mutation survivor, a generated sequence or a reading of code that was
+not run needs one more thing before it is filed: the issue names the Operations a consumer calls to
+reach it. A finding that cannot name them is not filed. A defect that only a generator's sequence or
+a mutant reaches, and that no call from a consumer can, stays in the closing comment.
+
 The issue says which of these it meets, and the report links it. Every other finding stays in the
 closing comment, and the report says so.
 

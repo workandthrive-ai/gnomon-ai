@@ -16,6 +16,8 @@ A module's mutation sweep is done when no survivor is left unaddressed. The scor
 
 An accepted Rust survivor is an `exclude_re` entry in `.cargo/mutants.toml`, written precisely to its function and operator, with a comment giving the reason. `#[mutants::skip]`, with a reason, is used only on a function whose every mutant is equivalent. An accepted SQL survivor is an entry in `.cargo/sql-mutants.toml` that names the function, the operator and the exact text being mutated, never a line number, with the reason. When code changes so that an entry no longer matches, the mutant comes back and is looked at again, rather than staying hidden.
 
+A survivor is never filed as an issue. It is killed or accepted in the change that found it. A defect it points to is filed only under the rule in `docs/agents/orchestration.md` (*Follow-ups*), which asks that a consumer's call can reach it.
+
 A mutant is accepted only when no test can tell it apart from the original: an equivalent mutant, such as dropping a Tenant predicate that row-level security repeats, or a comparison that differs only at an exact instant of the clock. A survivor that guards a security property is killed even when that needs a seam, such as control of the clock.
 
 ## Each mutant's tests come from a coverage map
