@@ -1417,10 +1417,16 @@ create function gnomon.retractions_with_nothing_left(
 --   Then by ID.
 --
 --   Where one statement is taken and its bound lies at or past the other
---   bound of the Contribution, borrowed or its own, no other statement can
---   save it: the highest such group is held, once no Contribution is left as
---   above. A group skipped as the lower of two may have lost only to that
---   one, so those are all judged again.
+--   bound of the Contribution, borrowed or its own, it stands alone. Once no
+--   Contribution is left as above, one such group is held, for good: the
+--   highest of those no statement could save, else the lowest. A statement
+--   could save it if it ranks for the other bound, would leave a Valid time
+--   there, and is in no group held for standing alone. A group skipped as the
+--   lower of two may have lost only to the one held, so those are all judged
+--   again, and one that comes back can save a group that stood alone. That is
+--   why the order here is not the merge's: held first, a higher group that
+--   such a statement could save would stay held although it was valid when it
+--   was made.
 --
 -- A statement taken for one bound can so move the other bound past the one the
 -- Contribution has without a statement: a lower statement there saves it.
@@ -1596,7 +1602,8 @@ create function gnomon.held_bound_groups(
         -- Each Contribution the taken statements leave with no Valid time, and
         -- the group to hold for it: the lower of its two, or its only one.
         select count(*) = 2 as paired, max(t.n) as n,
-               (array_agg(t.grp order by t.n desc))[1] as grp
+               (array_agg(t.grp order by t.n desc))[1] as grp,
+               t.c, min(t.side) as side, min(t.at) as at
         from taken t
         group by t.c
         -- `across` is read only for a side with no statement taken, and every
@@ -1609,7 +1616,20 @@ create function gnomon.held_bound_groups(
         from lacking k
         cross join lost l
         left join lateral (
-          select e.grp, e.paired from emptied e order by e.paired desc, e.n limit 1
+          -- The lower of two first, the highest such, then the highest no
+          -- statement could save, then the lowest.
+          select e.grp, e.paired
+          from emptied e
+          cross join lateral (
+            -- Whether a statement of the other bound could save the only one.
+            select not e.paired and exists (
+              select from ruled r
+              where r.c = e.c and r.side <> e.side and r.grp <> all (alone)
+                and case e.side when 'from' then e.at < r.at else r.at < e.at end
+            ) as savable
+          ) v
+          order by e.paired desc, v.savable, case when v.savable then -e.n else e.n end
+          limit 1
         ) e on true;
 
       exit when step.grp is null;

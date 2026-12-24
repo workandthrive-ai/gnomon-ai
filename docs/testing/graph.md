@@ -139,7 +139,7 @@
   lower in the merge order is skipped and its group held whole, even one recorded under
   latest-wins, and a rule change and a later write leave it so. Between two latest-wins statements
   the later one is kept. A statement that no other can save is the one skipped, and what it
-  outranked is taken. A bound statement inserted past the write functions, which
+  outranked is taken, before a statement that another could save is skipped. A bound statement inserted past the write functions, which
   waits for the Node's lock, is judged against what the holder of the lock committed, and is refused
   where the two together leave no Valid time.
 - `crates/gnomon/tests/merge_candidates.rs` is seam 1 for the merge's compute step,

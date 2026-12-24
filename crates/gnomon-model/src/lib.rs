@@ -445,9 +445,9 @@ enum Skip {
 ///
 /// Lost bounds are resolved first ([`lost_bounds`]). While a Contribution is
 /// then left with no Valid time, one more group is held and the lost bounds
-/// are resolved again without the groups held so far. A group held because no
-/// other statement can save it stays held, and those skipped as the lower of
-/// two are judged again, since they may have lost only to it.
+/// are resolved again without the groups held so far. A group held because it
+/// stands alone stays held, and those skipped as the lower of two are judged
+/// again, since they may have lost only to it.
 fn resolve(
     c: &Case,
     s: &Stored,
@@ -460,7 +460,7 @@ fn resolve(
     loop {
         let empty = [alone.as_slice(), outranked.as_slice()].concat();
         let held = lost_bounds(c, rows, &empty);
-        match next_to_skip(c, s, er, k, rows, &held) {
+        match next_to_skip(c, s, er, k, rows, &held, &alone) {
             None => return (held, empty),
             Some(Skip::Lower(group)) => outranked.push(group),
             Some(Skip::Alone(group)) => {
@@ -523,7 +523,10 @@ fn place(
 
 /// The next group to hold, once the groups `held` are left out: of the
 /// Contributions whose taken statements leave no Valid time, the highest of
-/// the lower statements of two, and else the highest that stands alone.
+/// the lower statements of two. Else, of the statements that stand alone, the
+/// highest that none could save, and else the lowest. A statement could save
+/// one if it ranks for the other bound, would leave a Valid time there, and is
+/// in no group of `held_alone`, those held for standing alone.
 fn next_to_skip(
     c: &Case,
     s: &Stored,
@@ -531,6 +534,7 @@ fn next_to_skip(
     k: usize,
     rows: &[BoundStatement],
     held: &[Group],
+    held_alone: &[Group],
 ) -> Option<Skip> {
     let mut lower: Vec<BoundStatement> = vec![];
     let mut alone: Vec<BoundStatement> = vec![];
@@ -559,9 +563,24 @@ fn next_to_skip(
             .max_by_key(|b| place(c, rows, b))
             .map(|b| group_of(&b))
     };
+    let savable = |x: &BoundStatement| {
+        rows.iter()
+            .filter(|y| y.contribution == x.contribution && y.side != x.side)
+            .filter(|y| !held_alone.contains(&group_of(y)))
+            .any(|y| match x.side {
+                Side::From => x.at < y.at,
+                Side::To => y.at < x.at,
+            })
+    };
+    let (savable, lost): (Vec<_>, Vec<_>) = alone.into_iter().partition(savable);
+    let lowest = |xs: Vec<BoundStatement>| {
+        xs.into_iter()
+            .min_by_key(|b| place(c, rows, b))
+            .map(|b| group_of(&b))
+    };
     highest(lower)
         .map(Skip::Lower)
-        .or_else(|| highest(alone).map(Skip::Alone))
+        .or_else(|| highest(lost).or_else(|| lowest(savable)).map(Skip::Alone))
 }
 
 /// Whether the group of bound statements that call `call` of transaction `tx`

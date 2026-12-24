@@ -2499,6 +2499,42 @@ fn a_statement_no_other_can_save_is_held_and_the_one_it_outranked_is_taken() {
     assert!(!group_held(&c, &s, &none, 5, 1, 0), "T is taken");
 }
 
+/// Of two statements that each stand alone, the one no statement could save is
+/// held first. A moves the boundary of gold and platinum from day 8 to 4, and B
+/// to 10. C starts gold at 9, which only B's end allows, so retracting B leaves
+/// C held. D then ends platinum at 5. While A is skipped below C, that lies
+/// before platinum's own start too, but A's day 4 would save D. So C is held, A
+/// comes back and D is taken, under either rule.
+#[test]
+fn a_statement_another_could_save_is_not_held_before_one_none_could() {
+    for rule in [Rule::LatestWins, Rule::Ranked] {
+        let platinum = write(0, 0, Some(8), Some(12), &[(Name, Some("platinum"))]);
+        let mut c = case(
+            vec![episode(0, 1, 0); 5],
+            vec![
+                gold(1, 8),
+                Tx::Writes(vec![platinum]),
+                state_end(1, 2, 4),
+                state_end(2, 2, 10),
+                state_start(3, 2, 9),
+                Tx::RetractEpisode(2),
+                state_end(4, 5, 5),
+            ],
+        );
+        c.rule = rule;
+        assert_eq!(elaborate(&c).0, [true; 7], "{rule:?}");
+        assert_eq!(
+            held_days(&c, &Erased::default()),
+            [1, 2, 3, 4],
+            "{rule:?}: gold to day 4, platinum over day 4"
+        );
+        let s = stored(&c);
+        let none = Erased::default();
+        assert!(group_held(&c, &s, &none, 7, 4, 0), "{rule:?}: C is held");
+        assert!(!group_held(&c, &s, &none, 7, 6, 0), "{rule:?}: D is taken");
+    }
+}
+
 /// An End of validity at day 5 borrows day 14, where platinum starts, as its
 /// end. A later statement moves day 14 to day 18, and another moves day 5 to
 /// day 16. Retracting the Episode of the first brings the borrowed day back, so

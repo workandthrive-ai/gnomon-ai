@@ -3005,6 +3005,73 @@ async fn a_statement_no_other_can_save_is_the_one_skipped() {
     }
 }
 
+/// Of two statements that each stand alone, the one no statement could save is
+/// skipped first. A moves the boundary of gold and platinum to April, and B to
+/// October. C starts gold in September. Retracting B leaves C past every end
+/// gold has, so C is skipped and A's April stands on both sides. D then ends
+/// platinum in May. While A is skipped below C, D's May lies before platinum's
+/// own start of August too, but A's April would save D, and nothing would save
+/// C. So C is skipped, A comes back and D is taken.
+#[tokio::test]
+async fn a_statement_another_could_save_is_not_skipped_before_one_none_could() {
+    for (on, rule) in [On::Node, On::Edge]
+        .into_iter()
+        .flat_map(|on| [(on, MergeRule::Recency), (on, MergeRule::Ranked)])
+    {
+        let w = World::meeting().await;
+        w.set_rule(on.kind(), rule).await.unwrap();
+        let l = w.episode(at(2024, 1, 1), Some(0)).await;
+        let a = w.episode(at(2024, 2, 1), Some(0)).await;
+        let b = w.episode(at(2024, 3, 1), Some(0)).await;
+        let c = w.episode(at(2024, 4, 1), Some(0)).await;
+        let d = w.episode(at(2024, 5, 1), Some(0)).await;
+        let s = w
+            .subject(
+                on,
+                l,
+                ValidTime::between(at(2024, 1, 1), at(2024, 8, 1)),
+                json!({ "plan": "gold" }),
+            )
+            .await;
+        w.write_to(
+            s,
+            l,
+            ValidTime::between(at(2024, 8, 1), at(2024, 12, 1)),
+            json!({ "plan": "platinum" }),
+        )
+        .await;
+        for (episode, side, bound) in [
+            (a, BoundSide::End, at(2024, 4, 1)),
+            (b, BoundSide::End, at(2024, 10, 1)),
+            (c, BoundSide::Start, at(2024, 9, 1)),
+        ] {
+            let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
+            w.state_on(s, gold, episode, side, bound).await;
+        }
+        w.caller().retract_episode(w.tenant, b).await.unwrap();
+        assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 4, 1)).await;
+
+        let platinum = w.read_at(s, at(2024, 4, 15)).await.unwrap().id;
+        let outcome = w
+            .state_on(s, platinum, d, BoundSide::End, at(2024, 5, 1))
+            .await;
+        assert_eq!(outcome.change, BoundChange::Correction, "{on:?} {rule:?}");
+        assert_eq!(outcome.opened.len(), 1, "{on:?} {rule:?}: D is taken");
+        assert_gold_from_to(&w, on, s, at(2024, 1, 1), at(2024, 4, 1)).await;
+        let platinum = w.read_at(s, at(2024, 4, 15)).await.unwrap();
+        assert_eq!(platinum.values["plan"], "platinum", "{on:?} {rule:?}");
+        assert_eq!(
+            platinum.valid_time,
+            ValidTime::between(at(2024, 4, 1), at(2024, 5, 1)),
+            "{on:?} {rule:?}"
+        );
+        assert!(
+            w.read_at(s, at(2024, 5, 15)).await.is_none(),
+            "{on:?} {rule:?}"
+        );
+    }
+}
+
 /// Between two latest-wins statements the later one is kept, whatever the
 /// Authority. A1 and A2 (Authority 9) end gold in March and April. B moves the
 /// end to September and C starts gold in June. Retracting B leaves A2's April,
