@@ -80,12 +80,17 @@ def nearby_test_files(coverage_map, source):
     return set()
 
 
-def is_test_target(root, path):
-    """Whether `path` is a test file that a plain build of its crate has."""
+def test_target(root, path):
+    """The test file that names the test binary `path` belongs to, as the map
+    names it, or None if a plain build of its crate has no such binary. A file
+    under `tests/<name>/` belongs to `tests/<name>/main.rs`, when there is one."""
     parts = Path(path).parts
-    if len(parts) != 4 or parts[2] != "tests" or not path.endswith(".rs"):
-        return False
-    return path not in on_demand(root, Path(*parts[:2]).as_posix())
+    if len(parts) < 4 or parts[2] != "tests" or not path.endswith(".rs"):
+        return None
+    target = path if len(parts) == 4 else Path(*parts[:4], "main.rs").as_posix()
+    if len(parts) > 4 and not (root / target).exists():
+        return None
+    return None if target in on_demand(root, Path(*parts[:2]).as_posix()) else target
 
 
 def changed_tests(root, coverage_map, changed):
@@ -95,7 +100,7 @@ def changed_tests(root, coverage_map, changed):
     regenerated it. That map gives each test file it lists to the source files
     the test file executes, and a test cannot kill a mutant of a file it does not
     execute, so only a test file that map does not list is still in doubt."""
-    tests = {p for p in changed if p.startswith(TESTS) and is_test_target(root, p)}
+    tests = {test_target(root, p) for p in changed if p.startswith(TESTS)} - {None}
     if COVERAGE_MAP.as_posix() in changed:
         tests -= set(coverage_map["test_files"])
     return tests
