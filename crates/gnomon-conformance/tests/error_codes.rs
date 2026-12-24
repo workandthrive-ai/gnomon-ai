@@ -1,5 +1,5 @@
 //! The error-code rule (#322): every stable code of the core is asserted by a
-//! conformance case, or is on [`UNREACHABLE_CODES`] with its reason. A new
+//! conformance case, or is on [`CODES_WITHOUT_A_CASE`] with its reason. A new
 //! code fails here until someone decides which way it goes, and a listed code
 //! that a case asserts fails too, so the list cannot go stale.
 
@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use gnomon::api::ErrorCode;
-use gnomon_conformance::{Expect, UNREACHABLE_CODES, cases_dir, load_cases, tokens_dir};
+use gnomon_conformance::{CODES_WITHOUT_A_CASE, Expect, cases_dir, load_cases, tokens_dir};
 
 /// The codes some step of some case, or of some token case, expects.
 fn asserted() -> BTreeSet<String> {
@@ -24,7 +24,7 @@ fn asserted() -> BTreeSet<String> {
 }
 
 fn listed() -> BTreeSet<&'static str> {
-    UNREACHABLE_CODES.iter().map(|(code, _)| *code).collect()
+    CODES_WITHOUT_A_CASE.iter().map(|(code, _)| *code).collect()
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn every_stable_code_is_asserted_by_a_case_or_is_listed() {
     assert_eq!(
         undecided,
         Vec::<&str>::new(),
-        "add a case that expects each code, or list it in UNREACHABLE_CODES with the reason"
+        "add a case that expects each code, or list it in CODES_WITHOUT_A_CASE with the reason"
     );
 }
 
@@ -52,7 +52,7 @@ fn no_listed_code_is_asserted_by_a_case() {
     assert_eq!(
         stale,
         Vec::<&str>::new(),
-        "a case expects each of these: take it off UNREACHABLE_CODES"
+        "a case expects each of these: take it off CODES_WITHOUT_A_CASE"
     );
 }
 
@@ -60,13 +60,13 @@ fn no_listed_code_is_asserted_by_a_case() {
 #[test]
 fn every_listed_code_is_a_stable_code_listed_once_with_a_reason() {
     let stable: BTreeSet<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
-    for (code, reason) in UNREACHABLE_CODES {
+    for (code, reason) in CODES_WITHOUT_A_CASE {
         assert!(stable.contains(code), "{code} is not a stable code");
         assert!(!reason.trim().is_empty(), "{code} has no reason");
     }
     assert_eq!(
         listed().len(),
-        UNREACHABLE_CODES.len(),
+        CODES_WITHOUT_A_CASE.len(),
         "a code is listed twice"
     );
 }

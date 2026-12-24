@@ -97,7 +97,7 @@
 //! # Error codes
 //!
 //! Every stable error code of the core is asserted by some step's `expect`,
-//! or is on [`UNREACHABLE_CODES`] with its reason. `tests/error_codes.rs`
+//! or is on [`CODES_WITHOUT_A_CASE`] with its reason. `tests/error_codes.rs`
 //! fails on a code that is neither, and on a listed code that a case asserts.
 //!
 //! # Token cases
@@ -192,10 +192,12 @@ pub const GRANT_ERASURE: &str = "erasure";
 /// case's `grants`.
 pub const GRANT_KIND_REGISTRATION: &str = "kind_registration";
 
-/// The stable error codes that no case asserts, each with why: no request a
-/// case can send makes every Surface return it. Every other stable code is
-/// asserted by a case (`tests/error_codes.rs` holds both).
-pub const UNREACHABLE_CODES: [(&str, &str); 8] = [
+/// The stable error codes that no conformance case asserts, each with the
+/// reason why. A Surface may still return a listed code: `tenant_required`,
+/// `conflict` and `rate_limited` are here because no case can set up what
+/// raises them. Every other stable code is asserted by a case
+/// (`tests/error_codes.rs` holds both).
+pub const CODES_WITHOUT_A_CASE: [(&str, &str); 8] = [
     (
         "schema_version",
         "only the check of the database's migration ledger raises it, and no Operation writes the \
@@ -212,8 +214,11 @@ pub const UNREACHABLE_CODES: [(&str, &str); 8] = [
     ),
     (
         "tenant_required",
-        "only a multi-tenant deployment raises it, for a caller whose claims bind no Tenant, and \
-         every case's caller carries the case's Tenant, which fills a Tenant left out of a request",
+        "a multi-tenant deployment returns it to a caller whose token carries no Tenant, in one \
+         request (`a_multi_tenant_caller_runs_in_its_tokens_tenant` in \
+         `crates/gnomon-server/tests/http.rs`), but no case can ask for a multi-tenant deployment, \
+         and the token cases, the only ones that can name a token with no Tenant, run with no \
+         database",
     ),
     (
         "stage_claim_lost",
@@ -222,7 +227,8 @@ pub const UNREACHABLE_CODES: [(&str, &str); 8] = [
     ),
     (
         "conflict",
-        "Postgres raises it only against a concurrent transaction, and a case runs one call at a \
+        "a write such as `retract_episode` returns it, on any Surface, once the Store's reruns \
+         after a conflict with a concurrent transaction run out, but a case runs one call at a \
          time",
     ),
     (
@@ -232,9 +238,11 @@ pub const UNREACHABLE_CODES: [(&str, &str); 8] = [
     ),
     (
         "rate_limited",
-        "the per-Tenant cap (#305, `[limits] tenant_calls`) has landed, but it is off unless set \
-         and counts only calls in flight, a case runs one call at a time, and the Rust API and the \
-         bindings have no limiter",
+        "HTTP and MCP return it when a Tenant has more `add_episode` and `maintain` calls in \
+         flight than its cap allows (#305, `[limits] tenant_calls`), as \
+         `a_refused_call_over_mcp_is_a_rate_limited_tool_error` and the HTTP tests beside it in \
+         `crates/gnomon-server/tests/tenant_calls.rs` assert, but no case can configure the cap or \
+         send concurrent calls",
     ),
 ];
 

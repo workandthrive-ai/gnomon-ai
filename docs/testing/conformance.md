@@ -106,8 +106,10 @@ configuration that points both chat roles at it.
 ## Error codes
 
 Every stable error code (`ErrorCode::ALL`) is asserted by some step's `expect`, or is on
-`UNREACHABLE_CODES` in `crates/gnomon-conformance/src/lib.rs`, which gives each code's reason: no
-request a case can send makes every Surface return it (#322). The tests in
+`CODES_WITHOUT_A_CASE` in `crates/gnomon-conformance/src/lib.rs`, the list of the stable codes that
+no conformance case asserts, each with the reason why (#322). A Surface may still return a listed
+code: `tenant_required`, `conflict` and `rate_limited` are on the list because no case can ask for a
+multi-tenant deployment, configure the per-Tenant cap or send concurrent calls. The tests in
 `crates/gnomon-conformance/tests/error_codes.rs` fail on a code that is neither, so a new code
 forces a decision, and on a listed code that a case asserts, so the list cannot go stale. They read
 `cases/` and `cases/tokens/` and need no database.
