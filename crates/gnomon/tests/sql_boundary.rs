@@ -587,9 +587,10 @@ async fn every_gnomon_table_has_rls_and_every_policy_but_the_erasers_and_the_cou
     }
 }
 
-/// An Erasure runs as `gnomon_eraser`. On a table with row-level security and
-/// no policy for that role, its delete removes no row and reports success, so
-/// every table with a Scope has one that covers reading and deleting (#543).
+/// An Erasure runs as `gnomon_eraser`. When no policy shows that role a row, a
+/// delete it is granted skips the row and reports success. So every table with
+/// a Scope has a policy that lets it read and delete every row of the Tenant,
+/// and no restrictive policy that narrows it (#543).
 #[tokio::test]
 async fn every_table_with_a_scope_has_an_eraser_policy() {
     let w = world().await;
@@ -602,13 +603,19 @@ async fn every_table_with_a_scope_has_an_eraser_policy() {
                                    where p.schemaname = n.nspname and p.tablename = c.relname
                                      and p.permissive = 'PERMISSIVE'
                                      and 'gnomon_eraser' = any (p.roles)
-                                     and p.cmd in ('ALL', needed))) = 2
+                                     and p.cmd in ('ALL', needed)
+                                     and p.qual = $1)
+                       and not exists (select from pg_policies p
+                                       where p.schemaname = n.nspname and p.tablename = c.relname
+                                         and p.permissive = 'RESTRICTIVE'
+                                         and p.roles && array['gnomon_eraser', 'public']::name[]
+                                         and p.cmd in ('ALL', needed))) = 2
              from pg_class c join pg_namespace n on n.oid = c.relnamespace
              where n.nspname = 'gnomon' and c.relkind in ('r', 'p')
                and exists (select from pg_attribute a
                            where a.attrelid = c.oid and a.attname = 'scope' and not a.attisdropped)
              order by 1",
-            &[],
+            &[(&TENANT_CONDITION, Type::TEXT)],
         )
         .await
         .unwrap();
@@ -620,7 +627,7 @@ async fn every_table_with_a_scope_has_an_eraser_policy() {
         .collect();
     assert!(
         missing.is_empty(),
-        "tables with a Scope and no eraser policy: {missing:?}"
+        "tables with a Scope and no eraser policy that reaches every row of the Tenant: {missing:?}"
     );
 }
 
