@@ -2535,6 +2535,96 @@ fn a_statement_another_could_save_is_not_held_before_one_none_could() {
     }
 }
 
+/// What counts as a statement that could save another, and which group goes
+/// first: the cases of `what_could_save_a_statement_that_stands_alone` in
+/// `crates/gnomon/tests/ranked_merge.rs`, which says what each is there for.
+/// Episode `i` makes the statement of step `i`, counted from 1.
+#[test]
+fn what_could_save_a_statement_that_stands_alone() {
+    let (end, start) = (state_end, state_start);
+    let cases = [
+        (
+            Rule::Ranked,
+            [(2, 16), (16, 24)],
+            4,
+            vec![
+                end(1, 4, 18),
+                end(2, 4, 8),
+                end(3, 4, 22),
+                start(4, 4, 18),
+                start(5, 20, 20),
+                Tx::RetractEpisode(3),
+                end(7, 15, 22),
+                end(8, 9, 10),
+            ],
+            2..10,
+        ),
+        (
+            Rule::Ranked,
+            [(16, 30), (8, 16)],
+            4,
+            vec![
+                start(1, 27, 14),
+                start(2, 27, 24),
+                start(3, 27, 10),
+                end(4, 27, 14),
+                end(5, 11, 12),
+                Tx::RetractEpisode(3),
+                start(7, 16, 10),
+                start(8, 22, 22),
+            ],
+            22..30,
+        ),
+        (
+            Rule::Ranked,
+            [(2, 16), (16, 21)],
+            2,
+            vec![
+                end(1, 3, 8),
+                end(2, 17, 28),
+                end(3, 27, 10),
+                end(4, 3, 22),
+                start(5, 3, 18),
+                Tx::RetractEpisode(2),
+            ],
+            2..10,
+        ),
+        (
+            Rule::LatestWins,
+            [(2, 16), (16, 24)],
+            0,
+            vec![
+                end(1, 5, 6),
+                end(2, 4, 22),
+                end(3, 4, 18),
+                start(4, 4, 16),
+                end(5, 20, 22),
+                Tx::RetractEpisode(3),
+                end(7, 8, 9),
+            ],
+            2..9,
+        ),
+    ];
+    for (i, (rule, [gold_over, platinum], high, steps, expected)) in cases.into_iter().enumerate() {
+        let (from, to) = platinum;
+        let write = write(0, 0, Some(from), Some(to), &[(Name, Some("platinum"))]);
+        let mut sequence = vec![gold(gold_over.0, gold_over.1), Tx::Writes(vec![write])];
+        sequence.extend(steps);
+        let mut episodes = vec![episode(0, 1, 0); 9];
+        // Case 4 raises no Episode: under latest-wins 0 names the writer.
+        episodes[high].authority = i64::from(high > 0);
+        let mut c = case(episodes, sequence);
+        c.rule = rule;
+        let s = stored(&c);
+        assert!(elaborate(&c).0.iter().all(|&a| a), "case {}", i + 1);
+        let none = Erased::default();
+        let days: Vec<Day> = (0..32)
+            .filter(|&d| !read_at(&c, &s, &none, c.sequence.len(), 0, d).is_empty())
+            .collect();
+        assert_eq!(days, expected.collect::<Vec<Day>>(), "case {}", i + 1);
+    }
+}
+
 /// An End of validity at day 5 borrows day 14, where platinum starts, as its
 /// end. A later statement moves day 14 to day 18, and another moves day 5 to
 /// day 16. Retracting the Episode of the first brings the borrowed day back, so

@@ -3072,6 +3072,129 @@ async fn a_statement_another_could_save_is_not_skipped_before_one_none_could() {
     }
 }
 
+/// What counts as a statement that could save another, and which group goes
+/// first. Days are of January 2024. In each case gold and platinum meet, a
+/// Retraction leaves C past every bound gold has, and D holds only if C is held
+/// first, which brings back the boundary that saves D.
+///
+/// 1. None of the statements about C saves it: an end on C's own day (Z), a
+///    start (G), platinum's end (E) and an end before C (A).
+/// 2. The same with the two sides exchanged.
+/// 3. The one end past C is of K, held already for standing alone.
+/// 4. Two groups could each be saved, and the lower goes first.
+#[tokio::test]
+async fn what_could_save_a_statement_that_stands_alone() {
+    use BoundSide::{End, Start};
+    let january = |day: i8| at(2024, 1, day);
+    // A statement's Authority, a day of the Version it names, its side and its
+    // instant, or the statement whose Episode is retracted, by its place.
+    let cases: [(&str, _, [(i8, i8); 2], &[Step], [(i8, i8); 2]); 4] = [
+        (
+            "what does not save a start",
+            MergeRule::Ranked,
+            [(2, 16), (16, 24)],
+            &[
+                Step::State(0, 4, End, 18),    // Z
+                Step::State(0, 4, End, 8),     // A
+                Step::State(0, 4, End, 22),    // B
+                Step::State(1, 4, Start, 18),  // C
+                Step::State(0, 20, Start, 20), // G
+                Step::Retract(2),
+                Step::State(0, 15, End, 22), // E
+                Step::State(0, 9, End, 10),  // D
+            ],
+            [(2, 8), (8, 10)],
+        ),
+        (
+            "what does not save an end",
+            MergeRule::Ranked,
+            [(16, 30), (8, 16)],
+            &[
+                Step::State(0, 27, Start, 14), // Z
+                Step::State(0, 27, Start, 24), // A
+                Step::State(0, 27, Start, 10), // B
+                Step::State(1, 27, End, 14),   // C
+                Step::State(0, 11, End, 12),   // G
+                Step::Retract(2),
+                Step::State(0, 16, Start, 10), // E
+                Step::State(0, 22, Start, 22), // D
+            ],
+            [(24, 30), (22, 24)],
+        ),
+        (
+            "a group held for standing alone saves none",
+            MergeRule::Ranked,
+            [(2, 16), (16, 21)],
+            &[
+                Step::State(0, 3, End, 8),    // A
+                Step::State(1, 17, End, 28),  // M
+                Step::State(0, 27, End, 10),  // D
+                Step::State(0, 3, End, 22),   // K
+                Step::State(0, 3, Start, 18), // C
+                Step::Retract(1),
+            ],
+            [(2, 8), (8, 10)],
+        ),
+        (
+            "the lower of two that could be saved",
+            MergeRule::Recency,
+            [(2, 16), (16, 24)],
+            &[
+                Step::State(0, 5, End, 6),    // A
+                Step::State(0, 4, End, 22),   // K
+                Step::State(0, 4, End, 18),   // B
+                Step::State(0, 4, Start, 16), // C
+                Step::State(0, 20, End, 22),  // E
+                Step::Retract(2),
+                Step::State(0, 8, End, 9), // D
+            ],
+            [(2, 6), (6, 9)],
+        ),
+    ];
+    for on in [On::Node, On::Edge] {
+        for (case, rule, [gold, platinum], steps, expected) in cases {
+            let w = World::meeting().await;
+            w.set_rule(on.kind(), rule).await.unwrap();
+            let l = w.episode(january(1), Some(0)).await;
+            let over = |(from, to)| ValidTime::between(january(from), january(to));
+            let s = w
+                .subject(on, l, over(gold), json!({ "plan": "gold" }))
+                .await;
+            w.write_to(s, l, over(platinum), json!({ "plan": "platinum" }))
+                .await;
+            let mut episodes = vec![];
+            for step in steps {
+                match *step {
+                    Step::State(authority, day, side, bound) => {
+                        let episode = w.episode(january(1), Some(authority)).await;
+                        episodes.push(episode);
+                        let version = w.read_at(s, january(day)).await.unwrap().id;
+                        w.state_on(s, version, episode, side, january(bound)).await;
+                    }
+                    Step::Retract(i) => {
+                        w.caller()
+                            .retract_episode(w.tenant, episodes[i])
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+            for (plan, (from, to)) in ["gold", "platinum"].into_iter().zip(expected) {
+                let version = w.read_at(s, january(from)).await.unwrap();
+                assert_eq!(version.values["plan"], plan, "{on:?}: {case}");
+                assert_eq!(version.valid_time, over((from, to)), "{on:?}: {case}");
+            }
+        }
+    }
+}
+
+/// A step of [`what_could_save_a_statement_that_stands_alone`].
+#[derive(Clone, Copy)]
+enum Step {
+    State(i32, i8, BoundSide, i8),
+    Retract(usize),
+}
+
 /// Between two latest-wins statements the later one is kept, whatever the
 /// Authority. A1 and A2 (Authority 9) end gold in March and April. B moves the
 /// end to September and C starts gold in June. Retracting B leaves A2's April,
