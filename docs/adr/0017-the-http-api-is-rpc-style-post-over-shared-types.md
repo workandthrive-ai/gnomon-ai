@@ -14,7 +14,7 @@ Each operation has one route, named after the method the bindings expose: `POST 
 
 ## One registry of Operations
 
-One registry in `gnomon::api` describes every Operation: its name, its request and response types, whether its route takes a user's token or a worker's (ADR-0018), its deadline class (ADR-0030) and the function that runs it. `api::call`, the HTTP API, the OpenAPI document and the MCP tool list read it. The bindings keep typed method lists that drift tests hold to it. MCP exposure is explicit per entry, so no Operation becomes a tool by default. We chose this because a list for each Surface let an Operation be added to one and left out of another, and the code still compiled.
+One registry in `gnomon::api` describes every Operation: its name, its request and response types, whether its route takes a user's token or a worker's (ADR-0018), its deadline class (ADR-0030) and the function that runs it. `api::call`, the HTTP API and the OpenAPI document read it, and an MCP tool call finds its Operation there. The bindings keep typed method lists that drift tests hold to it. The MCP server keeps a list of its tools that names each one, so no Operation becomes a tool by default (ADR-0019). We chose this because a list for each Surface let an Operation be added to one and left out of another, and the code still compiled.
 
 ## The server
 
@@ -45,6 +45,6 @@ It also holds `tenant_model_calls`, the most of the server's model call slots on
 
 ## Consequences
 
-- A route's name is part of the API. Adding an Operation adds a registry entry, and with it a route, and each binding adds its typed method. MCP exposes it only when its entry says so.
+- A route's name is part of the API. Adding an Operation adds a registry entry, and with it a route, and each binding adds its typed method. MCP exposes it only when the server's tool list names it.
 - The OpenAPI document is generated and checked in, and a test fails when the types change without it.
 - The conformance suite replays each case through the HTTP API with the same expected results as the core.

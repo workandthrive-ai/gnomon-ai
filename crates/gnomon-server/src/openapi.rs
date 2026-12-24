@@ -2,10 +2,10 @@
 //! [`PATH`] (ADR-0017).
 //!
 //! It is built from the registry, [`gnomon::api::REGISTRY`], and the
-//! schemars schemas of each operation's request and response types, so it cannot list a route the
-//! server does not serve. Every route has the problem details body as its
-//! `4XX` and `5XX` responses. A copy is checked in at
-//! `crates/gnomon-server/openapi.json`, and a test fails when the types
+//! schemars schemas of each operation's request and response types, so it
+//! cannot list a route the server does not serve. Every route has the
+//! problem details body as its `4XX` and `5XX` responses. A copy is checked
+//! in at `crates/gnomon-server/openapi.json`, and a test fails when the types
 //! change without it.
 
 use gnomon::api::{ErrorCode, REGISTRY};

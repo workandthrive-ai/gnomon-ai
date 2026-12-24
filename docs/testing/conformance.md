@@ -207,9 +207,9 @@ Pipeline has an embedder, so `context` reads by text alone.
 
 ## The OpenAPI document
 
-`gnomon_server::openapi` builds the OpenAPI 3.1 document from the route table, and the server serves
-it at `GET /v1/openapi.json` without a token. A copy is checked in at
-`crates/gnomon-server/openapi.json`. The unit test
+`gnomon_server::openapi` builds the OpenAPI 3.1 document from the Operation registry,
+`gnomon::api::REGISTRY`, and the server serves it at `GET /v1/openapi.json` without a token. A copy
+is checked in at `crates/gnomon-server/openapi.json`. The unit test
 `openapi::tests::the_checked_in_document_matches_the_types` fails when a request or response type
 changes without the copy, in both CI lanes. To accept a change, run
 `GNOMON_TEST_UPDATE_OPENAPI=1 cargo nextest run -p gnomon-server openapi` and commit the file.
