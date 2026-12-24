@@ -1,0 +1,12 @@
+# Read by .github/workflows/codeql.yml (ADR-0020).
+#
+# Test code is not scanned. Its assertion messages print fixtures and database
+# errors, which the Rust queries read as sensitive data written to a log, and a
+# test only runs on a developer's machine and in CI. Every alert from the
+# default setup in a tests directory was of that kind. Code that ships is still
+# scanned: crates/*/src, the Python client and the workflows.
+name: gnomon CodeQL configuration
+
+paths-ignore:
+  - "**/tests/**"
+  - "scripts/test_*.py"
