@@ -1,10 +1,10 @@
 //! Seam 1, Summaries and Communities (ADR-0003, ADR-0014, ADR-0015,
-//! `0003_reads_and_writes.sql`), through the Rust core's Store API against real Postgres:
-//! writing and reading a Summary of a Node and a Community of Nodes with
-//! their Citations, regenerating one by closing the old row, the one-Scope
+//! `0003_reads_and_writes.sql`), through the Rust core's Store API against real
+//! Postgres: writing and reading a Summary of a Node and a Community of Nodes
+//! with their Citations, regenerating one by closing the old row, the one-Scope
 //! rule, Tenant and Scope isolation, and Erasure of an Episode, a Node and a
-//! Scope. The adversarial cases live in sql_boundary/summaries.rs, and the no-residue
-//! test in erase_episode.rs covers all five tables.
+//! Scope. The adversarial cases live in sql_boundary/summaries.rs, and the
+//! no-residue test in erase_episode.rs covers all five tables.
 
 #![allow(clippy::unwrap_used)]
 

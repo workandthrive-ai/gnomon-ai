@@ -213,7 +213,7 @@ pub async fn nodes() -> Nodes {
     }
 }
 
-pub const WRITE_NODE: &str =
+const WRITE_NODE: &str =
     "select status from gnomon.write_node($1, $2, $3, null, null, null, null, $4, null)";
 
 pub async fn write_node(
