@@ -589,3 +589,37 @@ async fn the_two_trust_sets_are_refused_on_each_others_routes() {
         assert_eq!(reply.body["code"], "invalid_request");
     }
 }
+
+/// Every entry of the registry is served on `POST /v1/<name>`, takes a token
+/// of the trust set its route names and refuses one of the other (ADR-0018).
+/// The body is one no request type reads, so a call that passes the gate is
+/// refused before the database is reached.
+#[tokio::test]
+async fn every_registry_entry_is_served_on_its_route() {
+    const UNREADABLE: &str = r#"{"no_such_field": 1}"#;
+    Capture::install();
+    let server = Running::without_database().await;
+    let tenant = support::tenant().to_string();
+    let worker = server.worker_token(&tenant, "support");
+    let user = server.token(&tenant, &["support"]);
+    for operation in gnomon::api::REGISTRY {
+        let name = operation.name;
+        let (own, other) = match operation.route {
+            Route::Queue => (&worker, &user),
+            _ => (&user, &worker),
+        };
+
+        let served = server.post(name, Some(own), UNREADABLE).await;
+        assert_eq!(served.status, 400, "{name}: {}", served.body);
+        assert_eq!(served.body["code"], "invalid_request", "{name}");
+        let detail = served.body["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("unknown field `no_such_field`"),
+            "{name}: {detail}"
+        );
+
+        let refused = server.post(name, Some(other), UNREADABLE).await;
+        assert_eq!(refused.status, 401, "{name}: {}", refused.body);
+        assert_eq!(refused.body["code"], "unauthenticated", "{name}");
+    }
+}

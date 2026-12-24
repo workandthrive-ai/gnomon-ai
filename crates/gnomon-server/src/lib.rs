@@ -4,7 +4,8 @@
 //! # The HTTP API
 //!
 //! Each operation is one route, `POST /v1/<operation>`, named after the
-//! method the bindings expose ([`OPERATIONS`]). The body is the operation's
+//! method the bindings expose ([`OPERATIONS`], which is the registry,
+//! [`gnomon::api::REGISTRY`]). The body is the operation's
 //! request type from [`gnomon::api`] as JSON, and a `200` answer's body is
 //! its response type. A request goes through these steps, in this order:
 //!
@@ -127,9 +128,10 @@ pub mod problem;
 mod serve;
 pub mod telemetry;
 
-pub use app::{App, DeadlineClass, StartError};
+pub use app::{App, StartError};
+pub use gnomon::api::{DeadlineClass, Operation, REGISTRY as OPERATIONS};
 pub use health::{DatabaseState, Readiness};
-pub use http::{OPERATIONS, Operation, router};
+pub use http::router;
 pub use limits::{Identity, Permit, RateLimiter, TenantCalls, Unlimited, Verdict, VerdictFuture};
 pub use mcp::serve_stdio;
 pub use serve::{Components, ServeError, serve};

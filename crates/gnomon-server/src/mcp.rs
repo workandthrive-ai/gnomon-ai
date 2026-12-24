@@ -67,7 +67,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use gnomon::Caller;
-use gnomon::api::{self, ApiError, ErrorCode};
+use gnomon::api::{self, ApiError, ErrorCode, Operation};
 use gnomon::auth::{AuthError, Route, Verified};
 use gnomon::config::AllowedOrigin;
 use rmcp::model::{
@@ -84,8 +84,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::{Body, DeadlineClass, Handler, Token};
-use crate::http::{OPERATIONS, Operation, bearer, read};
+use crate::app::{Body, Handler, Token};
+use crate::http::{bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
 
@@ -458,8 +458,8 @@ impl Tools {
     }
 }
 
-/// One call of an MCP tool: the Operation of the HTTP API's table it
-/// runs, as the gate's [`Handler`].
+/// One call of an MCP tool: the registry entry of the Operation it runs, as
+/// the gate's [`Handler`].
 struct ToolCall<'t> {
     tools: &'t Tools,
     operation: &'static Operation,
@@ -468,13 +468,8 @@ struct ToolCall<'t> {
 impl Handler for ToolCall<'_> {
     type Output = CallToolResult;
 
-    fn name(&self) -> &'static str {
-        self.operation.name
-    }
-
-    /// The class of the Operation the tool runs.
-    fn deadline(&self) -> DeadlineClass {
-        self.operation.deadline
+    fn operation(&self) -> &Operation {
+        self.operation
     }
 
     /// Runs the operation and returns its answer as structured content.
@@ -507,7 +502,7 @@ impl Handler for ToolCall<'_> {
                 request.wait = !self.tools.worker_claims(request.tenant, &request.scope);
                 structured(api::add_episode(&app.pipeline, caller, &request).await?)
             }
-            _ => structured(self.operation.run(app, caller, body).await?),
+            _ => structured(self.operation.run(&app.pipeline, caller, body).await?),
         })
     }
 }
@@ -537,9 +532,7 @@ impl ServerHandler for Tools {
     ) -> Result<CallToolResponse, ErrorData> {
         // A tool the list leaves out, `erase_episode` with the switch off
         // among them, is refused as one that does not exist.
-        let operation = OPERATIONS
-            .iter()
-            .find(|operation| operation.name == request.name)
+        let operation = Operation::named(&request.name)
             .filter(|_| self.list.iter().any(|tool| tool.name == request.name));
         let Some(operation) = operation else {
             return Err(ErrorData::invalid_params(

@@ -14,12 +14,14 @@
 //!
 //! A route or tool is named by its operation: [`ADD_EPISODE`], [`CONTEXT`],
 //! [`GET_AS_OF`], the Store operations of [`store`] and the Pipeline
-//! operations of [`pipeline`]. A new operation adds a name, a request and a
-//! response.
+//! operations of [`pipeline`]. A new operation adds a name, a request, a
+//! response and an entry of [`REGISTRY`].
 
+mod operations;
 mod pipeline;
 mod store;
 
+pub use operations::*;
 pub use pipeline::*;
 pub use store::*;
 
@@ -776,29 +778,6 @@ pub async fn context(
     })
 }
 
-/// Every operation, in the order the bindings document them: the Pipeline
-/// calls first, then the Store calls beside them (ADR-0016).
-pub const OPERATIONS: [&str; 18] = [
-    ADD_EPISODE,
-    MAINTAIN,
-    CONTEXT,
-    RUN_QUEUE,
-    COUNT_DUE,
-    GET_AS_OF,
-    TRAVERSE,
-    SEARCH,
-    CITATIONS,
-    LIST_NODE_EPISODES,
-    RETRACT_EPISODE,
-    ERASE_EPISODE,
-    ERASE_NODE,
-    ERASE_EDGE,
-    ERASE_SCOPE,
-    REGISTER_KIND,
-    READ_KIND,
-    KIND_SCHEMAS,
-];
-
 /// Puts `tenant` in a request body that leaves its Tenant out: one with no
 /// `tenant` key, or a `null` one. A body that names a Tenant keeps it, and
 /// a body that is not an object is left for the request type to refuse.
@@ -823,59 +802,32 @@ pub fn fill_tenant(request: &mut serde_json::Value, tenant: Option<TenantId>) {
 /// JSON body its route takes, and returns the JSON body the route returns.
 ///
 /// A surface that carries requests as JSON, such as a binding, calls this
-/// in place of matching on the name itself. A body that leaves the Tenant
-/// out runs in the Tenant the caller's claims bind
-/// ([`Caller::claimed_tenant`]), as it does over HTTP ([`fill_tenant`]). A
-/// body the request type refuses, and a name that is not one of
-/// [`OPERATIONS`], are [`ApiError::InvalidRequest`], as the server answers
-/// them.
+/// in place of matching on the name itself. It finds the name in
+/// [`REGISTRY`]. A body that leaves the Tenant out runs in the Tenant the
+/// caller's claims bind ([`Caller::claimed_tenant`]), as it does over HTTP
+/// ([`fill_tenant`]). A body the request type refuses, and a name that is
+/// not one of [`OPERATIONS`], are [`ApiError::InvalidRequest`], as the
+/// server answers them.
 pub async fn call(
     pipeline: &Pipeline,
     caller: &Caller<'_>,
     operation: &str,
     mut request: serde_json::Value,
 ) -> Result<serde_json::Value, ApiError> {
-    fill_tenant(&mut request, caller.claimed_tenant());
-    macro_rules! run {
-        ($f:path, $($before:expr),*) => {{
-            let request = serde_json::from_value(request)
-                .map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
-            serde_json::to_value($f($($before,)* &request).await?)
-        }};
-    }
-    let (p, c) = (pipeline, caller);
-    let body = match operation {
-        ADD_EPISODE => run!(add_episode, p, c),
-        MAINTAIN => run!(maintain, p, c),
-        CONTEXT => run!(context, p, c),
-        RUN_QUEUE => run!(run_queue, p, c),
-        COUNT_DUE => run!(count_due, c),
-        GET_AS_OF => run!(get_as_of, c),
-        TRAVERSE => run!(traverse, c),
-        SEARCH => run!(search, c),
-        CITATIONS => run!(citations, c),
-        LIST_NODE_EPISODES => run!(list_node_episodes, c),
-        RETRACT_EPISODE => run!(retract_episode, c),
-        ERASE_EPISODE => run!(erase_episode, c),
-        ERASE_NODE => run!(erase_node, c),
-        ERASE_EDGE => run!(erase_edge, c),
-        ERASE_SCOPE => run!(erase_scope, c),
-        REGISTER_KIND => run!(register_kind, c),
-        READ_KIND => run!(read_kind, c),
-        KIND_SCHEMAS => run!(kind_schemas, c),
-        other => {
-            return Err(ApiError::InvalidRequest(format!(
-                "there is no operation {other}"
-            )));
-        }
+    let Some(entry) = Operation::named(operation) else {
+        return Err(ApiError::InvalidRequest(format!(
+            "there is no operation {operation}"
+        )));
     };
-    Ok(body.expect("a response serializes"))
+    fill_tenant(&mut request, caller.claimed_tenant());
+    entry.run(pipeline, caller, request).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::DatabaseError;
+    use crate::auth::Route;
 
     #[test]
     fn a_context_request_needs_only_a_query() {
@@ -912,19 +864,119 @@ mod tests {
         )
     }
 
+    /// The documented order, Pipeline calls first (ADR-0016). The literal is
+    /// the list a client sees, so a dropped, added or moved entry fails here.
+    #[test]
+    fn the_registry_declares_every_operation_in_the_documented_order() {
+        let registry: Vec<&str> = REGISTRY.iter().map(|o| o.name).collect();
+        assert_eq!(
+            registry,
+            [
+                "add_episode",
+                "maintain",
+                "context",
+                "run_queue",
+                "count_due",
+                "get_as_of",
+                "traverse",
+                "search",
+                "citations",
+                "list_node_episodes",
+                "retract_episode",
+                "erase_episode",
+                "erase_node",
+                "erase_edge",
+                "erase_scope",
+                "register_kind",
+                "read_kind",
+                "kind_schemas",
+            ]
+        );
+        assert_eq!(OPERATIONS.as_slice(), registry);
+    }
+
+    /// The queue routes take a worker token and every other route a user's
+    /// (ADR-0018).
+    #[test]
+    fn only_the_queue_operations_take_a_worker_token() {
+        for operation in REGISTRY {
+            let route = match operation.name {
+                RUN_QUEUE | COUNT_DUE => Route::Queue,
+                _ => Route::Api,
+            };
+            assert_eq!(operation.route, route, "{}", operation.name);
+        }
+    }
+
+    /// The classes the spec names (#281, ADR-0030). An entry has to name
+    /// one to compile, and this says which.
+    #[test]
+    fn each_operation_has_the_deadline_class_the_spec_gives_it() {
+        let in_class = |class| {
+            let mut names: Vec<_> = REGISTRY
+                .iter()
+                .filter(|operation| operation.deadline == class)
+                .map(|operation| operation.name)
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(
+            in_class(DeadlineClass::ExemptOwnDeadline),
+            [MAINTAIN, RUN_QUEUE]
+        );
+        assert_eq!(
+            in_class(DeadlineClass::ExemptForNow),
+            [
+                ADD_EPISODE,
+                ERASE_EDGE,
+                ERASE_EPISODE,
+                ERASE_NODE,
+                ERASE_SCOPE
+            ]
+        );
+        assert_eq!(
+            in_class(DeadlineClass::Bounded),
+            [
+                CITATIONS,
+                CONTEXT,
+                COUNT_DUE,
+                GET_AS_OF,
+                KIND_SCHEMAS,
+                LIST_NODE_EPISODES,
+                READ_KIND,
+                REGISTER_KIND,
+                RETRACT_EPISODE,
+                SEARCH,
+                TRAVERSE
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn call_refuses_an_unknown_operation_and_an_unreadable_body() {
         let (store, pipeline) = unreachable().await;
         let caller = store.as_user(serde_json::Map::new());
         let unknown = call(&pipeline, &caller, "drop_tables", serde_json::json!({})).await;
-        assert_eq!(unknown.unwrap_err().code(), ErrorCode::InvalidRequest);
-        for operation in OPERATIONS {
+        let unknown = unknown.unwrap_err();
+        assert_eq!(unknown.code(), ErrorCode::InvalidRequest);
+        assert_eq!(
+            unknown.to_string(),
+            "invalid request: there is no operation drop_tables"
+        );
+        for operation in REGISTRY {
+            let name = operation.name;
             let body = serde_json::json!({ "no_such_field": 1 });
-            let refused = call(&pipeline, &caller, operation, body).await;
+            let refused = operation.run(&pipeline, &caller, body.clone()).await;
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::InvalidRequest, "{name}");
+            // `call` reaches this entry's runner and no other: the refusal
+            // names the fields of this entry's request type.
+            let by_name = call(&pipeline, &caller, name, body).await;
             assert_eq!(
-                refused.unwrap_err().code(),
-                ErrorCode::InvalidRequest,
-                "{operation}"
+                by_name.unwrap_err().to_string(),
+                refused.to_string(),
+                "{name}"
             );
         }
     }
