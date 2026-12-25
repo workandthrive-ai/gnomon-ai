@@ -1324,14 +1324,14 @@ impl Caller<'_> {
     }
 
     /// The gaps of the Versions `episode` cites in `scope`: the Edge Versions
-    /// with no Sentence, but those of `different_from` Edges, then the texts of those Versions that have no
-    /// embedding, at most `limit` of each kind. The Pipeline's Sentence and
-    /// embeddings stages repair these, so a backlog elsewhere in the Scope
-    /// costs an `add_episode` call nothing. An Edge stated with no property
-    /// value cites its Episode under `holds`, so it is among them. A Summary
-    /// or a Community is never an Episode's, so the listing holds none. The
-    /// order and the names of the gaps are those of
-    /// [`list_gaps`](Self::list_gaps).
+    /// with no Sentence, except those of `different_from` Edges, then the
+    /// texts of those Versions that have no embedding, at most `limit` of
+    /// each kind. The Pipeline's Sentence and embeddings stages repair these,
+    /// so a backlog elsewhere in the Scope costs an `add_episode` call
+    /// nothing. An Edge stated with no property value cites its Episode under
+    /// `holds`, so it is among them. A Summary or a Community is never an
+    /// Episode's, so the listing holds none. The order and the names of the
+    /// gaps are those of [`list_gaps`](Self::list_gaps).
     ///
     /// A Scope the caller cannot see fails with [`Error::InvalidWrite`], and
     /// a `limit` below 1 with [`Error::Database`] and SQLSTATE 22023.

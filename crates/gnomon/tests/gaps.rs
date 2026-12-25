@@ -1361,3 +1361,84 @@ async fn a_different_from_edge_with_no_sentence_is_listed_by_neither_listing() {
         vec![differs]
     );
 }
+
+/// Asserts that each listing, asked for 10 gaps of each kind, gives `listed`
+/// Sentence gaps and looks up at most `lookups` Edges, each by its key.
+async fn assert_edges_looked_up(w: &World, episode: EpisodeId, listed: i64, lookups: i64) {
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
+        (&w.tenant.0, Type::UUID),
+        (&SCOPE, Type::TEXT),
+        (&episode.0, Type::UUID),
+    ];
+    for (call, params) in [
+        (
+            "gnomon.list_gaps($1, $2, null, null, null, 10)",
+            &params[..2],
+        ),
+        ("gnomon.list_episode_gaps($1, $2, $3, 10)", &params[..]),
+    ] {
+        let sql = format!("select count(*) from {call} where kind = 'sentence'");
+        let reads = support::texts::reads_of_call(w, "gnomon.edge", &sql, params).await;
+        for (setting, r, count) in reads {
+            assert_eq!(count, listed, "with {setting:?}, {call}");
+            assert!(
+                r.sequential_scans == 0 && r.index_scans <= lookups && r.index_entries <= lookups,
+                "with {setting:?}, {call} may look up {lookups} Edges and read gnomon.edge by {r:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_kind_of_an_edge_is_looked_up_only_for_a_version_that_may_be_listed() {
+    // 1,000 Edge Versions have a Sentence. Of the two that have none, one is
+    // of a `different_from` Edge, so one gap is listed for two lookups.
+    let w = World::new().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, SCOPE, 1_000).await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let a = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "a" }))
+        .await;
+    let b = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "b" }))
+        .await;
+    for kind in ["different_from", "same_as"] {
+        w.caller()
+            .create_edge(
+                &NewEdge {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: kind.into(),
+                    source: a,
+                    target: b,
+                },
+                &Patch::new(f, ValidTime::UNKNOWN, serde_json::Map::new()),
+            )
+            .await
+            .unwrap();
+    }
+    assert_edges_looked_up(&w, f, 1, 2).await;
+
+    // With no Sentence at all, a page still looks up no Edge past its last.
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         delete from gnomon.sentence",
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property,
+                                      episode_reference_time, episode_recorded_at)
+         select v.tenant_id, v.scope, v.id, e.id, 'holds', e.reference_time, e.recorded_at
+         from gnomon.version v, gnomon.episode e
+         where v.edge_id is not null and e.id = $1
+           and not exists (select from gnomon.citation c where c.version_id = v.id)",
+        &[(&f.0, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_edges_looked_up(&w, f, 10, 11).await;
+}

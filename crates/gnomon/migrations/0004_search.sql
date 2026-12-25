@@ -569,12 +569,7 @@
 --   sentence    An Edge Version, open or closed, with no Sentence, of any
 --               Edge Kind but `different_from`, whose Edges get none
 --               (ADR-0012). A Search at a past known-at instant reaches
---               closed Versions, so they are repaired too. The Edge is read
---               by a plain `not exists`, not a fenced lookup, so the planner
---               reads it after the Sentence. For a page of 200 over 100,000
---               Edge Versions, 1,000 without a Sentence, that was 399 Edges
---               by primary key in 47 ms. With `offset 0` inside it, it read
---               the Edge of every Version walked: 39,911 in 157 ms.
+--               closed Versions, so they are repaired too.
 --   embedding   A text of the Scope with no bits, listed once however many
 --               rows have it, with its hash and the text itself. It is the
 --               text to embed of a search text, open or closed, or a current
@@ -2957,6 +2952,13 @@ create function gnomon.store_sentence(
 -- at most `p_limit`. A null token starts at the first gap. A missing
 -- embedding has the hash of the text to embed, `text_hash`, and that text,
 -- `embed_text`, and no ID. Every other kind has an ID and neither of those.
+--
+-- The Edge Kind of a `sentence` gap is looked up before the limit, so a
+-- `different_from` Edge takes no place on a page. It is looked up only for
+-- the Versions with no Sentence, and only until the page is full. Without the
+-- `offset 0` of the Edge's subquery, the planner may read every Edge of the
+-- Scope. Without the inner `order by`, a page looks up the Edge of every
+-- Version with no Sentence. `gnomon.list_episode_gaps` does the same.
 create function gnomon.list_gaps(
   p_tenant_id uuid,
   p_scope text,
@@ -3006,20 +3008,28 @@ create function gnomon.list_gaps(
       with page as materialized (
         select g.*
         from (
-          (select 1 as ord, v.id, ''::text as hash, v.edge_id
-           from gnomon.version v
-           where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
-             and not exists (select from gnomon.sentence s
-                             where s.tenant_id = v.tenant_id and s.scope = v.scope
-                               and s.version_id = v.id)
-             and not exists (select from gnomon.gap_failure f
-                             where f.tenant_id = v.tenant_id and f.scope = v.scope
-                               and f.version_id = v.id)
-             and not exists (select from gnomon.edge e
-                             where e.tenant_id = v.tenant_id and e.id = v.edge_id
-                               and e.kind = 'different_from')
-             and (v_after < 1 or v_after = 1 and v.id > v_id)
-           order by v.id
+          (select 1 as ord, u.id, ''::text as hash, u.edge_id
+           from (
+             select v.tenant_id, v.id, v.edge_id
+             from gnomon.version v
+             where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
+               and not exists (select from gnomon.sentence s
+                               where s.tenant_id = v.tenant_id and s.scope = v.scope
+                                 and s.version_id = v.id)
+               and not exists (select from gnomon.gap_failure f
+                               where f.tenant_id = v.tenant_id and f.scope = v.scope
+                                 and f.version_id = v.id)
+               and (v_after < 1 or v_after = 1 and v.id > v_id)
+             order by v.id
+             offset 0
+           ) u
+           cross join lateral (
+             select from gnomon.edge e
+             where e.tenant_id = u.tenant_id and e.id = u.edge_id
+               and e.kind <> 'different_from'
+             offset 0
+           ) sentenced
+           order by u.id
            limit p_limit)
           union all
           (select 2, null, m.text_hash, null
@@ -3166,20 +3176,28 @@ create function gnomon.list_episode_gaps(
       page as materialized (
         select g.*
         from (
-          (select 1 as ord, v.id, ''::text as hash, v.edge_id
-           from gnomon.version v
-           where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
-             and v.id in (select version_id from cited)
-             and not exists (select from gnomon.sentence s
-                             where s.tenant_id = v.tenant_id and s.scope = v.scope
-                               and s.version_id = v.id)
-             and not exists (select from gnomon.gap_failure f
-                             where f.tenant_id = v.tenant_id and f.scope = v.scope
-                               and f.version_id = v.id)
-             and not exists (select from gnomon.edge e
-                             where e.tenant_id = v.tenant_id and e.id = v.edge_id
-                               and e.kind = 'different_from')
-           order by v.id
+          (select 1 as ord, u.id, ''::text as hash, u.edge_id
+           from (
+             select v.tenant_id, v.id, v.edge_id
+             from gnomon.version v
+             where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
+               and v.id in (select version_id from cited)
+               and not exists (select from gnomon.sentence s
+                               where s.tenant_id = v.tenant_id and s.scope = v.scope
+                                 and s.version_id = v.id)
+               and not exists (select from gnomon.gap_failure f
+                               where f.tenant_id = v.tenant_id and f.scope = v.scope
+                                 and f.version_id = v.id)
+             order by v.id
+             offset 0
+           ) u
+           cross join lateral (
+             select from gnomon.edge e
+             where e.tenant_id = u.tenant_id and e.id = u.edge_id
+               and e.kind <> 'different_from'
+             offset 0
+           ) sentenced
+           order by u.id
            limit p_limit)
           union all
           (select 2, null, m.text_hash, null

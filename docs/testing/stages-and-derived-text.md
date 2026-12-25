@@ -88,4 +88,7 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   lookup. `list_episode_gaps`, the listing the Sentence and embeddings stages read, names only the
   Edge Versions without a Sentence and the missing embeddings of the Versions one Episode cites,
   never those of another Episode, with the limit applied to each kind, and it refuses a Scope and
-  a limit as `list_gaps` does.
+  a limit as `list_gaps` does. A plan test loads 1,000 Edge Versions with a Sentence beside two
+  without, one of them of a `different_from` Edge, and each listing looks up two Edges at most, by
+  their keys, with nested loops on and off. With every Sentence deleted, a page of 10 looks up at
+  most 11 Edges.
