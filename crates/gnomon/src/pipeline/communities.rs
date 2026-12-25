@@ -37,9 +37,9 @@
 //! passes it with each Community (ADR-0054). Once an Erasure has reached the
 //! Scope, the Store refuses a group's writes, and the group's transaction
 //! commits nothing. The refresh then reads the count and the graph again and
-//! decides again, so a group it has committed costs no further model call, as
-//! often as a conflict runs a transaction again. Past that the groups still to
-//! be written are left for the next refresh.
+//! decides again, as often as a conflict runs a transaction again. A group it
+//! has committed is found up to date and costs no further model call. Past
+//! that bound the groups still to be written are left for the next refresh.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -417,8 +417,9 @@ impl Pipeline {
         };
         let mut out = CommunityRefresh::default();
         let mut reruns = Reruns::new(&self.timing);
-        // What any reading of this run wrote, by members. A later reading
-        // finds it as it was written, and the report still says so.
+        // What any reading of this run wrote, by members. While it still
+        // stands, a later reading finds it stored, and the report says that
+        // this run wrote it.
         let mut written: HashMap<Vec<NodeId>, CommunityId> = HashMap::new();
         // Whether no rerun is left, so no further group of this reading can
         // be written.
@@ -452,10 +453,22 @@ impl Pipeline {
                     ended: Vec::new(),
                 });
                 out.ended.extend(settled.ended);
-                for (n, outcome) in settled.outcomes {
-                    let members: Vec<NodeId> = plan.candidates[n].members.iter().copied().collect();
-                    if let CommunityOutcome::Written(id) = outcome {
-                        written.insert(members.clone(), id);
+                for (n, mut outcome) in settled.outcomes {
+                    let candidate = &plan.candidates[n];
+                    let members: Vec<NodeId> = candidate.members.iter().copied().collect();
+                    match outcome {
+                        CommunityOutcome::Written(id) => {
+                            written.insert(members.clone(), id);
+                        }
+                        CommunityOutcome::Fresh | CommunityOutcome::Deferred { .. } => {
+                            let stands = candidate.matched.map(|s| plan.stored[s].id);
+                            if let Some(id) = stands
+                                && written.get(&members) == Some(&id)
+                            {
+                                outcome = CommunityOutcome::Written(id);
+                            }
+                        }
+                        _ => {}
                     }
                     reports.push(CommunityReport { members, outcome });
                 }
@@ -464,13 +477,6 @@ impl Pipeline {
                 break reports;
             }
         };
-        for report in &mut reports {
-            if let (CommunityOutcome::Fresh | CommunityOutcome::Deferred { .. }, Some(&id)) =
-                (&report.outcome, written.get(&report.members))
-            {
-                report.outcome = CommunityOutcome::Written(id);
-            }
-        }
         reports.sort_by_key(|r| r.members[0]);
         out.communities = reports;
         out.usage = metered.usage();

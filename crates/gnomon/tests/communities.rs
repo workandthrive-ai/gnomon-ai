@@ -24,6 +24,7 @@ use gnomon::{
 };
 use serde_json::{Value, json};
 use support::erasure::{ALL_SCOPES, SCOPE, World, at, values};
+use tokio::sync::Notify;
 
 const BILLING: &str = "billing";
 
@@ -1381,4 +1382,145 @@ async fn an_end_of_a_community_an_erasure_removed_first_is_read_again() {
     assert_eq!(refreshed.ended, [], "{refreshed:?}");
     assert_eq!(refreshed.communities, [], "{refreshed:?}");
     assert_eq!(current(&w, SCOPE).await.len(), 0);
+}
+
+/// A `Script` whose call number `at` waits until the test has done something.
+struct Stopping {
+    script: Arc<Script>,
+    at: usize,
+    reached: Notify,
+    go: Notify,
+}
+
+impl ModelClient for Stopping {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        let reply = self.script.complete(request);
+        let stops = self.script.calls() == self.at;
+        Box::pin(async move {
+            if stops {
+                self.reached.notify_one();
+                self.go.notified().await;
+            }
+            reply.await
+        })
+    }
+}
+
+/// Refreshes the Communities with `detector`, or the default one, and runs
+/// `during` while the model call number `at` of `script` is under way.
+async fn refresh_during(
+    w: &World,
+    script: &Arc<Script>,
+    detector: Option<Arc<Fixed>>,
+    at: usize,
+    during: impl Future<Output = ()>,
+) -> gnomon::pipeline::CommunityRefresh {
+    let model = Arc::new(Stopping {
+        script: script.clone(),
+        at,
+        reached: Notify::new(),
+        go: Notify::new(),
+    });
+    let models = Models::new(model.clone(), model.clone());
+    let mut p = Pipeline::new(models, gnomon::pipeline::Ontology::default());
+    if let Some(detector) = detector {
+        p = p.with_community_detector(Arc::new(detector));
+    }
+    let meanwhile = async {
+        model.reached.notified().await;
+        during.await;
+        model.go.notify_one();
+    };
+    let both = async { tokio::join!(refresh(&p, w, SCOPE), meanwhile) };
+    tokio::time::timeout(Duration::from_secs(60), both)
+        .await
+        .expect("the refresh made the call")
+        .0
+}
+
+/// An Erasure during the second call of a linked group of two refuses the
+/// group, and both of its Communities are generated again (ADR-0054).
+#[tokio::test]
+async fn a_linked_group_an_erasure_refuses_is_generated_again_whole() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let unrelated = w.episode(at(2024, 1, 2), None).await;
+    let a = clique(&w, ep, "a", 6).await;
+    refresh(&pipeline(&Script::new()), &w, SCOPE).await;
+    let first = current(&w, SCOPE).await.remove(0);
+    // Two halves of the stored Community, so the three are one linked group.
+    let detector = Fixed::new(vec![a[..3].to_vec(), a[3..].to_vec()]);
+    let script = Script::new();
+
+    let r = refresh_during(&w, &script, Some(detector), 2, async {
+        w.erase(unrelated).await;
+    })
+    .await;
+
+    for n in [a[0], a[3]] {
+        assert!(
+            matches!(r.outcome_of(n), Some(CommunityOutcome::Written(_))),
+            "{r:?}"
+        );
+    }
+    assert_eq!(r.ended, [first.id], "{r:?}");
+    let inputs = script.inputs();
+    assert_eq!(inputs.len(), 4, "{inputs:?}");
+    assert_eq!(
+        inputs[..2],
+        inputs[2..],
+        "the group is asked for again whole"
+    );
+    assert_eq!(current(&w, SCOPE).await.len(), 2);
+    assert_eq!(count(&w, "select count(*) from gnomon.community").await, 3);
+}
+
+/// A group a refresh committed before another was refused is found as it was
+/// written, costs no second call and is reported as written. One that another
+/// writer replaced meanwhile is reported as it stands.
+#[tokio::test]
+async fn a_group_committed_before_a_refusal_is_reported_as_it_stands() {
+    for replaced in [false, true] {
+        let w = World::new().await;
+        let ep = w.episode(at(2024, 1, 1), None).await;
+        let unrelated = w.episode(at(2024, 1, 2), None).await;
+        clique(&w, ep, "a", 3).await;
+        clique(&w, ep, "b", 3).await;
+        let script = Script::new();
+        let committed = Mutex::new(None);
+
+        let r = refresh_during(&w, &script, None, 2, async {
+            let held = current(&w, SCOPE).await;
+            assert_eq!(held.len(), 1, "one group is committed");
+            w.erase(unrelated).await;
+            if replaced {
+                let again = NewCommunity {
+                    scope: Scope::new(SCOPE),
+                    replaces: vec![held[0].id],
+                    inherits: Some(held[0].id),
+                    members: held[0].members.clone(),
+                    content: "By hand".into(),
+                    as_of_valid: now(),
+                    citations: vec![DerivedCitation::of(ep)],
+                };
+                w.write_community(&w.seeing(ALL_SCOPES), &again)
+                    .await
+                    .unwrap();
+            }
+            *committed.lock().unwrap() = Some(held[0].clone());
+        })
+        .await;
+
+        assert_eq!(script.calls(), 3, "the committed group costs one call");
+        let committed = committed.lock().unwrap().take().unwrap();
+        let outcome = r.outcome_of(committed.members[0]).unwrap();
+        let expected = if replaced {
+            CommunityOutcome::Fresh
+        } else {
+            CommunityOutcome::Written(committed.id)
+        };
+        assert_eq!(*outcome, expected, "replaced: {replaced}: {r:?}");
+        assert_eq!(r.communities.len(), 2, "{r:?}");
+        assert_eq!(current(&w, SCOPE).await.len(), 2);
+    }
 }
