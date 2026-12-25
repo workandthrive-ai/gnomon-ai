@@ -214,8 +214,9 @@ grant usage on schema gnomon
 -- the merge-rule setter and the search index trigger need, and holds no
 -- write privilege on the Episodes, the Versions, the Citations, the
 -- Contributions or the statement tables. The eraser role reads and deletes
--- what Erasure needs, and inserts and closes the rows its replay writes
--- (ADR-0009, #83). No role holds a right on the identity sequences.
+-- what Erasure needs, inserts and closes the rows its replay writes, and
+-- inserts the search text and token rows of an Edge Version that loses its
+-- Sentence (ADR-0009, #83). No role holds a right on the identity sequences.
 
 grant select on gnomon.schema_version to authenticated, gnomon_worker;
 
@@ -455,7 +456,7 @@ grant execute on function gnomon.reached_scopes(uuid, uuid[], uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.reached_nodes(uuid, uuid[], uuid[])
   to gnomon_eraser;
-grant execute on function gnomon.erase_reached_texts(uuid, uuid[], uuid[])
+grant execute on function gnomon.erase_reached_texts(uuid, uuid[], uuid[], text[])
   to gnomon_eraser;
 grant execute on function gnomon.held_names(uuid, text, uuid[])
   to gnomon_eraser;

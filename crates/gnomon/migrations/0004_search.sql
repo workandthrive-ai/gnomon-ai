@@ -128,7 +128,9 @@
 --                          are deleted first, with a full vector that only
 --                          they used.
 --   An Erasure reopening   the Version's rows again (see Erasure).
---   a Version
+--   a Version, or taking
+--   an Edge Version's
+--   Sentence
 --   Token rows written     the count changes of their Scopes, kept for the
 --   or deleted             transaction in `gnomon.search_count_delta`.
 --   Commit                 the transaction's count changes, applied to the
@@ -335,7 +337,8 @@
 --
 -- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the search text,
 -- token rows and name rows of every Version an Erasure deletes or recomputes,
--- and its Sentence. `gnomon.erase_summaries_and_communities`, which every
+-- and its Sentence, and those of an Edge Version that loses only its Sentence
+-- to a lost name (see 0005). `gnomon.erase_summaries_and_communities`, which every
 -- Erasure that removes a Summary or Community calls, deletes the search text
 -- and token rows of those. Both return the texts whose full vectors the rows
 -- used. The Erasure passes them all to `gnomon.delete_unused_embeddings`
@@ -351,7 +354,9 @@
 -- before the Episode first touched its Node or Edge, so its text owes nothing
 -- to the erased Episode. It is indexed again from its text as it stands, with
 -- no Sentence, and so is a Version that was current then and that the Episode
--- never closed.
+-- never closed. So is an Edge Version that loses only its Sentence, which may
+-- be in a Scope the caller cannot see, so the Erasure writes its search text
+-- and token rows as `gnomon_eraser` and not through the trigger.
 --
 -- Erasure deletes these rows as `gnomon_eraser`, in every Scope of the
 -- Tenant. Some belong to an erased Edge or Summary of a Scope the caller
@@ -362,7 +367,7 @@
 -- transaction in any Scope of the Tenant, and changes the counts only of a
 -- Scope whose changes its own transaction recorded. Everything else it reads
 -- and writes, it reads and writes in the caller's Scopes, which hold every
--- Version an Erasure inserts or reopens.
+-- Version an Erasure inserts or reopens (ADR-0009).
 --
 -- Resolution. The Pipeline or a consumer matches a mention against the Nodes the graph
 -- already has (GLOSSARY: Resolution). The call searches the current names
@@ -555,8 +560,8 @@
 --
 -- A Sentence row is not carried to a new Version: it is keyed by the Edge
 -- Version, and an Erasure deletes the Sentence of every Edge Version it
--- recomputes. So a Refinement, a Correction, or an
--- Erasure that reopens or replays an Edge Version leaves that Version with
+-- recomputes, and each that holds a name it takes from a Node (ADR-0054). So
+-- a Refinement, a Correction, or such an Erasure leaves an Edge Version with
 -- no Sentence, and the gap listing below names it. A Refinement changes no
 -- Valid time a Sentence states, so the Pipeline stores the same text again,
 -- and the new Version's search text takes its full vector (ADR-0013).

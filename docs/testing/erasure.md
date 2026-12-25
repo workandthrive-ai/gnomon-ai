@@ -122,7 +122,8 @@
   lock with the lower key, and it holds the lock of each Scope it reaches, one reached by a Summary
   alone among them. Each of the four Erasures locks the Scope of a Summary it removes only because
   it drew on an erased Edge. Erase Episode locks the Scope of each text a lost name reaches, and
-  fails with a serialization failure when an Edge of a Node it touched appears in a further Scope. A queue claim and scheduling `maintain` leave out a Scope that is being
+  fails with a serialization failure when an Edge of a Node it touched, or a Summary of such a
+  Node's neighbour, appears in a further Scope. A queue claim and scheduling `maintain` leave out a Scope that is being
   erased and do not wait for it, and a call of another Tenant is refused without waiting.
   A write, a claim and an Erasure lock no Scope they do not reach. A call
   that waited for an Erasure which erased what it names is refused, an Erasure of a Node or an Edge

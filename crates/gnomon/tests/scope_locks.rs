@@ -1592,3 +1592,63 @@ async fn erase_episode_fails_to_be_run_again_when_an_edge_of_a_named_node_appear
     let again = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
     assert_eq!(finished(again).await, None);
 }
+
+#[tokio::test]
+async fn erase_episode_fails_to_be_run_again_when_a_neighbours_summary_appears_in_a_new_scope() {
+    let w = World::new().await;
+    let t = w.tenant.0;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let s = w.episode(at(2024, 1, 2), None).await;
+    let b = w.episode_in("billing", at(2024, 1, 3), "billing").await;
+    let x = w
+        .node("account", s, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .await;
+    let y = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    w.edge(x, y, s, ValidTime::UNKNOWN, json!({ "share": 1 }))
+        .await;
+
+    // The Erasure stops at its delete of y's Version, with every lock it
+    // takes held. It holds none of x, which the Episode did not touch, so a
+    // Summary of x in billing commits meanwhile.
+    let holder = w.db.admin().await;
+    holder.batch_execute("begin").await.unwrap();
+    holder
+        .execute_typed(
+            "select from gnomon.version where node_id = $1 for update",
+            &[(&y.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    let sql = format!("select gnomon.erase_episode('{t}', '{}')", e.0);
+    let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql.clone());
+    w.until_waiting(1).await;
+    let writer = open(
+        &w,
+        &format!(
+            "select gnomon.write_summary('{t}', 'billing', '{}', 'owns Acme', now(), \
+             array['{}']::uuid[], array['name'], array[null]::text[])",
+            x.0, b.0
+        ),
+    )
+    .await;
+    writer.batch_execute("commit").await.unwrap();
+    holder.batch_execute("commit").await.unwrap();
+
+    // The Summary goes only under billing's lock, which the next run takes.
+    assert_eq!(
+        finished(erasure).await,
+        Some(SqlState::T_R_SERIALIZATION_FAILURE)
+    );
+    let again = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
+    assert_eq!(finished(again).await, None);
+    let left: i64 =
+        w.db.admin()
+            .await
+            .query_typed("select count(*) from gnomon.summary", &[])
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(left, 0);
+}

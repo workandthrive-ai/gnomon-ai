@@ -243,8 +243,9 @@ async fn the_plans_script_shows_the_nested_plans_of_a_search_as_a_caller() {
 }
 
 /// Loads `n` Nodes and `n` Edges between them in `w`'s Scope, with one
-/// statement, bound statement, Contribution and Version about each and one
-/// Community member for each Node, and analyzes every table. They go in as the
+/// statement, bound statement, Contribution and Version about each, one
+/// Community member and one Summary for each Node and one Sentence for each
+/// Edge, and analyzes every table. They go in as the
 /// superuser with triggers and foreign keys off, so they need no Episode or
 /// Contribution of their own. Their IDs are time-ordered, as the Store's are,
 /// so the Nodes and Edges a test writes afterwards sort after them.
@@ -306,6 +307,8 @@ async fn load_other_rows(w: &World, n: i32) {
            x(node_id, edge_id)",
         "insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
          select $1, $2, gen_random_uuid(), node_id from loaded",
+        "insert into gnomon.summary (tenant_id, scope, node_id, content, as_of_valid)
+         select $1, $2, node_id, 'a Summary', now() from loaded",
         "insert into gnomon.sentence (tenant_id, scope, version_id, sentence)
          select v.tenant_id, v.scope, v.id, 'a Sentence' from gnomon.version v
          join loaded l on l.edge_id = v.edge_id
@@ -394,7 +397,14 @@ const GUARD_BLOCKS: f64 = 16.0;
 
 /// Each read the test follows, as the check it belongs to, its table and the
 /// index it goes through.
-const EXPECTED_READS: [(&str, &str, &str); 28] = [
+const EXPECTED_READS: [(&str, &str, &str); 31] = [
+    ("read of what a reached Node reaches", "edge", "edge_pkey"),
+    ("read of what a reached Node reaches", "node", "node_pkey"),
+    (
+        "read of what a reached Node reaches",
+        "summary",
+        "summary_node",
+    ),
     (
         "read of the names a Node holds",
         "version",
@@ -605,6 +615,18 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
             // One descent for each of the Nodes and Edges the Episode
             // touched.
             ("read of the names a Node holds", &["version"], GUARD_BLOCKS)
+        } else if (text.contains("gnomon.edge e")
+            && (text.contains("array_agg(x.id)") || text.contains("array_agg(x.scope)")))
+            || (text.contains("gnomon.summary s") && text.contains("array_agg(distinct s.scope)"))
+        {
+            // The ends of the Edges that join a reached Node, the Scopes of
+            // what an Erasure of them writes to, and the Summaries it
+            // deletes.
+            (
+                "read of what a reached Node reaches",
+                &["edge", "node", "summary"],
+                GUARD_BLOCKS,
+            )
         } else if text.contains("e.source_id = any(p_nodes)") {
             (
                 "read of the Edges of a reached Node",
