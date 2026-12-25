@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use futures_util::FutureExt;
-use gnomon::api::{self, ApiError, ErrorCode};
+use gnomon::api::{self, ApiError, DeadlineClass, ErrorCode, Operation};
 use gnomon::auth::{AuthError, Route, Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
@@ -206,21 +206,23 @@ impl App {
         handler: &H,
         body: Body,
     ) -> Result<H::Output, Problem> {
+        let operation = handler.operation();
         let call = self.pass(route, token, handler, body);
-        match handler.deadline() {
-            DeadlineClass::Bounded => match tokio::time::timeout(self.request_deadline, call).await
-            {
+        match operation.deadline {
+            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
+            // `Bounded`. `DeadlineClass` is non-exhaustive, and a class this
+            // gate does not name is bounded too.
+            _ => match tokio::time::timeout(self.request_deadline, call).await {
                 Ok(done) => done,
                 Err(_) => {
                     tracing::warn!(
-                        operation = handler.name(),
+                        operation = operation.name,
                         deadline = ?self.request_deadline,
                         "a call ended at the request deadline"
                     );
                     Err(deadline_passed(self.request_deadline))
                 }
             },
-            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
         }
     }
 
@@ -232,10 +234,11 @@ impl App {
         handler: &H,
         body: Body,
     ) -> Result<H::Output, Problem> {
-        let operation = handler.name();
+        let operation = handler.operation();
+        let name = operation.name;
         let verified = match token {
             Token::Verified(verified) => verified,
-            Token::Bearer(token) => self.authenticate(route, token, Some(operation)).await?,
+            Token::Bearer(token) => self.authenticate(route, token, Some(name)).await?,
         };
         // Held until the call returns, however it ends.
         let _permit = self.admit(&verified, operation).await?;
@@ -249,7 +252,7 @@ impl App {
             .map(TenantId);
         let tenant = verified
             .call_tenant(named)
-            .map_err(|error| refusal(error, route, Some(operation)))?;
+            .map_err(|error| refusal(error, route, Some(name)))?;
         api::fill_tenant(&mut body, tenant);
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
@@ -258,7 +261,7 @@ impl App {
             // server does not know, since the OpenAPI document's test builds
             // a path for each one. A call on such a route is refused, and
             // logged, as a token not for its route is.
-            _ => return Err(refusal(AuthError::NotForRoute, route, Some(operation))),
+            _ => return Err(refusal(AuthError::NotForRoute, route, Some(name))),
         };
         // A panic in the call ends this call and no other. MCP runs a tool
         // in a task of rmcp's own, where no layer of the router sees a
@@ -298,8 +301,9 @@ impl App {
 
     /// Asks the rate limiter whether `verified` may run `operation` now:
     /// after verification and before the body is read (ADR-0017).
-    async fn admit(&self, verified: &Verified, operation: &str) -> Result<Permit, ApiError> {
-        match self.limiter.check(&Identity::of(verified), operation).await {
+    async fn admit(&self, verified: &Verified, operation: &Operation) -> Result<Permit, ApiError> {
+        let identity = Identity::of(verified);
+        match self.limiter.check(&identity, operation.name).await {
             Verdict::Allow(permit) => Ok(permit),
             Verdict::Deny { retry_after } => Err(ApiError::RateLimited { retry_after }),
         }
@@ -392,37 +396,16 @@ pub(crate) enum Body {
     Json(Value),
 }
 
-/// How the server bounds an Operation in time (ADR-0030). Each entry of
-/// [`OPERATIONS`](crate::OPERATIONS) names one, and the type has no default,
-/// so an Operation cannot be added without a decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeadlineClass {
-    /// The Operation has no bound of its own, so the call ends after
-    /// `server.request_deadline_seconds` and answers `unavailable`.
-    Bounded,
-    /// The Operation carries its own deadline, as `maintain` and `run_queue`
-    /// do, and a second clock would cut it short.
-    ExemptOwnDeadline,
-    /// The Operation has no bound yet, and a request deadline would roll
-    /// back a long `add_episode` or Erasure every time. Bounding it in time
-    /// is the work of the later spec on timeouts and resource bounds (#281).
-    ExemptForNow,
-}
-
-/// The Operation the gate runs once it has a caller and a body, as one
-/// Surface serves it: an entry of the HTTP API's table, or the MCP tool of
-/// an Operation. [`App::invoke`] takes it as an argument, so an operation
-/// registry can take the table's place here.
+/// What the gate runs once it has a caller and a body, as one Surface serves
+/// an Operation: the Operation's registry entry, which the HTTP API runs as
+/// it is, or the MCP tool of an entry.
 pub(crate) trait Handler: Sync {
     /// What a call returns when it succeeds.
     type Output;
 
-    /// The operation's name, which the rate limiter is asked about.
-    fn name(&self) -> &'static str;
-
-    /// The Operation's deadline class. It has no default, so a new Handler
-    /// states one.
-    fn deadline(&self) -> DeadlineClass;
+    /// The registry entry of the Operation the call runs. It names the
+    /// Operation to the rate limiter and states its deadline class.
+    fn operation(&self) -> &Operation;
 
     /// Runs the call as `caller`, with a body whose Tenant the gate has
     /// checked or filled.
@@ -432,6 +415,23 @@ pub(crate) trait Handler: Sync {
         caller: &'a Caller<'a>,
         body: Value,
     ) -> impl Future<Output = Result<Self::Output, ApiError>> + Send + 'a;
+}
+
+impl Handler for Operation {
+    type Output = Value;
+
+    fn operation(&self) -> &Operation {
+        self
+    }
+
+    fn run<'a>(
+        &'a self,
+        app: &'a App,
+        caller: &'a Caller<'a>,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, ApiError>> + Send + 'a {
+        Operation::run(self, &app.pipeline, caller, body)
+    }
 }
 
 /// The answer to a call the gate refuses for `error`, logged at `info` with

@@ -3,7 +3,8 @@
 //! the Rust core's Store API against real Postgres. Its token rows and BM25
 //! counts are written in the same transaction, so full-text Search finds the
 //! Version at commit. A replaced Sentence's old embedding goes with it. The
-//! adversarial cases live in sql_boundary.rs, and the gap listing in gaps.rs.
+//! adversarial cases live in sql_boundary/sentences_and_gaps.rs, and the gap
+//! listing in gaps.rs.
 
 #![allow(clippy::unwrap_used)]
 

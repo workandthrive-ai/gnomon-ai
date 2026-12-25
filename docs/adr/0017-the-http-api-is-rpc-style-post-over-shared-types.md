@@ -9,8 +9,12 @@ Each operation has one route, named after the method the bindings expose: `POST 
 - Errors are one enum. HTTP returns them as RFC 9457 problem details, and the `code` is the same stable string the bindings put on their exceptions. A row-level security denial, a stale schema version, a reused Episode ID with different content and a permanent model refusal each have their own code.
 - List and traversal calls use cursor pagination, with an opaque cursor and a maximum page size set by the server.
 - There is no streaming in the first release. `context` returns one assembled body, and `add_episode` returns after its last stage or, with `wait: false`, the Episode ID.
-- The shared types derive `schemars::JsonSchema`, the same derive rmcp uses for MCP tool schemas (ADR-0019). The server builds the OpenAPI 3.1 document from a route table that lists each method with its request type and its response type. Every route is a POST and every error is a problem details body, so the table needs nothing more. OpenAPI 3.1 schemas are JSON Schema 2020-12, which is what schemars writes.
+- The shared types derive `schemars::JsonSchema`, the same derive rmcp uses for MCP tool schemas (ADR-0019). The server builds the OpenAPI 3.1 document from the Operation registry, which lists each Operation with its request type and its response type. Every route is a POST and every error is a problem details body, so an entry needs nothing more for the document. OpenAPI 3.1 schemas are JSON Schema 2020-12, which is what schemars writes.
 - Tenant and Scope come from the verified token (ADR-0018). A body names a Tenant only in multi-tenant mode, and it must match the claims (ADR-0005).
+
+## One registry of Operations
+
+One registry in `gnomon::api` describes every Operation: its name, its request and response types, whether its route takes a user's token or a worker's (ADR-0018), its deadline class (ADR-0030), the function that runs it and how MCP exposes it, if at all. `api::call`, the HTTP API, the OpenAPI document and the MCP tool list read it. The bindings keep typed method lists that drift tests hold to it. Each entry states its MCP exposure and there is no default, so no Operation becomes a tool by default (ADR-0019). An exposure holds the tool's title, effect, place in the list and Erasure gate, and names its description. The MCP server keeps the text of the descriptions, the changes it makes to a request's schema for a model, and the two calls that differ from a plain run of their entry, `context` and `add_episode`. We chose this because a list for each Surface let an Operation be added to one and left out of another, and the code still compiled.
 
 ## The server
 
@@ -36,10 +40,11 @@ It also holds `tenant_model_calls`, the most of the server's model call slots on
 - Rate limits in the first release. No consumer has asked for one, and a per-caller limit belongs to the consumer's gateway until one does.
 - Streaming results. No consumer needs it yet.
 - `utoipa` for the OpenAPI document. It is the most widely used generator, but it has its own `ToSchema` trait, so every shared type would derive two schema traits that can disagree.
-- `aide`. It builds on schemars, but it generates the document from axum handler types, and it has fewer users. The route table is shorter than the glue it would replace.
+- `aide`. It builds on schemars, but it generates the document from axum handler types, and it has fewer users. The registry is shorter than the glue it would replace.
+- Generating the binding methods from the registry. Python needs a typed signature for each method at compile time and the Node methods are hand-written JavaScript, so generating them would cost more than the drift it prevents.
 
 ## Consequences
 
-- A route's name is part of the API. Adding an operation adds a route, and the bindings and MCP tools follow from the same types.
+- A route's name is part of the API. Adding an Operation adds a registry entry, and with it a route, and each binding adds its typed method. MCP exposes it only when its entry says it is a tool, and a new tool also needs its description in the MCP server.
 - The OpenAPI document is generated and checked in, and a test fails when the types change without it.
 - The conformance suite replays each case through the HTTP API with the same expected results as the core.

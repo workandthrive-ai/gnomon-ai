@@ -5,7 +5,7 @@
 //! read of every record of an Episode, Retract Episode keeping them, and the
 //! catalog check that no column of the stage tables can hold text. Erasure
 //! of stage records is covered in erase_episode.rs and erase_graph.rs, and
-//! the cross-Tenant and cross-Scope attempts in sql_boundary.rs.
+//! the cross-Tenant and cross-Scope attempts in sql_boundary/stage_records.rs.
 
 #![allow(clippy::unwrap_used)]
 

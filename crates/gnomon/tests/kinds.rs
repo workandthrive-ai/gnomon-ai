@@ -3,7 +3,8 @@
 //!
 //! The deployment grants Kind registration; these tests grant it to
 //! `authenticated`, as a deployment would, except where a test shows what
-//! happens without the grant. The adversarial cases live in sql_boundary.rs.
+//! happens without the grant. The adversarial cases live in
+//! sql_boundary/kind_registration.rs.
 
 #![allow(clippy::unwrap_used)]
 

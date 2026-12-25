@@ -3,7 +3,7 @@
 //! erased Node whatever the Edge's Scope, and each endpoint those Edges leave
 //! with nothing whatever its Scope, through the Rust core's Store API
 //! against real Postgres. The oracle test is erase_oracle.rs, and the
-//! adversarial cases live in sql_boundary.rs.
+//! adversarial cases live in sql_boundary/graph_erasure.rs.
 
 #![allow(clippy::unwrap_used)]
 

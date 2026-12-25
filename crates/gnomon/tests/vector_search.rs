@@ -1,10 +1,10 @@
-//! Seam 1, embeddings and the vector branch of Search (ADR-0010): the one
-//! call that stores an embedding for every row of a Scope with its text, and
-//! a query embedding at a valid-at and a known-at instant finding the nearest
-//! Versions, Summaries and Communities at full precision, exactly over the
-//! rows the caller can see. Everything goes through the Rust core's Store API
-//! against real Postgres, and a search is the one Search call with every
-//! other branch weighted 0. The adversarial cases live in sql_boundary.rs.
+//! Seam 1, embeddings and the vector branch of Search (ADR-0010): the one call
+//! that stores an embedding for every row of a Scope with its text, and a query
+//! embedding at a valid-at and a known-at instant finding the nearest Versions,
+//! Summaries and Communities at full precision, exactly over the rows the
+//! caller can see. Everything goes through the Rust core's Store API against
+//! real Postgres, and a search is the one Search call with every other branch
+//! weighted 0. The adversarial cases live in sql_boundary/embeddings.rs.
 
 #![allow(clippy::unwrap_used)]
 

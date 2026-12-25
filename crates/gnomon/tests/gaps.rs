@@ -3,7 +3,8 @@
 //! texts without an embedding, each listed once with its hash and itself, and
 //! the Nodes and Communities without a current Summary, through the Rust
 //! core's Store API against real Postgres. The listing is paged by key, in
-//! one order on every call. The adversarial cases live in sql_boundary.rs.
+//! one order on every call. The adversarial cases live in
+//! sql_boundary/sentences_and_gaps.rs.
 
 #![allow(clippy::unwrap_used)]
 

@@ -180,6 +180,28 @@ class InDiff(unittest.TestCase):
         self.assertEqual(with_map, ["--package=gnomon", "--test=embed", "--test=new"], stderr)
         self.assertEqual(without_map, ["--package=gnomon", "--test=embed", "--test=new", "--test=rerank"])
 
+    def test_a_changed_module_of_a_test_binary_with_a_main_rs_runs_that_binary(self):
+        # The map names such a binary by its main.rs. A module under a
+        # directory with no main.rs, such as support/, is not a binary.
+        self.checkout.write("crates/gnomon/tests/boundary/main.rs")
+        self.checkout.write("crates/gnomon/tests/boundary/edges.rs")
+        self.checkout.write("crates/gnomon/tests/support/mod.rs")
+        changed = [
+            "crates/gnomon/src/embed/mod.rs",
+            "crates/gnomon/tests/boundary/edges.rs",
+            "crates/gnomon/tests/support/mod.rs",
+        ]
+
+        _, _, without_map, stderr = self.run_diff(diff(*changed))
+        self.checkout.write_map(
+            {"crates/gnomon/src/embed/mod.rs": ["crates/gnomon/tests/embed.rs"]},
+            test_files=["crates/gnomon/tests/embed.rs", "crates/gnomon/tests/boundary/main.rs"],
+        )
+        _, _, with_map, _ = self.run_diff(diff(*changed, ".cargo/coverage-map.json"))
+
+        self.assertEqual(without_map, ["--package=gnomon", "--test=boundary", "--test=embed"], stderr)
+        self.assertEqual(with_map, ["--package=gnomon", "--test=embed"])
+
     def test_each_source_file_runs_its_own_test_files_and_not_the_whole_diffs(self):
         self.checkout.write_map(
             {

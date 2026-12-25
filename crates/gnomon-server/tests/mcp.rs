@@ -20,9 +20,10 @@ mod support;
 #[path = "../../gnomon/tests/support/telemetry.rs"]
 mod telemetry;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use gnomon::api::{Operation, REGISTRY};
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{EmbedderConfig, McpConfig, WorkerConfig};
 use gnomon::model::Models;
@@ -903,6 +904,47 @@ async fn erase_episode_is_a_tool_only_with_the_switch_on() {
     }
 }
 
+/// The tool list is read from the registry: it is the entries whose MCP
+/// exposure is a tool, in the order their positions give, without the
+/// Erasure-gated ones while the switch is off. Seven are tools and one is a
+/// gated tool, `erase_episode`, so no Operation becomes a tool by default
+/// (ADR-0019).
+#[tokio::test]
+async fn the_tool_list_is_the_registrys_exposed_entries() {
+    Capture::install();
+    let mut exposed: Vec<(u8, &str, bool)> = REGISTRY
+        .iter()
+        .filter_map(|operation| {
+            let tool = operation.mcp?;
+            Some((tool.position, operation.name, tool.erasure_gated))
+        })
+        .collect();
+    exposed.sort_unstable();
+    let gated: Vec<&str> = exposed.iter().filter(|e| e.2).map(|e| e.1).collect();
+    assert_eq!(gated, ["erase_episode"]);
+    assert_eq!(exposed.len(), 7 + gated.len(), "{exposed:?}");
+    let mut positions: Vec<u8> = exposed.iter().map(|e| e.0).collect();
+    positions.dedup();
+    assert_eq!(positions.len(), exposed.len(), "two tools share a position");
+
+    for erasure in [false, true] {
+        let server = Running::start_with_mcp(
+            no_database(),
+            McpConfig {
+                erasure,
+                ..McpConfig::default()
+            },
+        )
+        .await;
+        let listed: Vec<&str> = exposed
+            .iter()
+            .filter(|e| erasure || !e.2)
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(tool_names(&server).await, listed, "erasure: {erasure}");
+    }
+}
+
 /// The hints a client may ask for confirmation by (#49, story 81): every
 /// read is read-only, the writes are not and are not destructive, and
 /// Erasure is destructive. None reaches outside gnomon. Each tool says what
@@ -951,20 +993,62 @@ async fn the_tools_carry_their_hints_and_say_what_they_return() {
     }
 }
 
+/// The answer to `tools/list` of a server with the Erasure switch at
+/// `erasure`, byte for byte as a client receives it.
+async fn served_tool_list(erasure: bool) -> String {
+    let server = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            erasure,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let token = server.mcp_token(&support::tenant().to_string(), &["support"]);
+    let response = server
+        .http
+        .post(server.mcp_url())
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "tools/list")
+        .body(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "plain-http", "version": "0"},
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }}})
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response.text().await.unwrap()
+}
+
+/// The tools a client is served are pinned: their names, titles,
+/// descriptions, input and output schemas, hints and order, with the switch
+/// off and on. A change to any of them changes what a model reads, so it is
+/// made on purpose, with these files.
+#[tokio::test]
+async fn the_served_tool_list_does_not_change() {
+    Capture::install();
+    for (erasure, pinned) in [
+        (false, include_str!("tool_list/erasure_off.json")),
+        (true, include_str!("tool_list/erasure_on.json")),
+    ] {
+        assert_eq!(
+            served_tool_list(erasure).await,
+            pinned,
+            "erasure: {erasure}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The conformance suite over MCP
-
-/// The tools of a deployment with the Erasure switch on.
-const TOOLS: [&str; 8] = [
-    "context",
-    "search",
-    "get_as_of",
-    "traverse",
-    "citations",
-    "add_episode",
-    "retract_episode",
-    "erase_episode",
-];
 
 /// MCP as a surface of the conformance suite. Two servers share the case's
 /// database, both with the Erasure switch on and no worker of their own. On
@@ -973,9 +1057,10 @@ const TOOLS: [&str; 8] = [
 ///
 /// The tool takes no `wait`, because the deployment decides. A step's
 /// `wait` picks the server instead: `false` goes to `returns`, and `true` or
-/// none to `waits`. A step whose operation is not a tool, such as Kind
-/// registration or the queue calls, is setup for the case: it goes to the
-/// HTTP API of `waits` and is reported as HTTP setup, never as an MCP pass.
+/// none to `waits`. A step whose operation has no MCP exposure in the
+/// registry, such as Kind registration or the queue calls, is setup for the
+/// case: it goes to the HTTP API of `waits` and is reported as HTTP setup,
+/// never as an MCP pass.
 /// `context` over MCP returns only the text, so the runner sends the same
 /// input over HTTP too, checks that MCP's text is the HTTP text, gives the
 /// case the HTTP answer, rows and all, and reports both Surfaces.
@@ -1104,7 +1189,8 @@ impl Surface for Mcp {
                         },
                     }
                 }
-                tool if TOOLS.contains(&tool) => {
+                // Both servers have the switch on, so every tool is listed.
+                tool if Operation::named(tool).is_some_and(|o| o.mcp.is_some()) => {
                     tool_outcome(&self.waits, &caller, &operation, input)
                         .await
                         .on(SurfaceName::Mcp)
@@ -1130,22 +1216,41 @@ async fn grant(db: &support::TestDb, grants: &[String]) {
 }
 
 /// Every case replays through the MCP tools and gives what the other
-/// surfaces give (ADR-0016, ADR-0019).
+/// surfaces give (ADR-0016, ADR-0019). The run also proves each tool: every
+/// registry entry MCP exposes has a step, in the runner's report, that ran
+/// over MCP and not as setup, so a new tool cannot ship untested on MCP.
 #[tokio::test]
 async fn every_case_passes_over_mcp() {
     let telemetry = Capture::install();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
+    let mut over_mcp = HashSet::new();
     for (file, case) in cases {
         let db = support::TestDb::migrated().await;
         grant(&db, &case.grants).await;
         let surface = Mcp::start(&db.login_url()).await;
         let tenant = support::tenant();
-        if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
-            panic!("{file}: {e}");
+        let report = match run_case(&surface, &case, &tenant.to_string()).await {
+            Ok(report) => report,
+            Err(e) => panic!("{file}: {e}"),
+        };
+        for (step, ran) in case.steps.into_iter().zip(report) {
+            if !ran.setup && ran.surfaces.contains(&SurfaceName::Mcp) {
+                over_mcp.insert(step.operation);
+            }
         }
         telemetry.assert_only_allowed(&file);
     }
+    let untested: Vec<&str> = REGISTRY
+        .iter()
+        .filter(|operation| operation.mcp.is_some() && !over_mcp.contains(operation.name))
+        .map(|operation| operation.name)
+        .collect();
+    assert_eq!(
+        untested,
+        Vec::<&str>::new(),
+        "add a conformance step that runs each of these tools over MCP"
+    );
     // A capture that saw nothing would pass every case.
     assert!(
         telemetry

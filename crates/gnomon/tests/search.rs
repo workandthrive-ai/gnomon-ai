@@ -1,9 +1,9 @@
 //! Seam 1, Search (ADR-0010, ADR-0014, ADR-0015, `0004_search.sql`), through
-//! the Rust core's Store API against real Postgres: one call fusing the
-//! vector, full-text and neighbourhood branches over Versions, Summaries and
-//! Communities, each result with its rank in each branch, the two graph
-//! signals counted over the rows the caller sees, and the per-query weights.
-//! The adversarial cases live in sql_boundary.rs, and the no-residue test in
+//! the Rust core's Store API against real Postgres: one call fusing the vector,
+//! full-text and neighbourhood branches over Versions, Summaries and
+//! Communities, each result with its rank in each branch, the two graph signals
+//! counted over the rows the caller sees, and the per-query weights. The
+//! adversarial cases live in sql_boundary/search.rs, and the no-residue test in
 //! erase_episode.rs covers the new tables.
 
 #![allow(clippy::unwrap_used)]
@@ -1616,8 +1616,8 @@ async fn an_edges_mentions_count_the_citations_of_its_versions_valid_and_recorde
 #[tokio::test]
 async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_community() {
     // Raw SQL can send a valid-at of `infinity`, which Search refuses (#135,
-    // sql_boundary.rs). No `Timestamp` holds it: the largest one is a finite
-    // instant, so Search behaves there as at any other.
+    // sql_boundary/search.rs). No `Timestamp` holds it: the largest one is a
+    // finite instant, so Search behaves there as at any other.
     let w = World::new().await;
     let (acme, e) = named(&w, "Acme gadgets").await;
     let acme_version = version_of(&w, acme).await;

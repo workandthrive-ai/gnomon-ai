@@ -5,7 +5,7 @@
 //! bound statement is judged under its own rule, the latest recorded one that
 //! counts orders those on one bound, and a statement recomputes the whole
 //! timeline. The adversarial cases, a caller choosing the rule, live in
-//! sql_boundary.rs, and #548's Erasure cases in erase_episode.rs.
+//! sql_boundary/merge_rules.rs, and #548's Erasure cases in erase_episode.rs.
 
 #![allow(clippy::unwrap_used)]
 

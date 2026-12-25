@@ -1,7 +1,8 @@
 //! Seam 1, the full-text branch of Search (ADR-0010): query text at a
 //! valid-at and a known-at instant returns Versions ranked by BM25, filtered
 //! by Tenant, Scope and the As-of instants, through the Rust core's Store API
-//! against real Postgres. The adversarial cases live in sql_boundary.rs.
+//! against real Postgres. The adversarial cases live in
+//! sql_boundary/search_index.rs.
 
 #![allow(clippy::unwrap_used)]
 

@@ -3,7 +3,7 @@
 //! a known-at instant, traversing Edges from a Node, and reading many Nodes
 //! As-of in one call, through the Rust core's Store API against real
 //! Postgres (ADR-0007, ADR-0008). The adversarial cases live in
-//! sql_boundary.rs.
+//! sql_boundary/edges.rs.
 
 #![allow(clippy::unwrap_used)]
 

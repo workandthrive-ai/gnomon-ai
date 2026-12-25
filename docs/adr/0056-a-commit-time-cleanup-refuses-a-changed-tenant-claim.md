@@ -10,7 +10,7 @@ A change of the Scope claim alone does not refuse. The policies these three func
 
 ## Considered options
 
-- Refuse any changed claim in every commit-time function, as the vector cleanup does. This breaks the commit after a Scope-only change that `sql_boundary.rs` asserts, and it refuses work that loses nothing.
+- Refuse any changed claim in every commit-time function, as the vector cleanup does. This breaks the commit after a Scope-only change that `sql_boundary/commit_cleanups.rs` asserts, and it refuses work that loses nothing.
 - Keep the silence. A raw SQL caller then leaves count changes committed and unapplied. Search ignores them, because it reads only its own transaction's changes, but Resolution reads every change row of the Tenant and counts them for good.
 - Let the three functions ignore the claims at commit. Their roles would see more rows, which is a security change and not a fix.
 
