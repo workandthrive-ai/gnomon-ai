@@ -992,22 +992,81 @@ async fn callers_with_different_readable_scopes_remove_the_same_rows_with_the_sa
     let hr = w.episode_in("hr", at(2024, 1, 3), "hr's Episode").await;
     // x, an account of support that e wrote, joined to a company of billing
     // by an Edge of billing, and to a bare company of hr by an Edge of hr.
+    // Only e states x's name, and x's Edges in other Scopes keep x, so Erase
+    // Episode leaves x without it.
     let x = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .node(
+            "account",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Zephyrine", "plan": "basic" }),
+        )
         .await;
     let acme = w
         .node_in("billing", "company", billing, json!({ "name": "Acme" }))
         .await;
-    w.edge_in("billing", x, acme, billing, json!({ "share": 3 }))
+    let billing_edge = w
+        .edge_in("billing", x, acme, billing, json!({ "share": 3 }))
         .await;
     let hr_bare = w.bare_node_in("hr", "company").await;
-    w.edge_in("hr", x, hr_bare, hr, json!({ "share": 4 })).await;
+    let hr_edge = w.edge_in("hr", x, hr_bare, hr, json!({ "share": 4 })).await;
     // An Edge of support that only e states, to a bare company of billing:
     // erasing e, the Edge or x leaves that company with nothing.
     let billing_bare = w.bare_node_in("billing", "company").await;
     let edge = w
         .edge_in(SCOPE, x, billing_bare, e, json!({ "share": 5 }))
         .await;
+    // A generated text of each kind that drew on x's name or on an Edge of x,
+    // in support and in the Scopes the narrow caller cannot read. None cites
+    // e. `of_the_edge` drew on the Edge of support, or is of x, its end.
+    let other = w.episode(at(2024, 1, 4), None).await;
+    let mut sentences = Vec::new();
+    for (scope, edge) in [(SCOPE, edge), ("billing", billing_edge), ("hr", hr_edge)] {
+        let version = w.versions_of(&[edge.0]).await[0];
+        w.store_sentence_in(scope, version, "Zephyrine owns a company")
+            .await;
+        sentences.push(version);
+    }
+    let summary = async |scope: &str, node, episode| {
+        let new = gnomon::NewSummary {
+            scope: Scope::new(scope),
+            node,
+            content: "Zephyrine owns a company".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![gnomon::DerivedCitation::of(episode)],
+        };
+        w.write_summary(&w.seeing(ALL_SCOPES), &new)
+            .await
+            .unwrap()
+            .0
+    };
+    let community = async |scope: &str, node, episode| {
+        let new = gnomon::NewCommunity {
+            scope: Scope::new(scope),
+            replaces: vec![],
+            inherits: None,
+            members: vec![node],
+            content: "Zephyrine's group".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![gnomon::DerivedCitation::of(episode)],
+        };
+        w.write_community(&w.seeing(ALL_SCOPES), &new)
+            .await
+            .unwrap()
+            .0
+    };
+    let of_the_edge = [
+        sentences[0],
+        summary(SCOPE, x, other).await,
+        summary("billing", x, billing).await,
+        community(SCOPE, x, other).await,
+    ];
+    let of_x = [
+        sentences[1],
+        sentences[2],
+        summary("billing", acme, billing).await,
+        community("billing", acme, billing).await,
+    ];
 
     for (request, what) in [
         (Request::Episode(e.0), "Erase Episode"),
@@ -1038,6 +1097,21 @@ async fn callers_with_different_readable_scopes_remove_the_same_rows_with_the_sa
             "{what} did not name billing's bare company to a caller who reads billing: \
              {wide_named:?}"
         );
+        // The Sentences, Summaries and Communities it removes for both.
+        let edge_alone = matches!(request, Request::Edge(_));
+        let texts = |rows: &[String]| -> Vec<String> {
+            rows.iter()
+                .filter(|r| r.contains("Zephyrine owns") || r.contains("Zephyrine's group"))
+                .cloned()
+                .collect()
+        };
+        let left = texts(&narrow);
+        for id in of_the_edge {
+            assert!(gone(&left, id), "{what} left the text {id}: {left:?}");
+        }
+        for id in of_x {
+            assert_eq!(gone(&left, id), !edge_alone, "{what}, the text {id}");
+        }
     }
 }
 
