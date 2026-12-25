@@ -946,15 +946,6 @@ original = "v.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the writer's policy on version repeats the Tenant term (#200)."
 
-# The second read of the Version runs only once the first found it as an
-# Edge Version by its ID, so the row it reads by that ID is an Edge's.
-[[accepted]]
-function = "gnomon.store_sentence"
-operator = "drop term"
-original = "v.edge_id is not null"
-replacement = "true"
-reason = "Equivalent: a Node Version's ID leaves no Edge to lock, and the second read refuses it; the second read's row is the Edge Version the first found."
-
 # A gap failure's Version is held by its foreign key to its Scope, and every
 # Version ID comes from gnomon.uuid_v7(), so no other Scope has a failure
 # recorded for this Version.

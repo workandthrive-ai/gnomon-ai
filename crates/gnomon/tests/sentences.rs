@@ -463,9 +463,10 @@ async fn a_node_version_a_version_the_caller_cannot_see_and_an_empty_sentence_ar
         (billing_version, "another Scope's Edge Version"),
         (VersionId(Uuid::new_v4()), "no Version at all"),
     ] {
+        // Whatever count it comes with: there is no Scope to check it in.
         let refused = w
             .caller()
-            .store_sentence(w.tenant, v, "A Sentence.", w.erasure_count(SCOPE).await)
+            .store_sentence(w.tenant, v, "A Sentence.", w.erasure_count(SCOPE).await + 1)
             .await
             .unwrap_err();
         assert!(
