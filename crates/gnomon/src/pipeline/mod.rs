@@ -55,7 +55,7 @@ pub use context::{
 pub use format::{
     Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
 };
-pub(crate) use graph::model_stage_error;
+pub(crate) use graph::{erasure_count_moved_error, model_stage_error};
 pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
 pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, WorkerSettings};
 pub use resolve::ResolutionSettings;

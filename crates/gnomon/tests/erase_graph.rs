@@ -1169,35 +1169,33 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         ("x is an account", first_summarizing),
         ("x is a gold account", summarizing),
     ] {
-        w.seeing(ALL_SCOPES)
-            .write_summary(
-                w.tenant,
-                &gnomon::NewSummary {
-                    scope: Scope::new(SCOPE),
-                    node: x,
-                    content: content.into(),
-                    as_of_valid: at(2024, 6, 1),
-                    citations: cite(episode),
-                },
-            )
-            .await
-            .unwrap();
-    }
-    w.seeing(ALL_SCOPES)
-        .write_community(
-            w.tenant,
-            &gnomon::NewCommunity {
+        w.write_summary(
+            &w.seeing(ALL_SCOPES),
+            &gnomon::NewSummary {
                 scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![x, initech],
-                content: "x and Initech".into(),
+                node: x,
+                content: content.into(),
                 as_of_valid: at(2024, 6, 1),
-                citations: cite(grouping),
+                citations: cite(episode),
             },
         )
         .await
         .unwrap();
+    }
+    w.write_community(
+        &w.seeing(ALL_SCOPES),
+        &gnomon::NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![x, initech],
+            content: "x and Initech".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cite(grouping),
+        },
+    )
+    .await
+    .unwrap();
     // Another account with an Edge, an End of validity, a bound and a
     // Summary of its own, all from `unrelated`.
     let y = w
@@ -1249,19 +1247,18 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         )
         .await
         .unwrap();
-    w.seeing(ALL_SCOPES)
-        .write_summary(
-            w.tenant,
-            &gnomon::NewSummary {
-                scope: Scope::new(SCOPE),
-                node: y,
-                content: "y is an account".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: cite(unrelated),
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.seeing(ALL_SCOPES),
+        &gnomon::NewSummary {
+            scope: Scope::new(SCOPE),
+            node: y,
+            content: "y is an account".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cite(unrelated),
+        },
+    )
+    .await
+    .unwrap();
     // billing, which the support worker cannot read: an Edge from x and a
     // Summary of x, and the Episodes behind billing's own company.
     let billing_joining = w
@@ -1276,19 +1273,18 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .await;
     w.edge_in("billing", x, acme, billing_joining, json!({ "share": 3 }))
         .await;
-    w.seeing(ALL_SCOPES)
-        .write_summary(
-            w.tenant,
-            &gnomon::NewSummary {
-                scope: Scope::new("billing"),
-                node: x,
-                content: "billing's x".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: cite(billing_summarizing),
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.seeing(ALL_SCOPES),
+        &gnomon::NewSummary {
+            scope: Scope::new("billing"),
+            node: x,
+            content: "billing's x".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cite(billing_summarizing),
+        },
+    )
+    .await
+    .unwrap();
 
     let in_support: Vec<(EpisodeId, String)> = [
         value,

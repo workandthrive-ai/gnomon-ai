@@ -279,7 +279,15 @@ each Tenant and Scope. Each Erasure advances it, once, for every Scope whose loc
 Node the Episode touched to lose a name, so it refuses a write in flight in a Scope where it removes
 nothing. A writer reads the count first (`gnomon.read_erasure_count`), then its inputs, and passes
 the count to the call that writes the text. `gnomon.require_erasure_count` refuses a moved count
-with `9GE01`. `gnomon.store_sentence` is the call that makes this check.
+with `9GE01`. `gnomon.store_sentence`, `gnomon.write_summary` and `gnomon.write_community` make this
+check.
+
+`write_summary` checks two counts: that of the Summary's Scope and that of the Node's Scope, which
+differ when the Node is of another Scope. An Erasure that takes a name from a Node reaches the
+Node's Scope, and reaches the Summary's Scope only through an Edge there or a Summary already stored
+there, so a first Summary in flight would pass on its own Scope's count alone. It takes the two
+counts' locks in the order an Erasure does, by the locks' keys. `write_community` checks its own
+Scope's count alone, because every Node of a Community is in its Scope.
 
 The Scope locks do not order the two: a write and every Erasure but the erased Scope's own take them
 in shared mode, and Erase Episode locks no Edge of a neighbour. So the count has its own advisory
@@ -318,10 +326,22 @@ Past that the stage's record is left to be retried with `store.erasure_count_mov
 reports the same code and leaves its gaps. `sentence_stage.rs` shows these, and
 `no_residue_pipeline.rs` shows the name an Erasure removed during a call staying out.
 
+The Pipeline's Summary and Community refreshes read the counts before the graph too. A refused
+Summary is dropped and its Node read and decided again, at most `Timing::conflict_reruns` times for
+that Node. A refused linked group commits nothing, and the refresh reads the count and the graph
+again and decides again, at most that often in one refresh. A group already committed is found as it
+was written. A write refused as invalid counts as a refusal of an Erasure when a count the writer
+read has moved since. Past the bound the Node or the group has the outcome `ErasureCountMoved`,
+which the HTTP API reports as `store.erasure_count_moved`, and is left for the next run.
+A linked group writes before it ends: `gnomon.end_community` takes Node locks without the count, so
+an end before the first write would hold them while it waited for the count.
+
 `sentences.rs` shows the refusal, the two orders of a write beside an Erasure, a batch of Sentences
 beside an Erasure of a later one's Edge, and that the check needs the lock: with a plain read the
-concurrency tests fail. `erase_graph.rs` shows each of the four Erasures advancing the Scopes it
-reaches and no other.
+concurrency tests fail. `summaries.rs` shows the same for a Summary and a Community,
+`communities.rs` a group that ends and writes beside an Erasure, and `no_residue_pipeline.rs` a name
+erased during a Summary's or a Community's call. `erase_graph.rs` shows each of the four Erasures
+advancing the Scopes it reaches and no other.
 
 ## Erasure's checks on statements and bound statements, and its other reads
 

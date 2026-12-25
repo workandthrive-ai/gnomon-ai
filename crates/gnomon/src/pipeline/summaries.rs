@@ -28,6 +28,14 @@
 //!
 //! Writing a Summary has no stage record, because no Episode owns it, so the
 //! refresh returns the usage of its model calls instead.
+//!
+//! A refresh reads the erasure counts of the Scope and of the Node's Scope
+//! before it reads a Node's inputs, and passes them with the Summary
+//! (ADR-0054). The Store refuses the write once an Erasure has reached either
+//! Scope. The refused text is dropped, and the Node is read and decided again,
+//! with a new model call if it still needs a Summary, as often as a conflict
+//! runs a transaction again. Past that the Node is left for the next
+//! refresh.
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,7 +44,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::graph::with_deployment;
-use super::rerun::rerun_on_conflict;
+use super::rerun::{Reruns, refused_by_erasure, rerun_on_conflict};
 use super::usage::Metered;
 use super::{Pipeline, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
@@ -78,6 +86,11 @@ pub enum SummaryOutcome {
     SentencesPending,
     /// The model failed. The Node is left as it was.
     Failed(ModelError),
+    /// An Erasure reached the Node's Scope or the Summary's each time the
+    /// Node was read and written, so nothing was stored (ADR-0054). The Node
+    /// is left as it was for the next refresh. The HTTP API reports it as
+    /// the error `store.erasure_count_moved`.
+    ErasureCountMoved,
 }
 
 /// The result of [`Pipeline::refresh_summaries`].
@@ -162,6 +175,8 @@ impl Pipeline {
         Ok(out)
     }
 
+    /// Decides for one Node and writes its Summary, again from a new reading
+    /// each time an Erasure has the Store refuse it.
     async fn refresh_node(
         &self,
         models: &Metered<'_>,
@@ -169,25 +184,66 @@ impl Pipeline {
         node: NodeId,
         minimum: usize,
     ) -> Result<SummaryOutcome, Error> {
+        let mut reruns = Reruns::new(&self.timing);
+        loop {
+            match self.refresh_node_once(models, on, node, minimum).await? {
+                Some(outcome) => return Ok(outcome),
+                None if reruns.another().await => {}
+                None => return Ok(SummaryOutcome::ErasureCountMoved),
+            }
+        }
+    }
+
+    /// One reading of a Node and what follows from it, or `None` when an
+    /// Erasure had the Store refuse the Summary written from it.
+    async fn refresh_node_once(
+        &self,
+        models: &Metered<'_>,
+        on: &Refresh<'_>,
+        node: NodeId,
+        minimum: usize,
+    ) -> Result<Option<SummaryOutcome>, Error> {
         let Refresh {
             caller,
             tenant,
             scope,
             as_of_valid,
         } = *on;
-        let input = match gather(caller, tenant, scope, node, as_of_valid, minimum).await? {
-            Gathered::Fresh => return Ok(SummaryOutcome::Fresh),
-            Gathered::Deferred { changes } => {
-                return Ok(SummaryOutcome::Deferred { changes, minimum });
+        let gathered = gather(caller, tenant, scope, node, as_of_valid, minimum).await?;
+        let outcome = match gathered.decision {
+            Decision::Fresh => SummaryOutcome::Fresh,
+            Decision::Deferred { changes } => SummaryOutcome::Deferred { changes, minimum },
+            Decision::Missing => SummaryOutcome::Missing,
+            Decision::SentencesPending => SummaryOutcome::SentencesPending,
+            Decision::Write(input) => {
+                let counts = gathered.counts;
+                return self.write_from(models, on, node, input, counts).await;
             }
-            Gathered::Missing => return Ok(SummaryOutcome::Missing),
-            Gathered::SentencesPending => return Ok(SummaryOutcome::SentencesPending),
-            Gathered::Write(input) => input,
         };
+        Ok(Some(outcome))
+    }
+
+    /// Calls the model with `input` and stores the Summary with `counts`, the
+    /// erasure counts read before it. `None` when an Erasure had the Store
+    /// refuse it.
+    async fn write_from(
+        &self,
+        models: &Metered<'_>,
+        on: &Refresh<'_>,
+        node: NodeId,
+        input: Input,
+        counts: ErasureCounts,
+    ) -> Result<Option<SummaryOutcome>, Error> {
+        let Refresh {
+            caller,
+            tenant,
+            scope,
+            as_of_valid,
+        } = *on;
         // The model is called with no transaction open.
         let content = match self.write_prose(models, &input).await {
             Ok(content) => content,
-            Err(e) => return Ok(SummaryOutcome::Failed(e)),
+            Err(e) => return Ok(Some(SummaryOutcome::Failed(e))),
         };
         let summary = NewSummary {
             scope: scope.clone(),
@@ -196,8 +252,17 @@ impl Pipeline {
             as_of_valid,
             citations: input.citations,
         };
-        let id = store(caller, tenant, &summary, &self.timing).await?;
-        Ok(SummaryOutcome::Written(id))
+        match store(caller, tenant, &summary, &counts, &self.timing).await {
+            Ok(id) => Ok(Some(SummaryOutcome::Written(id))),
+            Err(e) => {
+                let read = [(scope, counts.own), (&counts.node_scope, counts.node)];
+                if refused_by_erasure(caller, tenant, &e, &read).await? {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 
     async fn write_prose(&self, models: &Metered<'_>, input: &Input) -> Result<String, ModelError> {
@@ -255,7 +320,38 @@ struct Input {
     citations: Vec<DerivedCitation>,
 }
 
-enum Gathered {
+/// The erasure counts a write of a Summary names, read before its inputs.
+struct ErasureCounts {
+    /// That of the Summary's Scope.
+    own: i64,
+    /// The Node's Scope, or the Summary's for a Node the caller cannot see,
+    /// whose write the Store refuses.
+    node_scope: Scope,
+    node: i64,
+}
+
+impl ErasureCounts {
+    async fn read(
+        tx: &mut crate::Transaction,
+        scope: &Scope,
+        node: NodeId,
+    ) -> Result<ErasureCounts, Error> {
+        let node_scope = tx.node_scope(node).await?.unwrap_or_else(|| scope.clone());
+        Ok(ErasureCounts {
+            own: tx.erasure_count(scope).await?,
+            node: tx.erasure_count(&node_scope).await?,
+            node_scope,
+        })
+    }
+}
+
+/// What one reading of a Node decided, and the counts read before it.
+struct Gathered {
+    counts: ErasureCounts,
+    decision: Decision,
+}
+
+enum Decision {
     Fresh,
     Deferred { changes: usize },
     Missing,
@@ -351,7 +447,15 @@ async fn gather(
     minimum: usize,
 ) -> Result<Gathered, Error> {
     let mut tx = caller.transaction(tenant).await?;
-    let result = decide(&mut tx, scope, node, as_of_valid, minimum).await;
+    // Before every input, so an Erasure that falls between two reads of them
+    // moves a count read here.
+    let counts = ErasureCounts::read(&mut tx, scope, node).await;
+    let result = match counts {
+        Ok(counts) => decide(&mut tx, scope, node, as_of_valid, minimum)
+            .await
+            .map(|decision| Gathered { counts, decision }),
+        Err(e) => Err(e),
+    };
     let closed = tx.rollback().await;
     let gathered = result?;
     closed?;
@@ -364,7 +468,7 @@ async fn decide(
     node: NodeId,
     as_of_valid: Timestamp,
     minimum: usize,
-) -> Result<Gathered, Error> {
+) -> Result<Decision, Error> {
     let now = summary_inputs(tx, scope, node, AsOf::current(as_of_valid)).await?;
     let current: Option<Summary> = tx
         .read_summaries(node, AsOf::current(as_of_valid))
@@ -388,15 +492,15 @@ async fn decide(
         .await?;
         let changed = changes(&before, &now);
         if !uncitable && changed == 0 {
-            return Ok(Gathered::Fresh);
+            return Ok(Decision::Fresh);
         }
         if !uncitable && changed < minimum {
-            return Ok(Gathered::Deferred { changes: changed });
+            return Ok(Decision::Deferred { changes: changed });
         }
     }
     let mut edges = now.edges;
     if edges.iter().any(|e| e.sentence.is_none()) {
-        return Ok(Gathered::SentencesPending);
+        return Ok(Decision::SentencesPending);
     }
     edges.sort_by(|a, b| {
         b.recorded_from
@@ -426,9 +530,9 @@ async fn decide(
         }
     }
     if citations.is_empty() {
-        return Ok(Gathered::Missing);
+        return Ok(Decision::Missing);
     }
-    Ok(Gathered::Write(Input {
+    Ok(Decision::Write(Input {
         kind: now.node.as_ref().map(|n| n.kind.clone()),
         values: now.node.map(|n| n.values).unwrap_or_default(),
         sentences: edges.into_iter().filter_map(|e| e.sentence).collect(),
@@ -495,18 +599,20 @@ async fn store(
     caller: &Caller<'_>,
     tenant: TenantId,
     summary: &NewSummary,
+    counts: &ErasureCounts,
     timing: &Timing,
 ) -> Result<SummaryId, Error> {
-    rerun_on_conflict(timing, || write_once(caller, tenant, summary)).await
+    rerun_on_conflict(timing, || write_once(caller, tenant, summary, counts)).await
 }
 
 async fn write_once(
     caller: &Caller<'_>,
     tenant: TenantId,
     summary: &NewSummary,
+    counts: &ErasureCounts,
 ) -> Result<SummaryId, Error> {
     let mut tx = caller.transaction(tenant).await?;
-    let id = tx.write_summary(summary).await?;
+    let id = tx.write_summary(summary, counts.own, counts.node).await?;
     tx.commit().await?;
     Ok(id)
 }

@@ -200,19 +200,18 @@ async fn other_mentions_are_judged_in_one_call_with_their_top_candidates_aliases
     // A Node of another Kind is not a candidate for a company.
     seed(&w, "account", json!({ "name": "Acme account" })).await;
     let episode = w.episode(at(2024, 1, 1), None).await;
-    w.caller()
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(SCOPE),
-                node: a,
-                content: "Acme Limited makes anvils. ".repeat(20),
-                as_of_valid: at(2024, 3, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.caller(),
+        &NewSummary {
+            scope: Scope::new(SCOPE),
+            node: a,
+            content: "Acme Limited makes anvils. ".repeat(20),
+            as_of_valid: at(2024, 3, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap();
     let model = Script::new(
         vec![
             ("Acme Ltd", "company"),

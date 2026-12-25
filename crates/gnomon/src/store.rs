@@ -1082,6 +1082,18 @@ impl Caller<'_> {
     ///
     /// A Summary is a stage's output, so a stage writes it and the stage's
     /// records in one [`Transaction`] (ADR-0011).
+    ///
+    /// `erasure_count` is the count of the Summary's Scope and
+    /// `node_erasure_count` that of the Node's Scope, which is the same count
+    /// when the two are one Scope. The writer reads both with
+    /// [`erasure_count`](Self::erasure_count) before it reads the inputs it
+    /// writes from. When an Erasure has reached either Scope since, the call
+    /// writes nothing and fails with [`Error::Database`] and SQLSTATE
+    /// [`ERASURE_COUNT_MOVED`](crate::ERASURE_COUNT_MOVED): read the counts
+    /// and the inputs again, and write the Summary from what is left
+    /// (ADR-0054). Both are checked because an Erasure that takes a name from
+    /// the Node may reach no other Scope than the Node's.
+    ///
     /// A Scope or Node the caller cannot see, no Citation, or a Citation of an
     /// Episode the caller cannot see or of another Scope than the Summary's,
     /// fails with [`Error::InvalidWrite`] (ADR-0014).
@@ -1089,8 +1101,12 @@ impl Caller<'_> {
         &self,
         tenant: impl Into<Option<TenantId>>,
         summary: &NewSummary,
+        erasure_count: i64,
+        node_erasure_count: i64,
     ) -> Result<SummaryId, Error> {
-        single!(self, tenant.into(), tx => tx.write_summary(summary))
+        single!(self, tenant.into(), tx => {
+            tx.write_summary(summary, erasure_count, node_erasure_count)
+        })
     }
 
     /// Writes a Community of Nodes with its Summary and returns its ID. The
@@ -1105,6 +1121,12 @@ impl Caller<'_> {
     /// current one of the Scope, an `inherits` that is not in `replaces`, and
     /// the refusals of `write_summary`, fail with [`Error::InvalidWrite`].
     ///
+    /// `erasure_count` is the count of the Community's Scope that
+    /// [`erasure_count`](Self::erasure_count) returned before the writer read
+    /// its inputs. A moved count refuses the write as
+    /// [`write_summary`](Self::write_summary) does. Each Node of a Community
+    /// is in its Scope, so no other Scope's count is checked.
+    ///
     /// The new row's lasting ID is the one `inherits` names, or else its own
     /// row's ID (ADR-0022). A Node in two current Communities fails the
     /// commit with [`Error::InvalidWrite`], so a transaction may write and end
@@ -1113,8 +1135,9 @@ impl Caller<'_> {
         &self,
         tenant: impl Into<Option<TenantId>>,
         community: &NewCommunity,
+        erasure_count: i64,
     ) -> Result<CommunityId, Error> {
-        single!(self, tenant.into(), tx => tx.write_community(community))
+        single!(self, tenant.into(), tx => tx.write_community(community, erasure_count))
     }
 
     /// Reads the Summaries of a Node As-of `as_of`: in each of the caller's
@@ -1283,9 +1306,12 @@ impl Caller<'_> {
     /// The erasure count of `scope`: how many Erasures have reached it. It
     /// says nothing of what they erased (ADR-0054).
     ///
-    /// A writer of a Sentence reads it before it reads the inputs it writes
-    /// from, and passes it to [`store_sentence`](Self::store_sentence), which
-    /// refuses the write if the count has moved. Read in the other order, an
+    /// A writer of a Sentence, a Summary or a Community reads it before it
+    /// reads the inputs it writes from, and passes it to
+    /// [`store_sentence`](Self::store_sentence),
+    /// [`write_summary`](Self::write_summary) or
+    /// [`write_community`](Self::write_community), which refuses the write if
+    /// the count has moved. Read in the other order, an
     /// Erasure between the two reads would go unnoticed. A Scope the caller
     /// cannot see is refused with [`Error::InvalidWrite`], as the other reads
     /// of a named Scope refuse it.

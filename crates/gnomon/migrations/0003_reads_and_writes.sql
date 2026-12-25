@@ -767,8 +767,9 @@ create function gnomon.erasure_count_lock_key(p_tenant_id uuid, p_scope text)
   language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
   as $$ select pg_catalog.hashtextextended(p_tenant_id::text || '/' || p_scope, 3) $$;
 
--- The check a call that writes generated text makes (`gnomon.store_sentence`):
--- no Erasure has reached Scope `p_scope` since its writer read the count
+-- The check a call that writes generated text makes (`gnomon.store_sentence`,
+-- `gnomon.write_summary` and `gnomon.write_community`): no Erasure has
+-- reached Scope `p_scope` since its writer read the count
 -- `p_erasure_count` (`gnomon.read_erasure_count`). Its caller has checked
 -- that `p_tenant_id` is the caller's Tenant.
 --
@@ -4895,6 +4896,14 @@ create function gnomon.check_write_scope(p_tenant_id uuid, p_scope text) returns
 -- when the current transaction wrote it. A current Summary that a
 -- transaction started later than this one wrote fails the write with a
 -- serialization failure, which the caller retries.
+--
+-- `p_erasure_count` is the erasure count of `p_scope` and
+-- `p_node_erasure_count` that of the Node's Scope, both as the writer read
+-- them before its inputs, and the same count when the two Scopes are one
+-- (ADR-0054). Both are checked, because an Erasure that takes a name from the
+-- Node reaches the Node's Scope, and reaches `p_scope` only through an Edge
+-- or a Summary already there. So the first Summary of a Node of another
+-- Scope, still in flight, is told by the Node's count alone.
 create function gnomon.write_summary(
   p_tenant_id uuid,
   p_scope text,
@@ -4903,21 +4912,39 @@ create function gnomon.write_summary(
   p_as_of_valid timestamptz,
   p_episodes uuid[],
   p_properties text[],
-  p_places text[]
+  p_places text[],
+  p_erasure_count bigint,
+  p_node_erasure_count bigint
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
     t constant timestamptz := transaction_timestamp();
+    v_node_scope text;
+    v_count record;
     v_old record;
     v_id uuid;
   begin
     perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
+    select n.scope into v_node_scope
+      from gnomon.node n where n.tenant_id = p_tenant_id and n.id = p_node_id;
     -- The Node may be of another Scope, so both locks are taken together,
     -- in order.
-    perform gnomon.lock_scopes(p_tenant_id, p_scope || array(
-      select n.scope from gnomon.node n where n.tenant_id = p_tenant_id and n.id = p_node_id));
+    perform gnomon.lock_scopes(p_tenant_id, array[p_scope, v_node_scope]);
+    -- The counts are checked between the Scope locks and the Node's, as an
+    -- Erasure takes their locks, and in the order it takes them, or the two
+    -- could deadlock. A Node the caller cannot see has no Scope here, and
+    -- `gnomon.lock_for_write` refuses it.
+    for v_count in
+      select c.scope, c.erasure_count
+      from (values (p_scope, p_erasure_count),
+                   (v_node_scope, p_node_erasure_count)) c(scope, erasure_count)
+      where c.scope is not null
+      order by gnomon.erasure_count_lock_key(p_tenant_id, c.scope), c.scope
+    loop
+      perform gnomon.require_erasure_count(p_tenant_id, v_count.scope, v_count.erasure_count);
+    end loop;
     perform from gnomon.lock_for_write(p_tenant_id, p_node_id, false);
     select s.id, s.recorded_from, s.written_in into v_old
       from gnomon.summary s
@@ -4963,7 +4990,10 @@ create function gnomon.write_summary(
 -- Communities `p_replaces` names, all of that Scope, are closed, or deleted
 -- when the current transaction wrote them. `p_inherits`, one of them or null,
 -- passes its lasting ID on to the new row. A null `p_inherits` gives the new
--- row a lasting ID of its own (ADR-0022).
+-- row a lasting ID of its own (ADR-0022). `p_erasure_count` is the erasure
+-- count of `p_scope` as the writer read it before its inputs (ADR-0054). It
+-- is the only count a Community has: each of its Nodes is in `p_scope`, so an
+-- Erasure that reaches one reaches that Scope.
 create function gnomon.write_community(
   p_tenant_id uuid,
   p_scope text,
@@ -4974,7 +5004,8 @@ create function gnomon.write_community(
   p_as_of_valid timestamptz,
   p_episodes uuid[],
   p_properties text[],
-  p_places text[]
+  p_places text[],
+  p_erasure_count bigint
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -5004,6 +5035,9 @@ create function gnomon.write_community(
     perform gnomon.lock_scopes(p_tenant_id, p_scope || array(
       select n.scope from gnomon.node n
       where n.tenant_id = p_tenant_id and n.id = any(v_members)));
+    -- Before any member's lock, as in `write_summary`. A linked group holds
+    -- the count from its first write.
+    perform gnomon.require_erasure_count(p_tenant_id, p_scope, p_erasure_count);
     foreach v_member in array v_members loop
       select l.scope into v_member_scope
         from gnomon.lock_for_write(p_tenant_id, v_member, false) l;

@@ -615,3 +615,94 @@ async fn regenerating_a_summary_over_a_retracted_episode_succeeds_and_cites_it_n
     assert_ne!(current[0].id, first.id);
     assert_eq!(episodes(&current[0]), vec![named]);
 }
+
+/// Makes the first two inserts into `table` fail as a deadlock does.
+async fn conflict_twice(w: &World, table: &str) {
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "create sequence public.forced_conflicts;
+             grant usage on sequence public.forced_conflicts to public;
+             create function public.force_conflict() returns trigger language plpgsql as $$
+             begin
+               if nextval('public.forced_conflicts') <= 2 then
+                 raise exception using errcode = '40P01', message = 'forced deadlock';
+               end if;
+               return new;
+             end $$;
+             create trigger force_conflict before insert on gnomon.{table}
+               for each row execute function public.force_conflict();"
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_conflict_in_a_summary_write_runs_it_again_with_no_second_model_call() {
+    let w = World::new().await;
+    let f = fixture(&w).await;
+    conflict_twice(&w, "summary").await;
+    let model = Script::new();
+
+    let refresh = refresh(&pipeline(&model), &w, SCOPE, f.node).await;
+
+    assert!(
+        matches!(refresh.outcome(f.node), Some(SummaryOutcome::Written(_))),
+        "{refresh:?}"
+    );
+    assert_eq!(model.calls(), 1, "the reply is stored, not asked for again");
+}
+
+/// The Node is of another Scope than the Summary, and only that Scope has had
+/// an Erasure, so the write is refused unless the refresh read the count of
+/// the Node's Scope (ADR-0054).
+#[tokio::test]
+async fn a_summary_of_another_scopes_node_is_written_from_the_count_of_that_scope() {
+    let w = World::new().await;
+    let theirs = w.episode_in(BILLING, at(2024, 1, 1), "theirs").await;
+    let ours = w.episode(at(2024, 1, 2), None).await;
+    let node = w
+        .node_in(BILLING, "account", theirs, json!({ "name": "Jo" }))
+        .await;
+    let acme = w
+        .node(
+            "company",
+            ours,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Acme" }),
+        )
+        .await;
+    let edge = w
+        .edge_in(SCOPE, node, acme, ours, json!({ "share": 5 }))
+        .await;
+    // The worker of one Scope reads no Edge that ends at a Node of another.
+    let version = w
+        .seeing(ALL_SCOPES)
+        .read_edge(w.tenant, edge, AsOf::current(now()))
+        .await
+        .unwrap()
+        .expect("the Edge holds")
+        .id;
+    w.store_sentence(version, "Jo owns 5 percent of Acme").await;
+    let gone = w.bare_node_in(BILLING, "account").await;
+    w.worker_in(BILLING)
+        .erase_node(w.tenant, gone)
+        .await
+        .unwrap();
+    let model = Script::new();
+
+    let refresh = refresh(&pipeline(&model), &w, SCOPE, node).await;
+
+    assert!(
+        matches!(refresh.outcome(node), Some(SummaryOutcome::Written(_))),
+        "{refresh:?}"
+    );
+    // The input of another Scope's Node holds no Kind and no value of it.
+    let of_the_node = model
+        .inputs()
+        .iter()
+        .filter(|i| i["node"]["kind"].is_null())
+        .count();
+    assert_eq!(of_the_node, 1, "{:?}", model.inputs());
+    assert_eq!(summaries(&w, node, AsOf::current(now())).await.len(), 1);
+}

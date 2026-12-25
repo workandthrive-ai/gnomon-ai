@@ -93,16 +93,21 @@ impl MaintainReport {
         self.sentences.is_empty()
             && self.embeddings.is_empty()
             && self.failed_permanently.is_empty()
-            && self
-                .summaries
-                .nodes
-                .iter()
-                .all(|(_, o)| !matches!(o, SummaryOutcome::Written(_) | SummaryOutcome::Failed(_)))
+            && self.summaries.nodes.iter().all(|(_, o)| {
+                !matches!(
+                    o,
+                    SummaryOutcome::Written(_)
+                        | SummaryOutcome::Failed(_)
+                        | SummaryOutcome::ErasureCountMoved
+                )
+            })
             && self.communities.ended.is_empty()
             && self.communities.communities.iter().all(|c| {
                 !matches!(
                     c.outcome,
-                    super::CommunityOutcome::Written(_) | super::CommunityOutcome::Failed(_)
+                    super::CommunityOutcome::Written(_)
+                        | super::CommunityOutcome::Failed(_)
+                        | super::CommunityOutcome::ErasureCountMoved
                 )
             })
     }

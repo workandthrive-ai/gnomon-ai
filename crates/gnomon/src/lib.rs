@@ -141,9 +141,10 @@ pub const READ_COMMITTED_REQUIRED: &str = "9GI01";
 /// counts. A Store call gets it as [`Error::Database`] (ADR-0032).
 pub const USAGE_REJECTED: &str = "9GU01";
 
-/// The SQLSTATE [`Caller::store_sentence`] raises, before it writes anything,
-/// when an Erasure has reached the Scope since the writer read its erasure
-/// count ([`Caller::erasure_count`]). It is not a conflict: running
+/// The SQLSTATE [`Caller::store_sentence`], [`Caller::write_summary`] and
+/// [`Caller::write_community`] raise, before they write anything, when an
+/// Erasure has reached a Scope since the writer read its erasure count
+/// ([`Caller::erasure_count`]). It is not a conflict: running
 /// the same call again fails again. Read the count and the inputs again and
 /// write the text from what is left. A Store call gets it as
 /// [`Error::Database`] (ADR-0032, ADR-0054).

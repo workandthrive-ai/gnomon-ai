@@ -575,9 +575,9 @@ grant execute on function gnomon.derived_citations(uuid, text, uuid[], text[], t
 -- so a caller that may not write the Scope spends no model call.
 grant execute on function gnomon.check_write_scope(uuid, text)
   to authenticated, gnomon_worker, gnomon_writer;
-grant execute on function gnomon.write_summary(uuid, text, uuid, text, timestamptz, uuid[], text[], text[])
+grant execute on function gnomon.write_summary(uuid, text, uuid, text, timestamptz, uuid[], text[], text[], bigint, bigint)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.write_community(uuid, text, uuid[], uuid, uuid[], text, timestamptz, uuid[], text[], text[])
+grant execute on function gnomon.write_community(uuid, text, uuid[], uuid, uuid[], text, timestamptz, uuid[], text[], text[], bigint)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.end_community(uuid, text, uuid)
   to authenticated, gnomon_worker;

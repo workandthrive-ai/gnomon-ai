@@ -138,8 +138,9 @@
 -- A writer may have read what an Erasure removes and not yet written the
 -- text it makes of it. So every Erasure advances the erasure count of each
 -- Scope whose lock it holds (`gnomon.advance_erasure_counts`), and the Store
--- refuses a Sentence written from an older count (ADR-0054). Those
--- Scopes are all that such a writer could have read from. They include a
+-- refuses a Sentence, a Summary or a Community written from an older count
+-- (ADR-0054). Those Scopes are all that such a writer could have read from,
+-- and for a Summary they include its Node's Scope. They include a
 -- Scope that holds no text yet, and for Erase Episode each Scope it would
 -- reach were every Node the Episode touched to lose a name.
 --
@@ -170,10 +171,10 @@
 --      the locks' keys (`gnomon.advance_erasure_counts`). A write of
 --      generated text that checks the count holds this lock in shared mode to
 --      its commit, so the Erasure waits for each such write in flight, and
---      then sees what it stored. The write takes it before its Edge's lock,
---      too. So a transaction that stores several texts of one Scope holds the
---      count when it takes each later Edge, and an Erasure that waits for the
---      count holds no Edge it could want;
+--      then sees what it stored. The write takes it before its Edge's or
+--      Nodes' locks, too. So a transaction that stores several texts of one
+--      Scope holds the count when it takes each later Edge or Node, and an
+--      Erasure that waits for the count holds none it could want;
 --   3. the advisory lock of the Episode's ID, which Retract Episode also
 --      takes;
 --   4. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
@@ -218,16 +219,16 @@
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
 -- creating an Edge takes the locks of both its endpoints, in order of their
 -- IDs. A write to an affected Node therefore waits until the Erasure
--- commits. A Sentence written in a Scope of step 1 waits for it at the
--- erasure count, and is then refused. Any other write to an unaffected one
+-- commits. A Sentence, Summary or Community written in a Scope of step 1
+-- waits for it at the erasure count, and is then refused. Any other write to an unaffected one
 -- does not wait for these locks, but it can wait for a full vector until the
 -- Erasure commits. It does when it takes a full vector the Erasure has
 -- deleted. An Edge cannot join
 -- a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
 -- writes them, one that writes to several Scopes takes their locks as it
--- goes, and one that writes a Node or an Edge and then a Sentence takes the
--- count's lock after theirs. Each can still deadlock with an Erasure. Postgres detects the
+-- goes, and one that writes a Node or an Edge, or ends a Community, and
+-- then writes generated text takes the count's lock after theirs. Each can still deadlock with an Erasure. Postgres detects the
 -- deadlock and rolls one of them back in full.
 --
 -- Conflicts and the isolation level (ADR-0026, #132). A deadlock (40P01) or

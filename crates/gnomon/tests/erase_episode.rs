@@ -198,16 +198,14 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         citations: cites.into_iter().map(DerivedCitation::of).collect(),
     };
     let e_summary = w
-        .caller()
         .write_summary(
-            w.tenant,
+            &w.caller(),
             &summarize(format!("{MARKER}: a's plan"), vec![e, f]),
         )
         .await
         .unwrap();
     let f_summary = w
-        .caller()
-        .write_summary(w.tenant, &summarize("a is on basic".into(), vec![f]))
+        .write_summary(&w.caller(), &summarize("a is on basic".into(), vec![f]))
         .await
         .unwrap();
     let community =
@@ -221,16 +219,17 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
             citations: cites.into_iter().map(DerivedCitation::of).collect(),
         };
     let e_community = w
-        .caller()
         .write_community(
-            w.tenant,
+            &w.caller(),
             &community(vec![a], format!("{MARKER}: a and Acme"), vec![f, e]),
         )
         .await
         .unwrap();
     let f_community = w
-        .caller()
-        .write_community(w.tenant, &community(vec![d], "d's group".into(), vec![f]))
+        .write_community(
+            &w.caller(),
+            &community(vec![d], "d's group".into(), vec![f]),
+        )
         .await
         .unwrap();
     // Each is embedded for Search (`0004_search.sql`), and each has token rows
@@ -1448,21 +1447,20 @@ async fn an_erasure_erases_a_node_left_with_nothing_whatever_other_nodes_hold_bu
     let member = w
         .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
         .await;
-    w.caller()
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![member],
-                content: "An account".into(),
-                as_of_valid: at(2024, 4, 1),
-                citations: vec![DerivedCitation::of(f)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_community(
+        &w.caller(),
+        &NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![member],
+            content: "An account".into(),
+            as_of_valid: at(2024, 4, 1),
+            citations: vec![DerivedCitation::of(f)],
+        },
+    )
+    .await
+    .unwrap();
 
     let erasure = w.erase(e).await;
 

@@ -318,6 +318,8 @@ tx.write_stages(&[finish]).await?;
 tx.commit().await?;
 ```
 
+`write_summary` and `write_community` take counts the same way, read before what the text is written from. `write_summary` takes the count of the Summary's Scope and then that of the Node's Scope, which are one number when the two are the same Scope. `write_community` takes the count of its Scope.
+
 Nothing in it is saved until `commit` succeeds. Dropping it saves nothing, and `commit` fails once a call in it has failed. It holds one pooled connection until it ends, so make model calls before you start it.
 
 ### The isolation level and raw SQL

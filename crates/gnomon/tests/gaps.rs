@@ -96,19 +96,18 @@ fn set(gaps: Vec<Gap>) -> HashSet<Gap> {
 }
 
 async fn summary(w: &World, node: NodeId, content: &str, episode: EpisodeId) -> gnomon::SummaryId {
-    w.caller()
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(SCOPE),
-                node,
-                content: content.into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap()
+    w.write_summary(
+        &w.caller(),
+        &NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: content.into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap()
 }
 
 async fn community(
@@ -129,21 +128,20 @@ async fn community_in(
     members: Vec<NodeId>,
     episode: EpisodeId,
 ) -> CommunityId {
-    caller
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(scope),
-                replaces,
-                inherits: None,
-                members,
-                content: "A group.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap()
+    w.write_community(
+        caller,
+        &NewCommunity {
+            scope: Scope::new(scope),
+            replaces,
+            inherits: None,
+            members,
+            content: "A group.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -879,34 +877,32 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
     // An Edge of billing from its Node to support's, so it has every kind of
     // gap there, a Summary and a Community among them.
     w.edge_in("billing", cy, globex, billing, json!({})).await;
-    w.worker_in("billing")
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new("billing"),
-                node: cy,
-                content: "Cy.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(billing)],
-            },
-        )
-        .await
-        .unwrap();
-    w.worker_in("billing")
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new("billing"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![cy, globex],
-                content: "Cy and Globex.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(billing)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.worker_in("billing"),
+        &NewSummary {
+            scope: Scope::new("billing"),
+            node: cy,
+            content: "Cy.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(billing)],
+        },
+    )
+    .await
+    .unwrap();
+    w.write_community(
+        &w.worker_in("billing"),
+        &NewCommunity {
+            scope: Scope::new("billing"),
+            replaces: vec![],
+            inherits: None,
+            members: vec![cy, globex],
+            content: "Cy and Globex.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(billing)],
+        },
+    )
+    .await
+    .unwrap();
 
     let both = w.seeing(&[SCOPE, "billing"]);
     let support_gaps = all_gaps(&both, &w, SCOPE).await;
@@ -990,8 +986,8 @@ async fn a_node_with_a_summary_in_another_scope_alone_still_needs_one_in_its_own
         .await;
     w.edge_in("billing", ada, acme, billing, json!({})).await;
     let both = w.seeing(&[SCOPE, "billing"]);
-    both.write_summary(
-        w.tenant,
+    w.write_summary(
+        &both,
         &NewSummary {
             scope: Scope::new("billing"),
             node: ada,
@@ -1064,10 +1060,10 @@ async fn a_community_written_in_another_scope_when_one_closed_is_not_its_replace
     };
     let both = w.seeing(&[SCOPE, "billing"]);
     let mut tx = both.transaction(w.tenant).await.unwrap();
-    tx.write_community(&new(SCOPE, vec![first], ada, e))
+    w.write_community_in(&mut tx, &new(SCOPE, vec![first], ada, e))
         .await
         .unwrap();
-    tx.write_community(&new("billing", vec![], cy, billing))
+    w.write_community_in(&mut tx, &new("billing", vec![], cy, billing))
         .await
         .unwrap();
     tx.commit().await.unwrap();

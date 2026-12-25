@@ -790,8 +790,8 @@ const WRITERS: &[&str] = &[
     "gnomon.count_due(uuid)",
     "gnomon.finish_stage(uuid,uuid,text,integer,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
-    "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[])",
-    "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[])",
+    "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[],bigint,bigint)",
+    "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[],bigint)",
     "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
     "gnomon.store_sentence(uuid,uuid,text,bigint)",
@@ -1506,7 +1506,7 @@ async fn temporary_types_named_like_built_in_types_run_nothing_of_the_callers_as
     .expect("recording an Episode");
     tx.query_typed(
         "select gnomon.write_summary($1, 'support', $2, 'Ada, an engineer.', now(), $3,
-           null, null)",
+           null, null, 0, 0)",
         &[
             (&w.t1, Type::UUID),
             (&node, Type::UUID),
@@ -2116,6 +2116,8 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: cites.clone(),
             },
+            0,
+            0,
         )
         .await
         .unwrap();
@@ -2131,6 +2133,7 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: cites,
             },
+            0,
         )
         .await
         .unwrap();
@@ -3341,6 +3344,10 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
     .await;
     // A Summary of the Node and a Community holding it, each citing the
     // Episode (ADR-0014, `0003_reads_and_writes.sql`).
+    let count = single
+        .erasure_count(None, &Scope::new("support"))
+        .await
+        .unwrap();
     single
         .write_summary(
             None,
@@ -3351,6 +3358,8 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
                 as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            count,
+            count,
         )
         .await
         .unwrap();
@@ -3366,6 +3375,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
                 as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            count,
         )
         .await
         .unwrap();
@@ -7427,6 +7437,8 @@ async fn cleanup_world() -> CleanupWorld {
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
             },
+            0,
+            0,
         )
         .await
         .unwrap()
@@ -7443,6 +7455,7 @@ async fn cleanup_world() -> CleanupWorld {
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
             },
+            0,
         )
         .await
         .unwrap()
@@ -8239,7 +8252,7 @@ async fn summarized() -> Summarized {
             "billing's Node",
         ),
     ] {
-        ids.push(both.write_summary(t1, &s).await.unwrap().0);
+        ids.push(both.write_summary(t1, &s, 0, 0).await.unwrap().0);
     }
     let community = both
         .write_community(
@@ -8253,6 +8266,7 @@ async fn summarized() -> Summarized {
                 as_of_valid: at,
                 citations: vec![gnomon::DerivedCitation::of(EpisodeId(g.n.w.t1_support))],
             },
+            0,
         )
         .await
         .unwrap()
@@ -8299,9 +8313,9 @@ async fn no_function_commits_a_summary_or_community_without_a_citation_or_a_comm
     let t1 = n.w.t1;
     let before = summary_and_community_rows(&n.w.db).await;
     let summary = "select gnomon.write_summary($1, 'support', $2, 'prose', '2024-06-01', $3,
-                     null, null)";
+                     null, null, 0, 0)";
     let community = "select gnomon.write_community($1, 'support', '{}', null, $2, 'prose',
-                       '2024-06-01', $3, null, null)";
+                       '2024-06-01', $3, null, null, 0)";
     for role in [USER, WORKER] {
         for (sql, members, episodes, message) in [
             (
@@ -8491,7 +8505,7 @@ async fn a_caller_sees_and_writes_no_summary_or_community_of_another_tenant_or_s
         let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
         let r = tx
             .query_typed(
-                "select gnomon.write_summary($1, $2, $3, 'forged', '2024-06-01', array[$4], null, null)",
+                "select gnomon.write_summary($1, $2, $3, 'forged', '2024-06-01', array[$4], null, null, 0, 0)",
                 &[
                     (&tenant, Type::UUID),
                     (&scope, Type::TEXT),
@@ -8632,7 +8646,7 @@ async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations
     assert_invalid_write(
         tx.query_typed(
             "select gnomon.write_summary($1, 'support', $2, 'forged', '2024-06-01',
-                                         array[$3], array['plan', 'name'], null)",
+                                         array[$3], array['plan', 'name'], null, 0, 0)",
             &[
                 (&t1, Type::UUID),
                 (&d.g.n.n1, Type::UUID),
@@ -8648,7 +8662,7 @@ async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations
     let tx = as_caller(&mut client, WORKER, &claims(t1, &["support"])).await;
     tx.query_typed(
         "select gnomon.write_community($1, 'support', array[null]::uuid[], null, array[$2],
-                                       'forged', '2024-06-01', array[$3], null, null)",
+                                       'forged', '2024-06-01', array[$3], null, null, 0)",
         &[
             (&t1, Type::UUID),
             (&d.g.n.n1, Type::UUID),
@@ -8791,7 +8805,7 @@ async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_t
     let new_summary: Uuid = tx
         .query_typed(
             "select gnomon.write_summary($1, 'support', $2, 'again', '2024-06-01',
-                                         array[$3], null, null)",
+                                         array[$3], null, null, 0, 0)",
             &[
                 (&w.t1, Type::UUID),
                 (&d.g.n.n1, Type::UUID),
@@ -8804,7 +8818,7 @@ async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_t
     let new_community: Uuid = tx
         .query_typed(
             "select gnomon.write_community($1, 'support', array[$2]::uuid[], $2, array[$3]::uuid[],
-                                           'again', '2024-06-01', array[$4], null, null)",
+                                           'again', '2024-06-01', array[$4], null, null, 0)",
             &[
                 (&w.t1, Type::UUID),
                 (&d.community, Type::UUID),
@@ -8935,7 +8949,7 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
     for content in ["a first draft", "a second draft"] {
         tx.query_typed(
             "select gnomon.write_summary($1, 'support', $2, $3, '2024-06-01', array[$4],
-                                         null, null)",
+                                         null, null, 0, 0)",
             &[
                 (&w.t1, Type::UUID),
                 (&d.g.n.n1, Type::UUID),
@@ -8952,7 +8966,7 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
             .query_typed(
                 "select gnomon.write_community($1, 'support', array[$2]::uuid[], null,
                                                array[$3]::uuid[], $4, '2024-06-01', array[$5],
-                                               null, null)",
+                                               null, null, 0)",
                 &[
                     (&w.t1, Type::UUID),
                     (&replaces, Type::UUID),
@@ -9060,6 +9074,8 @@ async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_the_summaries
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_billing))],
             },
+            0,
+            0,
         )
         .await
         .unwrap()
@@ -9499,6 +9515,8 @@ async fn derived_world() -> DerivedWorld {
                     as_of_valid: at,
                     citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
                 },
+                0,
+                0,
             )
             .await
             .unwrap();
@@ -9514,6 +9532,7 @@ async fn derived_world() -> DerivedWorld {
                     as_of_valid: at,
                     citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
                 },
+                0,
             )
             .await
             .unwrap();
@@ -9934,6 +9953,8 @@ async fn an_episode_edge_or_summary_of_a_scope_the_caller_cannot_see_changes_no_
                 .map(|e| gnomon::DerivedCitation::of(*e))
                 .collect(),
         },
+        0,
+        0,
     )
     .await
     .unwrap();
@@ -11013,6 +11034,8 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
                 as_of_valid: "2024-03-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            0,
+            0,
         )
         .await
         .unwrap();
@@ -11028,6 +11051,7 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
                 as_of_valid: "2024-03-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            0,
         )
         .await
         .unwrap();

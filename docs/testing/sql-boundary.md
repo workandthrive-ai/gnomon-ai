@@ -187,7 +187,7 @@
   DELETE or TRUNCATE on the embedding tables. On `gnomon.erasure_count` callers and the writer hold
   SELECT and the eraser SELECT, INSERT of the Tenant and Scope and UPDATE of the count, so only an
   Erasure changes a count. `gnomon.read_erasure_count` is among the reads that take a Tenant, and
-  `gnomon.store_sentence` refuses a count that has moved (ADR-0054). `gnomon.store_sentence` is a
-  definer and
+  `gnomon.store_sentence`, `gnomon.write_summary` and `gnomon.write_community` refuse a count that
+  has moved (ADR-0054). `gnomon.store_sentence` is a definer and
   `gnomon.list_gaps` an invoker, both with the search path `pg_catalog, pg_temp` and executable by
   the two caller roles alone.

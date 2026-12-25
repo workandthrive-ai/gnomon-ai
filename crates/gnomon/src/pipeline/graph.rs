@@ -148,6 +148,13 @@ pub(crate) fn model_stage_error(error: &ModelError) -> StageError {
     Failure::Model(error.clone()).record().0
 }
 
+/// The error for a Summary or Community an Erasure kept from being written,
+/// as the Sentence stage records it. `maintain`'s report on the surfaces
+/// shows it.
+pub(crate) fn erasure_count_moved_error() -> StageError {
+    Failure::ErasureCountMoved.record().0
+}
+
 impl From<EmbedError> for Failure {
     fn from(e: EmbedError) -> Self {
         Failure::Embed(e)

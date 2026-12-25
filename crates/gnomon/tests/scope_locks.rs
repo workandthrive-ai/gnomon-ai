@@ -127,7 +127,7 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
     let mut setup = w.db.login().await;
     let community = format!(
         "select gnomon.write_community('{t}', 'billing', '{{}}', null, array['{a}']::uuid[], \
-         'who pays', now(), array['{e}']::uuid[], array['plan'], array[null]::text[])"
+         'who pays', now(), array['{e}']::uuid[], array['plan'], array[null]::text[], 0)"
     );
     for sql in [
         community.clone(),
@@ -296,7 +296,7 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             None,
             format!(
                 "select gnomon.write_summary('{t}', 'billing', '{a}', 'pays', now(), \
-                 array['{e}']::uuid[], array['plan'], array[null]::text[])"
+                 array['{e}']::uuid[], array['plan'], array[null]::text[], 0, 0)"
             ),
         ),
         ("write_community", None, community),
@@ -938,7 +938,7 @@ async fn an_erasure_holds_the_lock_of_each_scope_it_reaches() {
     w.edge_in("hr", owner, acme, h, json!({ "share": 1 })).await;
     let summary = format!(
         "select gnomon.write_summary('{}', '{SCOPE}', '{}', 'pays', now(), \
-         array['{}']::uuid[], array['name'], array[null]::text[])",
+         array['{}']::uuid[], array['name'], array[null]::text[], 0, 0)",
         w.tenant.0, acme.0, s.0
     );
     let mut client = w.db.login().await;
@@ -1062,7 +1062,7 @@ async fn a_community_with_a_node_of_another_scope_locks_no_node_before_that_scop
     let sql = format!(
         "select gnomon.write_community('{}', 'billing', '{{}}', null, \
          array['{}', '{}']::uuid[], 'x', now(), array['{}']::uuid[], array['name'], \
-         array[null]::text[])",
+         array[null]::text[], 0)",
         w.tenant.0, ours.0, theirs.0, b.0
     );
 
@@ -1121,7 +1121,7 @@ async fn a_call_locks_the_scopes_it_reaches_and_no_other() {
         .await;
     let summary = format!(
         "select gnomon.write_summary('{t}', 'hr', '{}', 'pays', now(), array['{}']::uuid[], \
-         array['name'], array[null]::text[])",
+         array['name'], array[null]::text[], 0, 0)",
         their_company.0, h.0
     );
     run(&mut client, &all, &summary, true).await.unwrap();
@@ -1205,7 +1205,7 @@ async fn a_call_locks_the_scopes_it_reaches_and_no_other() {
         (
             format!(
                 "select gnomon.write_summary('{t}', 'billing', '{a}', 'pays', now(), \
-                 array['{e}']::uuid[], array['plan'], array[null]::text[])"
+                 array['{e}']::uuid[], array['plan'], array[null]::text[], 0, 0)"
             ),
             billing,
         ),
@@ -1213,7 +1213,7 @@ async fn a_call_locks_the_scopes_it_reaches_and_no_other() {
             format!(
                 "select gnomon.write_community('{t}', 'billing', '{{}}', null, \
                  array['{a}']::uuid[], 'who pays', now(), array['{e}']::uuid[], array['plan'], \
-                 array[null]::text[])"
+                 array[null]::text[], 0)"
             ),
             billing,
         ),
@@ -1359,7 +1359,7 @@ async fn a_summary_of_another_scopes_node_takes_both_scope_locks_in_order() {
         .await;
     let sql = format!(
         "select gnomon.write_summary('{}', '{of_summary}', '{}', 'pays', now(), \
-         array['{}']::uuid[], array['name'], array[null]::text[])",
+         array['{}']::uuid[], array['name'], array[null]::text[], 0, 0)",
         w.tenant.0, acme.0, s.0
     );
 
@@ -1440,7 +1440,7 @@ async fn an_erasure_locks_the_scope_of_a_summary_that_drew_on_an_edge_it_erases(
     // Edge.
     let summary = format!(
         "select gnomon.write_summary('{t}', 'billing', '{}', 'owned', now(), \
-         array['{}']::uuid[], array['name'], array[null]::text[])",
+         array['{}']::uuid[], array['name'], array[null]::text[], 0, 0)",
         y.0, b.0
     );
     let mut client = w.db.login().await;
@@ -1478,19 +1478,20 @@ async fn an_erasure_of_an_edge_fails_to_be_run_again_when_a_summary_of_its_end_a
         .await;
 
     // A Summary of y in billing, not committed when the Erasure reads what it
-    // reaches. The Erasure then waits for y's lock.
+    // reaches. The Erasure then waits at support's erasure count, which the
+    // write holds for y (ADR-0054).
     let writer = open(
         &w,
         &format!(
             "select gnomon.write_summary('{t}', 'billing', '{}', 'owned', now(), \
-             array['{}']::uuid[], array['name'], array[null]::text[])",
+             array['{}']::uuid[], array['name'], array[null]::text[], 0, 0)",
             y.0, b.0
         ),
     )
     .await;
     let sql = format!("select gnomon.erase_edge('{t}', '{}')", edge.0);
     let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql.clone());
-    w.until_one_waits_for(y.0).await;
+    w.until_waiting(1).await;
     writer.batch_execute("commit").await.unwrap();
 
     assert_eq!(
@@ -1542,7 +1543,7 @@ async fn erase_episode_locks_the_scope_of_each_text_a_lost_name_reaches() {
         if billing_holds == "a Summary of the neighbour" {
             let summary = format!(
                 "select gnomon.write_summary('{t}', 'billing', '{}', 'owns Acme', now(), \
-                 array['{}']::uuid[], array['name'], array[null]::text[])",
+                 array['{}']::uuid[], array['name'], array[null]::text[], 0, 0)",
                 x.0, b.0
             );
             let mut client = w.db.login().await;
@@ -1611,24 +1612,20 @@ async fn erase_episode_fails_to_be_run_again_when_a_neighbours_summary_appears_i
     let x = w
         .node("account", s, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
         .await;
+    let h = w.episode_in("hr", at(2024, 1, 4), "hr").await;
     let y = w
         .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
         .await;
     w.edge(x, y, s, ValidTime::UNKNOWN, json!({ "share": 1 }))
         .await;
+    let owner = w
+        .node_in("hr", "account", h, json!({ "plan": "pro" }))
+        .await;
+    w.edge_in("hr", owner, y, h, json!({ "share": 2 })).await;
 
-    // The Erasure stops at its delete of y's Version, with every lock it
-    // takes held. It holds none of x, which the Episode did not touch, so a
-    // Summary of x in billing commits meanwhile.
-    let holder = w.db.admin().await;
-    holder.batch_execute("begin").await.unwrap();
-    holder
-        .execute_typed(
-            "select from gnomon.version where node_id = $1 for update",
-            &[(&y.0, Type::UUID)],
-        )
-        .await
-        .unwrap();
+    // The Erasure waits for hr's lock, so it has taken no erasure count yet
+    // (ADR-0054), and a Summary of x in billing commits meanwhile.
+    let holder = w.hold_scope("hr").await;
     let sql = format!("select gnomon.erase_episode('{t}', '{}')", e.0);
     let erasure = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql.clone());
     w.until_waiting(1).await;
@@ -1636,7 +1633,7 @@ async fn erase_episode_fails_to_be_run_again_when_a_neighbours_summary_appears_i
         &w,
         &format!(
             "select gnomon.write_summary('{t}', 'billing', '{}', 'owns Acme', now(), \
-             array['{}']::uuid[], array['name'], array[null]::text[])",
+             array['{}']::uuid[], array['name'], array[null]::text[], 0, 0)",
             x.0, b.0
         ),
     )

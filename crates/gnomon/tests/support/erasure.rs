@@ -4,9 +4,10 @@
 //! until Erasure deletes from it.
 
 use gnomon::{
-    AsOf, EdgeId, EpisodeErasure, EpisodeId, GraphErasure, KindOf, NewEdge, NewEpisode, NewKind,
-    NewNode, NodeId, NodeVersion, Patch, Scope, StageOutcome, StageRecord, StageUsage, StageWrite,
-    Store, TenantId, ValidTime, VersionId,
+    AsOf, Caller, CommunityId, EdgeId, EpisodeErasure, EpisodeId, Error, GraphErasure, KindOf,
+    NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeId, NodeVersion, Patch,
+    Scope, StageOutcome, StageRecord, StageUsage, StageWrite, Store, SummaryId, TenantId,
+    Transaction, ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -642,6 +643,88 @@ impl World {
             .unwrap();
     }
 
+    /// The erasure counts a write of `summary` names, as they stand: those
+    /// of its Scope and of its Node's, read past RLS.
+    pub async fn summary_counts(&self, summary: &NewSummary) -> (i64, i64) {
+        let row = &self
+            .db
+            .admin()
+            .await
+            .query_typed(
+                "select
+                   coalesce((select erasures from gnomon.erasure_count
+                             where tenant_id = $1 and scope = $2), 0),
+                   coalesce((select c.erasures from gnomon.node n
+                             join gnomon.erasure_count c
+                               on c.tenant_id = n.tenant_id and c.scope = n.scope
+                             where n.tenant_id = $1 and n.id = $3), 0)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&summary.scope.as_str(), Type::TEXT),
+                    (&summary.node.0, Type::UUID),
+                ],
+            )
+            .await
+            .unwrap()[0];
+        (row.get(0), row.get(1))
+    }
+
+    /// The erasure count of `scope` as it stands, read past RLS: what a
+    /// write of a Community of it names.
+    pub async fn count_of(&self, scope: &Scope) -> i64 {
+        self.db
+            .admin()
+            .await
+            .query_typed(
+                "select coalesce((select erasures from gnomon.erasure_count
+                                  where tenant_id = $1 and scope = $2), 0)",
+                &[(&self.tenant.0, Type::UUID), (&scope.as_str(), Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    }
+
+    /// Writes `summary` as `caller` with the counts as they stand.
+    pub async fn write_summary(
+        &self,
+        caller: &Caller<'_>,
+        summary: &NewSummary,
+    ) -> Result<SummaryId, Error> {
+        let (own, node) = self.summary_counts(summary).await;
+        caller.write_summary(self.tenant, summary, own, node).await
+    }
+
+    /// [`write_summary`](Self::write_summary) in the transaction `tx`.
+    pub async fn write_summary_in(
+        &self,
+        tx: &mut Transaction,
+        summary: &NewSummary,
+    ) -> Result<SummaryId, Error> {
+        let (own, node) = self.summary_counts(summary).await;
+        tx.write_summary(summary, own, node).await
+    }
+
+    /// Writes `community` as `caller` with the count as it stands.
+    pub async fn write_community(
+        &self,
+        caller: &Caller<'_>,
+        community: &NewCommunity,
+    ) -> Result<CommunityId, Error> {
+        let count = self.count_of(&community.scope).await;
+        caller.write_community(self.tenant, community, count).await
+    }
+
+    /// [`write_community`](Self::write_community) in the transaction `tx`.
+    pub async fn write_community_in(
+        &self,
+        tx: &mut Transaction,
+        community: &NewCommunity,
+    ) -> Result<CommunityId, Error> {
+        let count = self.count_of(&community.scope).await;
+        tx.write_community(community, count).await
+    }
+
     pub async fn sentence_of(&self, version: VersionId) -> Option<String> {
         self.db
             .admin()
@@ -1198,4 +1281,15 @@ pub async fn tables_with_a_scope(admin: &Client) -> Vec<String> {
         .iter()
         .map(|r| r.get(0))
         .collect()
+}
+
+/// The write was refused because an Erasure has reached a Scope whose count
+/// it named (ADR-0054).
+pub fn assert_count_moved<T: std::fmt::Debug>(written: Result<T, Error>, what: &str) {
+    match written {
+        Err(Error::Database(d)) => {
+            assert_eq!(d.code(), Some(gnomon::ERASURE_COUNT_MOVED), "{what}: {d}");
+        }
+        other => panic!("{what}: expected the refusal of a moved count, got {other:?}"),
+    }
 }

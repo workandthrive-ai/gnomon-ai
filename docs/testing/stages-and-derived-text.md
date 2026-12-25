@@ -49,7 +49,13 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   Erase Episode removes more for a Node that loses a name (ADR-0054, [erasure.md](erasure.md)). A
   Node Erase Episode would leave bare, that loses no name and is no end of an Edge it erases, stays
   while a Summary that cites another Episode names it. A Summary commits
-  with the stage records its transaction writes.
+  with the stage records its transaction writes. A Summary and a Community take the erasure count of
+  their writer's reading (ADR-0054, [erasure.md](erasure.md)). A count an Erasure moved refuses the
+  write, which leaves no row, and a null count is refused. A first Summary of another Scope's Node is
+  refused when the Erasure reached only the Node's Scope, and when it reached only the Summary's. A
+  write beside a running Erasure waits at the count and is refused, an Erasure waits for a write that
+  came first and removes what it stored, and a transaction of several Communities neither deadlocks
+  with an Erasure of a later one's member nor keeps an earlier one when a later one is refused.
 - `crates/gnomon/tests/sentences.rs` is seam 1 for storing a Sentence (ADR-0013). Storing one adds,
   removes and changes no Version row or Recorded time, and the next call finds the Edge Version by a
   word only the Sentence holds while no embedding exists. Inside the storing transaction its words

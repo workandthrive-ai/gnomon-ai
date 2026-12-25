@@ -468,12 +468,14 @@ async fn store_output(
         }
         Output::Summary => {
             let node = named_node(w, e, &name).await;
-            tx.write_summary(&new_summary(node, e)).await.unwrap();
+            w.write_summary_in(tx, &new_summary(node, e)).await.unwrap();
             Saved::Summary(node)
         }
         Output::Community => {
             let node = named_node(w, e, &name).await;
-            tx.write_community(&new_community(node, e)).await.unwrap();
+            w.write_community_in(tx, &new_community(node, e))
+                .await
+                .unwrap();
             Saved::Community(node)
         }
     }

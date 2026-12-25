@@ -443,6 +443,8 @@ async fn a_read_summaries_that_returns_a_column_of_another_type_fails_the_read()
                 as_of_valid: instant("2024-01-01T00:00:00Z"),
                 citations: vec![DerivedCitation::of(source)],
             },
+            0,
+            0,
         )
         .await
         .unwrap();
