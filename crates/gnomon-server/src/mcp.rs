@@ -330,8 +330,9 @@ const RETRACT_EPISODE_DESCRIPTION: &str = "Returns the Versions a Retraction of 
 const ERASE_EPISODE_DESCRIPTION: &str = "Returns what an Erasure of an Episode removed and \
     recomputed. Erasure deletes the Episode, every Version derived from it alone and every \
     value it alone supplied, leaving no trace, and recomputes the Versions it shared with \
-    other Episodes. It cannot be undone; to record that an Episode was wrong and keep the \
-    history, use `retract_episode`.";
+    other Episodes. It also deletes the Sentences, Summaries and Communities that drew on what \
+    it removes, which are missing until they are generated again from what remains. It cannot be \
+    undone; to record that an Episode was wrong and keep the history, use `retract_episode`.";
 
 /// What a tool's `tenant` argument means over MCP: the gate fills a
 /// left-out Tenant with the token's (`App::invoke`).

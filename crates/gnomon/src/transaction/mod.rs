@@ -427,6 +427,12 @@ impl Drop for Conn {
 ///   [`Error::Conflict`], the whole transaction rolled back and can be run
 ///   again from the start, by whoever holds it; [`Error::can_run_again`]
 ///   says when that is possible.
+/// - A write of a Sentence, a Summary or a Community takes the lock of its
+///   Scope's erasure count, which an Erasure takes before any Node or Edge
+///   (ADR-0054). So write generated texts before you write a Node or an Edge
+///   or end a Community. In the other order the transaction can deadlock with
+///   an Erasure, and so can one that writes generated texts of two Scopes.
+///   PostgreSQL then rolls one of the two back, with [`Error::Conflict`].
 pub struct Transaction {
     conn: Conn,
     tenant: TenantId,

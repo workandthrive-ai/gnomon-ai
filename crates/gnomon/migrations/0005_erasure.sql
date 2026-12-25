@@ -275,9 +275,13 @@
 -- with a serialization failure when a transaction that started later wrote
 -- one first. The paragraph on conflicts above says who runs it again.
 --
--- Erasure reaches the tables beyond the graph's own in four places, and
--- only there:
+-- Erasure reaches the tables beyond the graph's own in five places, and
+-- only there, but for the requests for `maintain` that the triggers at the
+-- end of this file write:
 --
+--   `gnomon.advance_erasure_counts`
+--                                the erasure count of each Scope it reaches,
+--                                which it advances and never deletes.
 --   `gnomon.erase_episode_rows`  every row that names the Episode: stage
 --                                records and usage counts, and Summaries and
 --                                Communities with their Citations.
@@ -293,7 +297,7 @@
 --                                Edge Versions those leave again.
 --   `gnomon.delete_unused_embeddings`
 --                                the full vectors that only the rows deleted
---                                in the other three used and that no Version
+--                                in the three above used and that no Version
 --                                it reopens or replays takes again.
 --                                `gnomon.erase_episode` calls it once.
 --
@@ -390,9 +394,13 @@
 -- Copies of the erased bytes stay in dead tuples and index pages until
 -- Postgres vacuums the tables (ADR-0003).
 --
--- These Erasures reach the tables beyond the graph's own in five places,
--- and only there:
+-- These Erasures reach the tables beyond the graph's own in six places, and
+-- only there, but for the same requests for `maintain`:
 --
+--   `gnomon.advance_erasure_counts`
+--                                  the erasure count of each Scope they
+--                                  reach, which they advance. That of an
+--                                  erased Scope stays too.
 --   `gnomon.erase_reached_texts`   the Summaries and Communities that drew on
 --                                  an erased Node or Edge, with their
 --                                  Citations and members.
@@ -407,7 +415,7 @@
 --                                  Episodes.
 --   `gnomon.delete_unused_embeddings`
 --                                  the full vectors that only the rows
---                                  deleted in the other four used.
+--                                  deleted in the four above used.
 --                                  `gnomon.erase_graph` calls it once.
 --
 -- Every table of the graph has the `<table>_eraser` policy of 0001, so an
@@ -1554,7 +1562,7 @@ create function gnomon.request_maintain_after_erasure() returns trigger
     perform gnomon.refuse_changed_tenant('the request for a run of maintain', old.tenant_id);
     if not v_asked ? v_key then
       -- An Erasure of a whole Scope leaves nothing to rebuild and no row of
-      -- the Scope.
+      -- the Scope but its erasure count.
       if not exists (select from gnomon.episode e
                      where e.tenant_id = old.tenant_id and e.scope = old.scope)
          and not exists (select from gnomon.node n

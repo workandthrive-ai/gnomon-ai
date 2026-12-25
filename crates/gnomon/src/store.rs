@@ -850,6 +850,14 @@ impl Caller<'_> {
     /// too, and a Node only once no Edge joins it, in whichever Scope it is.
     /// The result names only the Nodes and Edges the caller can read.
     ///
+    /// The generated texts that drew on what it removes go too, current and
+    /// closed, in every Scope (ADR-0054): the Summaries and Communities that
+    /// cite the Episode, the Sentences of the Edge Versions it removes or
+    /// works out again, and the Summaries of the Nodes at both ends of an
+    /// Edge it erases, with the Communities that hold them. A Node left
+    /// without a name it had loses the Sentences of all its Edges, its own and
+    /// its neighbours' Summaries, and the Communities that hold any of them.
+    ///
     /// Erasure is a definer function that the migrations grant to no caller
     /// role, so a call fails with [`Error::Forbidden`] until the deployment
     /// grants EXECUTE on `gnomon.erase_episode` (ADR-0009). The Episode must
@@ -1130,7 +1138,9 @@ impl Caller<'_> {
     /// The new row's lasting ID is the one `inherits` names, or else its own
     /// row's ID (ADR-0022). A Node in two current Communities fails the
     /// commit with [`Error::InvalidWrite`], so a transaction may write and end
-    /// Communities in any order.
+    /// Communities in any order. Write first where you can:
+    /// [`end_community`](Self::end_community) locks Nodes, and a write after it
+    /// can deadlock with an Erasure ([`Transaction`]).
     pub async fn write_community(
         &self,
         tenant: impl Into<Option<TenantId>>,
