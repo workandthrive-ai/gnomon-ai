@@ -110,6 +110,25 @@
   counts both before and after, that an Alias is not a name, that an Edge Version that loses its
   Sentence is still found by its marked properties, and that a Node left bare by the loss goes with
   the texts that held the name. `sentences.rs` shows the gap listing naming such a Version again.
+- `crates/gnomon/tests/no_residue_pipeline.rs` is seam 2: the same four Erasures over what the
+  Pipeline wrote (ADR-0054). Random Episodes go through `add_episode` with a scripted chat model and
+  embedder, `maintain` writes the Sentences, Summaries, Communities and embeddings, and random
+  Erasures of Episodes, Nodes and Edges follow, then an Erasure of one more Node and Edge and of the
+  Scope. In every case the first Episode calls its account by a name no other Episode states, and
+  the second calls the same account by the name the other Episodes use, which the scripted model
+  judges the same Node. So the second Episode's Sentence, the Summaries around it and a Community
+  hold a name it never stated. The first Episode is always among those erased. Only an Episode that
+  creates its Node states such a name, since a later Alias would rewrite the list of Aliases and
+  keep it (#539). After each Erasure, and after `maintain` runs again, no row of any table holds a
+  value or a name that only an erased Episode stated, and no full vector of a text that held one is
+  left (`support::erasure::assert_no_residue`). No table but the Episodes' holds a value or a name
+  the graph held before and no longer does, since Erase Node and Erase Edge keep the Episodes
+  (`assert_held_nowhere`). Every Sentence, Summary and Community that drew on something the Erasure
+  removed is gone, and every other is left as it was, except a Sentence of a recomputed Edge, which
+  may go or stay. `maintain` gives neither model anything that was erased. The suite fails unless
+  each of the four Erasures removed a text, some texts had to be left, a name travelled into a
+  Sentence, a Summary and a Community, and the loss of a name alone reached a Sentence and a Summary
+  that held it. `PROPTEST_RNG_SEED` fixes the cases.
 - `crates/gnomon/tests/scope_locks.rs` is seam 1 for the Scope lock (ADR-0052, #279, #519). Each
   definer function that writes, held against its Scope's lock in exclusive mode, waits and then
   succeeds, and the test reads the functions from the catalog, so a new one without a case fails it.

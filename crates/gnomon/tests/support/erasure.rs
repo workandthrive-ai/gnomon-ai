@@ -785,17 +785,56 @@ pub struct Residue<'a> {
     pub versions: &'a [Uuid],
     /// The surviving Versions it recomputed, whose derived rows must go.
     pub recomputed: &'a [Uuid],
-    /// Text only the erased rows held.
+    /// Text only the erased rows held. No row may contain one, and no full
+    /// vector may be left of one, so give an embedded text whole.
     pub markers: &'a [&'a str],
 }
 
+/// Checks, past RLS, that no row of any gnomon table but those of `kept`
+/// holds one of `texts`, and that no full vector is left of one. Every table
+/// comes from the catalog.
+pub async fn assert_held_nowhere(admin: &Client, texts: &[&str], kept: &[&str]) {
+    for table in gnomon_tables(admin).await {
+        if kept.contains(&table.as_str()) {
+            continue;
+        }
+        let n: i64 = admin
+            .query_typed(
+                &format!(
+                    "select count(*) from gnomon.{table} x
+                     where exists (select from unnest($1::text[]) s where strpos(x::text, s) > 0)"
+                ),
+                &[(&texts, Type::TEXT_ARRAY)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(n, 0, "gnomon.{table} still holds an erased ID or value");
+    }
+    // A full vector holds no text, so the check above cannot read one. Its
+    // row names the text by its hash.
+    let vectors: i64 = admin
+        .query_typed(
+            "select count(*) from gnomon.embedding
+             where text_hash in (select gnomon.text_hash(s) from unnest($1::text[]) s)",
+            &[(&texts, Type::TEXT_ARRAY)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(
+        vectors, 0,
+        "gnomon.embedding still holds the full vector of an erased value"
+    );
+}
+
 /// Checks that no row of any gnomon table, read past RLS, holds the text of
-/// an erased ID or a marker, that no column naming an Episode, Node, Edge or
-/// Version names an erased one, and that no row derived from the text of an
-/// erased or recomputed Version is left. Every table and column comes from
-/// the catalog.
+/// an erased ID or a marker, that no full vector of a marker is left, that no
+/// column naming an Episode, Node, Edge or Version names an erased one, and
+/// that no row derived from the text of an erased or recomputed Version is
+/// left. Every table and column comes from the catalog.
 pub async fn assert_no_residue(admin: &Client, residue: &Residue<'_>) {
-    let mut needles: Vec<String> = [
+    let ids: Vec<String> = [
         residue.episodes,
         residue.nodes,
         residue.edges,
@@ -805,21 +844,12 @@ pub async fn assert_no_residue(admin: &Client, residue: &Residue<'_>) {
     .iter()
     .map(Uuid::to_string)
     .collect();
-    needles.extend(residue.markers.iter().map(|m| m.to_string()));
-    for table in gnomon_tables(admin).await {
-        let n: i64 = admin
-            .query_typed(
-                &format!(
-                    "select count(*) from gnomon.{table} x
-                     where exists (select from unnest($1::text[]) s where strpos(x::text, s) > 0)"
-                ),
-                &[(&needles, Type::TEXT_ARRAY)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        assert_eq!(n, 0, "gnomon.{table} still holds an erased ID or value");
-    }
+    let needles: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .chain(residue.markers.iter().copied())
+        .collect();
+    assert_held_nowhere(admin, &needles, &[]).await;
     for (target, ids) in [
         ("episode", residue.episodes),
         ("node", residue.nodes),

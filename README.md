@@ -231,25 +231,36 @@ create or replace function gnomon.writable_scopes() returns text[]
 
 This section is not legal advice. It says what gnomon removes, so you can decide what your obligations need.
 
-Erase Episode (`Caller::erase_episode`) removes an Episode and everything gnomon derived from it alone, in every Scope of the Tenant, in one transaction (ADR-0003, ADR-0007):
+Erase Episode (`Caller::erase_episode`) removes an Episode, everything gnomon derived from it alone, and every generated text that drew on anything it removes, in every Scope of the Tenant, in one transaction (ADR-0003, ADR-0007, ADR-0054):
 
 | Data | Removed |
 |---|---|
 | The Episode and its text | Yes, at commit |
 | Values that only this Episode gave, in current and closed Versions | Yes |
-| Search rows and embeddings from that text | Yes |
-| Summaries and Communities that cite it | Yes |
-| The same value from another Episode | No. Erase that Episode too |
+| Sentences, Summaries and Communities that drew on what is removed, current and closed, whether or not they cite it | Yes |
+| Search rows and embeddings of what is removed | Yes |
+| The same value or name in another Episode, such as an agent's saved reply | No. Erase that Episode too |
+| What a model copied from its context into what it stated from another Episode | No. Erase that Episode too |
 | `recorded_by` user IDs on other Episodes | No |
 | Old row copies on disk | When PostgreSQL vacuums the tables |
 | Backups, WAL and replicas | No. The operator controls them |
 | The application, its logs and model providers | No. The application controls them |
 
+A Sentence, Summary or Community drew on whatever its writer was given, whether or not it cites it. A Sentence is written with the names of both Nodes of its Edge and cites neither, and Summaries and Communities are written from Sentences. So all four Erasures remove every Sentence, Summary and Community, current or closed, whose writer was given something the Erasure removes:
+
+- A Node that is erased, or that Erase Episode leaves without a name it had, loses the Sentences of all its Edges, its Summaries, the Summaries of the Nodes joined to it, and the Communities that hold any of those Nodes. So its name leaves the Sentences of Edges that other Episodes stated, and other Nodes' Summaries. A Node is left without a name when none of its remaining Versions, current or closed, holds it.
+- An erased Edge takes with it its Sentences, and the Summaries and Communities of the Nodes at both ends.
+- Erase Episode also removes the Summaries and Communities that cite the Episode, and the Sentences of the Edge Versions it removes or works out again.
+
+Some texts that never held the erased content go too. Each Scope that loses a text is asked for a `maintain` run, which writes what is missing from what remains. Until then those texts are missing. A closed Summary or Community is not written again, so an As-of read no longer finds it. Nor does `maintain` yet write again a Summary that one Scope held of a Node of another Scope. An `add_episode` in that Scope that touches the Node does.
+
+An Erasure does not remove what a model copied from its context. `add_episode` shows the model earlier Episodes as background and the current values of the Nodes it matched, and the model could copy them into what it states from the new Episode. Nor does an Erasure remove other Episodes that repeat a name, such as an agent's saved reply. Removing either could delete statements that the other Episode made itself (ADR-0054).
+
 Erase Node and Erase Edge keep the Episodes they were derived from, so a person's name can remain in an Episode's text after their Node is gone. To remove a person:
 
 1. List the Episodes behind their Node with `Caller::list_node_episodes`. It returns each Episode once, with its Scope: those behind the Node's values and statements, behind each Edge that joins it, and behind its Summaries. It leaves out Communities, because they cite Episodes about other Nodes. Search the Episode text too, because the list cannot find a name that appears only there. The list holds only what the caller can read, so a caller who cannot read every relevant Scope gets a shorter list. A worker reads one Scope, so call it with the worker of each.
 2. Erase those Episodes. If one also concerns other people, first record a new Episode without this person, and write what it states.
-3. Erase their Node.
+3. Erase their Node, unless it went with those Episodes.
 4. Remove the data held outside gnomon.
 
 Erase Scope removes a Scope's Episodes, Nodes and Edges in one call, which suits data held in a Scope of its own.
