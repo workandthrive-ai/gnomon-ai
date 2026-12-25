@@ -767,7 +767,7 @@ create function gnomon.erasure_count_lock_key(p_tenant_id uuid, p_scope text)
   language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
   as $$ select pg_catalog.hashtextextended(p_tenant_id::text || '/' || p_scope, 3) $$;
 
--- The check every call that writes generated text makes before it commits:
+-- The check a call that writes generated text makes (`gnomon.store_sentence`):
 -- no Erasure has reached Scope `p_scope` since its writer read the count
 -- `p_erasure_count` (`gnomon.read_erasure_count`). Its caller has checked
 -- that `p_tenant_id` is the caller's Tenant.
@@ -775,10 +775,13 @@ create function gnomon.erasure_count_lock_key(p_tenant_id uuid, p_scope text)
 -- The Scope locks do not order a write and an Erasure, since both take them
 -- in shared mode, and Erase Episode locks no Edge of a neighbour. So the
 -- count has a lock of its own, which the check takes and holds to the end of
--- the transaction. An Erasure takes it before it reads which texts to remove
--- (`gnomon.advance_erasure_counts`, 0005). Either the write takes it first,
--- and the Erasure waits for the commit and then sees the text, or the Erasure
--- does, and the check waits for its commit and then reads the advanced count.
+-- the transaction. The call makes the check directly after its Scope locks
+-- and before any Edge or Node lock, which is where an Erasure takes the lock
+-- (`gnomon.advance_erasure_counts`, 0005). So a transaction that stores
+-- several texts of one Scope cannot deadlock with an Erasure on it. Either the
+-- write takes it first, and the Erasure waits for the commit and then sees the
+-- text, or the Erasure does, and the check waits for its commit and then reads
+-- the advanced count.
 -- A plain read would see the count as it stood before an Erasure still
 -- running. A lock of the count's row would hold nothing before the first
 -- Erasure of a Scope, when there is no row, and would need the writer role to

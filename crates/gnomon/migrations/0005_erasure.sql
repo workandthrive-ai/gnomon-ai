@@ -138,7 +138,7 @@
 -- A writer may have read what an Erasure removes and not yet written the
 -- text it makes of it. So every Erasure advances the erasure count of each
 -- Scope whose lock it holds (`gnomon.advance_erasure_counts`), and the Store
--- refuses a generated text written from an older count (ADR-0054). Those
+-- refuses a Sentence written from an older count (ADR-0054). Those
 -- Scopes are all that such a writer could have read from. They include a
 -- Scope that holds no text yet, and for Erase Episode each Scope it would
 -- reach were every Node the Episode touched to lose a name.
@@ -165,25 +165,27 @@
 --      for both ends of every Edge the Episode touched, which may be erased
 --      with its Edge. Every write takes the lock of each Scope it writes to
 --      before any other, and Erase Scope holds its own in exclusive mode;
---   2. the advisory lock of the Episode's ID, which Retract Episode also
+--   2. in exclusive mode, the lock of the erasure count
+--      (`gnomon.erasure_count_lock_key`) of each Scope of step 1, in order of
+--      the locks' keys (`gnomon.advance_erasure_counts`). A write of
+--      generated text that checks the count holds this lock in shared mode to
+--      its commit, so the Erasure waits for each such write in flight, and
+--      then sees what it stored. The write takes it before its Edge's lock,
+--      too. So a transaction that stores several texts of one Scope holds the
+--      count when it takes each later Edge, and an Erasure that waits for the
+--      count holds no Edge it could want;
+--   3. the advisory lock of the Episode's ID, which Retract Episode also
 --      takes;
---   3. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
+--   4. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge the
 --      Episode touched and of both endpoints of every such Edge, in order of
 --      their IDs, so two Erasures, or an Erasure and a Retract Episode,
 --      cannot deadlock on these locks;
---   4. the Episode's row FOR UPDATE. A write takes its Node's or Edge's lock
+--   5. the Episode's row FOR UPDATE. A write takes its Node's or Edge's lock
 --      and then, through a Contribution's foreign key, a share lock on the
 --      Episode's row, so this is the same order. Taking the row waits for
 --      every write citing the Episode that is still running. The Erasure
 --      then locks whatever those writes touched, and from then on a write
---      that cites the Episode waits for the Erasure and fails its foreign key;
---   5. in exclusive mode, the lock of the erasure count
---      (`gnomon.erasure_count_lock_key`) of each Scope of step 1, in order of
---      the locks' keys (`gnomon.advance_erasure_counts`). A write of
---      generated text holds it in shared mode to its commit, so the Erasure
---      waits for each such write in flight, and then sees what it stored.
---      It is taken before anything is deleted and before any full vector's
---      lock.
+--      that cites the Episode waits for the Erasure and fails its foreign key.
 --
 -- A Scope that the Erasure finds it reaches only after its Scope locks, such
 -- as that of an endpoint of an Edge written meanwhile, fails it with a
@@ -216,15 +218,16 @@
 -- Every write to a Node or Edge takes that Node's or Edge's lock, and
 -- creating an Edge takes the locks of both its endpoints, in order of their
 -- IDs. A write to an affected Node therefore waits until the Erasure
--- commits. A write of generated text in a Scope of step 1 waits for it at the
+-- commits. A Sentence written in a Scope of step 1 waits for it at the
 -- erasure count, and is then refused. Any other write to an unaffected one
 -- does not wait for these locks, but it can wait for a full vector until the
 -- Erasure commits. It does when it takes a full vector the Erasure has
 -- deleted. An Edge cannot join
 -- a Node while an Erasure decides whether to erase it. Reads never wait.
 -- A transaction that writes several Nodes takes their locks in the order it
--- writes them, and one that writes to several Scopes takes their locks as it
--- goes, so it can still deadlock with an Erasure. Postgres detects the
+-- writes them, one that writes to several Scopes takes their locks as it
+-- goes, and one that writes a Node or an Edge and then a Sentence takes the
+-- count's lock after theirs. Each can still deadlock with an Erasure. Postgres detects the
 -- deadlock and rolls one of them back in full.
 --
 -- Conflicts and the isolation level (ADR-0026, #132). A deadlock (40P01) or
@@ -343,7 +346,9 @@
 --      Scope it erases in exclusive mode, so every write to it waits, and the
 --      others in shared mode, as Erase Node and Erase Edge take all of
 --      theirs;
---   2. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge it
+--   2. in exclusive mode, the lock of the erasure count of each Scope of
+--      step 1 (`gnomon.advance_erasure_counts`), as Erase Episode does;
+--   3. the advisory lock (`gnomon.node_lock_key`) of every Node and Edge it
 --      erases and of both endpoints of every such Edge, in order of their
 --      IDs. A write to one of them, and an Edge that would join one, waits
 --      until the Erasure commits. Erase Scope takes none for the Episodes,
@@ -351,8 +356,6 @@
 --      number of locks it holds does not grow with its Scope. It takes them
 --      for what reaches in from other Scopes: the Edges that join its Nodes,
 --      and the endpoints of the Edges it erases;
---   3. in exclusive mode, the lock of the erasure count of each Scope of
---      step 1 (`gnomon.advance_erasure_counts`), before anything is deleted;
 --   4. the advisory lock (`gnomon.embedding_lock_key`) of each full vector
 --      its deleted texts used that another row still appears to use, once,
 --      in order of Scope and hash. Erase Episode locks every one, used or
@@ -699,7 +702,8 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
     perform gnomon.require_writable_scope(
       v_scope, format('Episode %s is not visible to the caller', p_episode_id));
 
-    -- The Scope locks and the Episode's, then the locks of every Node and
+    -- The Scope locks, those of the Scopes' erasure counts and the Episode's,
+    -- then the locks of every Node and
     -- Edge the Episode touched and of their Edges' endpoints, in order of ID,
     -- then the Episode's row, as a write
     -- takes its Node's lock and then, through a foreign key, a lock on the
@@ -729,6 +733,7 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
       if v_scopes is null then
         v_scopes := v_reached;
         perform gnomon.lock_scopes(p_tenant_id, v_scopes);
+        perform gnomon.advance_erasure_counts(p_tenant_id, v_scopes);
         perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, p_episode_id));
         -- Again, because an Erasure that held one of the locks may have
         -- erased it.
@@ -764,7 +769,6 @@ create function gnomon.erase_episode(p_tenant_id uuid, p_episode_id uuid)
         v_row_locked := true;
       end if;
     end loop;
-    perform gnomon.advance_erasure_counts(p_tenant_id, v_scopes);
 
     -- History is rewritten up to the Erasure's own start, and no further.
     -- Every Node and Edge in `v_touched` is in the Episode's Scope. Each was
@@ -1178,9 +1182,9 @@ create function gnomon.reached_scopes(p_tenant_id uuid, p_nodes uuid[], p_edges 
 -- flight could have read from. It takes the lock of each count in exclusive
 -- mode, in order of the locks' keys, and holds it to the commit, so a write
 -- of generated text either committed first or waits and is refused
--- (`gnomon.require_erasure_count`, 0003). An Erasure calls it after its
--- Node and Edge locks and before it reads which texts to remove or deletes
--- anything, so it sees every text a write it waited for stored.
+-- (`gnomon.require_erasure_count`, 0003). An Erasure calls it directly after
+-- its Scope locks, before any other lock and before it reads which texts to
+-- remove, so it sees every text a write it waited for stored.
 create function gnomon.advance_erasure_counts(p_tenant_id uuid, p_scopes text[]) returns void
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -1252,7 +1256,8 @@ create function gnomon.erase_graph(
         message = 'only Erasure erases Nodes, Edges and Scopes';
     end if;
 
-    -- The Scope locks, then the locks of the Nodes and Edges, the Edges that
+    -- The Scope locks and those of the Scopes' erasure counts, then the
+    -- locks of the Nodes and Edges, the Edges that
     -- join the Nodes in every Scope, and their endpoints, in order of ID. The
     -- Scope of `p_scope` is held in exclusive mode, so nothing of it needs a
     -- lock of its own. Each pass reads them again and locks what a write that
@@ -1282,6 +1287,7 @@ create function gnomon.erase_graph(
       if v_scopes is null then
         v_scopes := v_reached;
         perform gnomon.lock_scopes(p_tenant_id, v_scopes, p_scope);
+        perform gnomon.advance_erasure_counts(p_tenant_id, v_scopes);
         continue;
       end if;
       perform gnomon.refuse_further_scope(v_scopes, v_reached);
@@ -1322,7 +1328,6 @@ create function gnomon.erase_graph(
       raise exception using errcode = '9GW01',
         message = format('Edge %s is not visible to the caller', p_edges[1]);
     end if;
-    perform gnomon.advance_erasure_counts(p_tenant_id, v_scopes);
     v_episodes := array(
       select e.id from gnomon.episode e
       where e.tenant_id = p_tenant_id and e.scope = p_scope order by e.id);

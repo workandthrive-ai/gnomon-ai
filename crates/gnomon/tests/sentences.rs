@@ -9,7 +9,16 @@
 
 mod support;
 
-use gnomon::{AsOf, Error, Gap, Scope, StageWrite, ValidTime, VersionId, Versioned};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gnomon::model::{
+    AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
+};
+use gnomon::pipeline::{Ontology, Pipeline};
+use gnomon::{
+    AsOf, EpisodeId, Error, Gap, Scope, StageStatus, StageWrite, ValidTime, VersionId, Versioned,
+};
 use serde_json::json;
 use support::branches;
 use support::erasure::{
@@ -655,12 +664,7 @@ async fn a_sentence_written_from_a_count_an_erasure_moved_is_refused_and_writes_
         .store_sentence(w.tenant, version, "Ada holds seven percent of Bob", read)
         .await;
 
-    match refused {
-        Err(Error::Database(d)) => {
-            assert_eq!(d.code(), Some(gnomon::ERASURE_COUNT_MOVED), "{d}");
-        }
-        other => panic!("expected the refusal of a moved count, got {other:?}"),
-    }
+    assert_count_moved(refused);
     assert_eq!(w.sentence_of(version).await, None);
     assert_eq!(found(&w, "percent").await, vec![]);
     assert_search_counts_match_the_token_rows(&w.db.admin().await).await;
@@ -708,8 +712,11 @@ fn assert_count_moved(refused: Result<(), Error>) {
 /// Sentences of Ada's Edges, and it locks neither Edge.
 struct Chain {
     w: World,
-    named: gnomon::EpisodeId,
+    /// The Episode that states both Edges, and Acme's and Bob's names.
+    stated: EpisodeId,
+    named: EpisodeId,
     ada: gnomon::NodeId,
+    acme: gnomon::NodeId,
     ada_acme: VersionId,
     acme_bob: VersionId,
 }
@@ -742,8 +749,10 @@ async fn chain() -> Chain {
     let acme_bob = w.current_edge_version(second, at(2024, 6, 1)).await;
     Chain {
         w,
+        stated: f,
         named,
         ada,
+        acme,
         ada_acme,
         acme_bob,
     }
@@ -820,6 +829,67 @@ async fn erase_episode_waits_for_a_running_sentence_write_and_removes_what_it_st
     );
 }
 
+/// The Pipeline stores a batch of Sentences in one transaction, which holds
+/// the count's lock from the first of them.
+#[tokio::test]
+async fn a_batch_of_sentences_does_not_deadlock_with_an_erasure_of_a_later_edge() {
+    for erasure in ["edge", "episode"] {
+        let c = chain().await;
+        let w = &c.w;
+        let read = w.erasure_count(SCOPE).await;
+        let caller = w.caller();
+        // Only this Episode states the Edge, so each Erasure locks and
+        // erases it.
+        let said = w.episode(at(2024, 3, 1), None).await;
+        let owns = w
+            .edge(
+                c.ada,
+                c.acme,
+                said,
+                ValidTime::UNKNOWN,
+                json!({ "share": 9 }),
+            )
+            .await;
+        let last = w.current_edge_version(owns, at(2024, 6, 1)).await;
+        let mut writing = caller.transaction(w.tenant).await.unwrap();
+        writing
+            .store_sentence(c.acme_bob, "Bob owns Acme", read)
+            .await
+            .unwrap();
+
+        let eraser = w.caller();
+        let mut erasing = Box::pin(async {
+            let mut tx = eraser.transaction(w.tenant).await?;
+            if erasure == "edge" {
+                tx.erase_edge(owns).await?;
+            } else {
+                tx.erase_episode(said).await?;
+            }
+            tx.commit().await
+        });
+        tokio::select! {
+            done = &mut erasing => panic!("{erasure}: the Erasure did not wait: {done:?}"),
+            () = w.until_waiting(1) => {}
+        }
+        let batch = async {
+            writing
+                .store_sentence(last, "Ada owns nine percent of Acme", read)
+                .await?;
+            writing.commit().await
+        };
+        let (erased, stored) = tokio::join!(erasing, batch);
+
+        stored.unwrap_or_else(|e| panic!("{erasure}: the batch failed: {e:?}"));
+        erased.unwrap_or_else(|e| panic!("{erasure}: the Erasure failed: {e:?}"));
+        assert_eq!(
+            w.sentence_of(c.acme_bob).await.as_deref(),
+            Some("Bob owns Acme"),
+            "{erasure}"
+        );
+        assert_eq!(w.sentence_of(last).await, None, "{erasure}");
+    }
+}
+
 #[tokio::test]
 async fn a_caller_of_two_scopes_reads_and_writes_by_each_scopes_own_count() {
     let w = World::new().await;
@@ -846,4 +916,111 @@ async fn a_caller_of_two_scopes_reads_and_writes_by_each_scopes_own_count() {
     both.store_sentence(w.tenant, version, "Ada owns Acme", 1)
         .await
         .unwrap();
+}
+
+/// A small model that erases an Episode while it answers its first Sentence
+/// call, and states what each request it gets tells it.
+struct ErasesMeanwhile {
+    w: Arc<World>,
+    erase: Mutex<Option<EpisodeId>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl ModelClient for ErasesMeanwhile {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        Box::pin(async move {
+            if request.schema["properties"].get("sentences").is_none() {
+                return Err(ModelError::CutOff);
+            }
+            let text = &request.messages[0].text;
+            self.asked.lock().unwrap().push(text.clone());
+            let erase = self.erase.lock().unwrap().take();
+            if let Some(episode) = erase {
+                self.w.erase(episode).await;
+            }
+            let versions: Vec<serde_json::Value> =
+                serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+            let sentences: Vec<_> = versions
+                .iter()
+                .map(|v| {
+                    let (source, target) = (&v["source"], &v["target"]);
+                    json!({ "index": v["index"], "sentence": format!("{source} owns {target}") })
+                })
+                .collect();
+            Ok(ModelReply::new(
+                json!({ "sentences": sentences }).to_string(),
+            ))
+        })
+    }
+}
+
+/// The Pipeline reads the count before what it gives the model, and passes
+/// that count with the reply. So a Sentence that holds a name erased during
+/// the call is never stored, and only a new call writes the next one.
+#[tokio::test]
+async fn a_sentence_the_model_wrote_while_its_input_was_erased_is_never_stored() {
+    for path in ["stage", "maintain"] {
+        let c = chain().await;
+        let (named, stated, ada_acme) = (c.named, c.stated, c.ada_acme);
+        let w = Arc::new(c.w);
+        let model = Arc::new(ErasesMeanwhile {
+            w: w.clone(),
+            erase: Mutex::new(Some(named)),
+            asked: Mutex::default(),
+        });
+        let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
+            retries: 0,
+            first_wait: Duration::ZERO,
+            longest_wait: Duration::ZERO,
+        });
+        let ontology = Ontology {
+            node_kinds: vec![],
+            edge_kinds: vec![],
+        };
+        let pipeline = Pipeline::new(models, ontology);
+        let caller = w.caller();
+        let scope = Scope::new(SCOPE);
+
+        if path == "stage" {
+            caller
+                .write_stages(w.tenant, &[StageWrite::pending(stated, "sentences")])
+                .await
+                .unwrap();
+            let report = pipeline
+                .run_queue(&caller, w.tenant, Duration::from_secs(60), 1)
+                .await
+                .unwrap();
+            assert_eq!((report.stages, report.retried), (1, 1), "{report:?}");
+            let records = w.stage_records_of(SCOPE, stated).await;
+            assert_eq!(records[0].status, StageStatus::Retry);
+        } else {
+            // Whether the run reports the failure or ends on it is not of
+            // interest here.
+            let _ = pipeline
+                .maintain(&caller, w.tenant, &scope, now().valid_at)
+                .await;
+        }
+
+        let asked = std::mem::take(&mut *model.asked.lock().unwrap());
+        assert_eq!(asked.len(), 1, "{path}: the refusal ends the pass");
+        assert!(asked[0].contains("Ada"), "{path}: {}", asked[0]);
+        for version in [c.ada_acme, c.acme_bob] {
+            assert_eq!(w.sentence_of(version).await, None, "{path}");
+        }
+
+        // The next pass reads again and calls the model again.
+        let _ = pipeline
+            .maintain(&caller, w.tenant, &scope, now().valid_at)
+            .await;
+        let asked = model.asked.lock().unwrap().join("\n");
+        assert!(
+            !asked.is_empty() && !asked.contains("Ada"),
+            "{path}: {asked}"
+        );
+        let sentence = w.sentence_of(ada_acme).await;
+        assert!(
+            sentence.as_ref().is_some_and(|s| !s.contains("Ada")),
+            "{path}: {sentence:?}"
+        );
+    }
 }

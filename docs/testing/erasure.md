@@ -208,13 +208,15 @@ already be held. So it locks as if every Node the Episode touched lost one: the 
 Edges, of their neighbours and of those Nodes' Summaries. An Erasure that removes nothing on that
 account therefore still waits for an Erase Scope of a neighbour's Scope.
 
+Next every Erasure takes the lock of each of those Scopes' erasure counts and advances the count
+(see [The erasure count](#the-erasure-count)). It holds no other lock but the Scope locks then.
+
 An Erase Episode then takes the advisory lock of the Episode's ID, then the advisory lock
 (`gnomon.node_lock_key`) of every Node and Edge the Episode touched and of both endpoints of every
 such Edge, in order of their IDs, and then the Episode's row FOR UPDATE. It then locks whatever the
 writes it waited for touched. Writes take the lock of the Node or Edge they write, and creating an
 Edge takes the locks of both endpoints in order of their IDs, so a write to an affected Node waits
-for the Erasure, and two Erasures cannot deadlock on these locks. Two that reach one Scope also run
-one after the other from the erasure count on (below).
+for the Erasure, and two Erasures cannot deadlock on these locks.
 The header of `0005_erasure.sql` says the same.
 
 Erasing a Node or an Edge takes the lock of every Node and Edge it erases and of both endpoints of
@@ -228,18 +230,16 @@ transaction runs it again. For a single call the Store does, up to 8 times. The 
 `Transaction` gets `Error::Conflict` and runs the whole transaction again itself, and so does a
 caller of raw SQL, on the Postgres error (ADR-0026). The same holds for the deadlocks below.
 
-After its Node and Edge locks, and before it deletes anything, an Erasure advances the erasure
-count of each Scope whose lock it holds, under that count's own lock (see below).
-
 Last, an Erasure takes the advisory lock (`gnomon.embedding_lock_key`) of each full vector that its
 deleted texts used and another row still appears to use, once for all its texts, in order of Scope
 and hash. A full vector that only the erased texts used takes no lock. Every one of these locks is
-taken before any full vector is deleted. Storing a Sentence takes the lock of its Edge, and
-then the lock of its Scope's erasure count. So a Sentence write in a Scope an Erasure reaches waits
-until the Erasure commits, on an Edge the Erasure does not touch too, and is then refused. The check after the lock needs READ
-COMMITTED. The Store opens every transaction there whatever the default, and every Erasure refuses
-REPEATABLE READ and SERIALIZABLE with `9GI01` (ADR-0026, #132). `read_committed.rs` covers the
-refusal, and `vector_search.rs` runs the overlapping deletions under each higher default.
+taken before any full vector is deleted. Storing a Sentence takes the lock of its Scope's erasure
+count, and then the lock of its Edge. So a Sentence write in a Scope an Erasure reaches waits until
+the Erasure commits, on an Edge the Erasure does not touch too, and is then refused. The check after
+the lock needs READ COMMITTED. The Store opens every transaction there whatever the default, and
+every Erasure refuses REPEATABLE READ and SERIALIZABLE with `9GI01` (ADR-0026, #132).
+`read_committed.rs` covers the refusal, and `vector_search.rs` runs the overlapping deletions under
+each higher default.
 
 Two transactions can deadlock on the full vectors themselves, because a row that takes one waits for
 a transaction that has deleted it. Two Erase Episodes did, with a third transaction to pause them.
@@ -278,28 +278,36 @@ with `9GE01`. `gnomon.store_sentence` is the call that makes this check.
 
 The Scope locks do not order the two: a write and every Erasure but the erased Scope's own take them
 in shared mode, and Erase Episode locks no Edge of a neighbour. So the count has its own advisory
-lock. The check takes it in shared mode and an Erasure in exclusive mode, after its Node and Edge
-locks and before it reads which texts to remove. A write that came first is committed and visible to
-the Erasure, and one that came second reads the advanced count. A `select ... for share` of the row
-would lock nothing before a Scope's first Erasure, when there is no row, and would need
+lock. The check takes it in shared mode and an Erasure in exclusive mode, each directly after its
+Scope locks and before any Episode, Node or Edge lock. A write that came first is committed and
+visible to the Erasure, and one that came second reads the advanced count. A `select ... for share`
+of the row would lock nothing before a Scope's first Erasure, when there is no row, and would need
 `gnomon_writer` to hold UPDATE on the count.
 
 The row of a Scope outlives an Erase Scope of it, so a count never repeats. It holds the Tenant, the
 Scope's key and the number, and nothing of what was erased.
 
-Two Erasures that reach one Scope run one after the other from the advance on, as an update of the
-count's row would make them wherever it ran. `vector_search.rs` shows a second Erasure waiting for
-one that waits for a full vector.
+Two Erasures that reach one Scope run one after the other from the advance on. An Erasure that waits
+for a write to a Node it touches holds the count meanwhile, so Sentence writes in the Scope wait for
+that write too. They would be refused in any case. `vector_search.rs` shows a second Erasure waiting
+for one that waits for a full vector.
 
-A single write and an Erasure cannot deadlock on the count's lock: the write takes it after its Edge
-lock and holds nothing the Erasure waits for before the Erasure takes the count. A transaction that
-writes several texts holds the count's lock from its first write while it takes the next Edge's
-lock, so it can deadlock with an Erasure that holds that Edge. Postgres rolls one of them back, as
-for the Node and Edge locks.
+A transaction that stores several Sentences of one Scope, as each batch of the Sentence stage does,
+cannot deadlock with an Erasure on the count's lock. It holds the lock from its first Sentence while
+it takes each later Edge's lock, and an Erasure that waits for the count holds no Edge yet. With the
+count taken after the Edge locks, the two did deadlock, and Postgres rolled the Erasure back. A
+transaction that writes a Node or an Edge and then a Sentence takes the count after their locks, so
+it can deadlock with an Erasure that touches them, and so can one that stores Sentences of two
+Scopes. Postgres rolls one of the two back, as for the Node and Edge locks.
 
-`sentences.rs` shows the refusal, the two orders of a write beside an Erasure, and that the check
-needs the lock: with a plain read both concurrency tests fail. `erase_graph.rs` shows each of the
-four Erasures advancing the Scopes it reaches and no other.
+A Sentence whose Edge a running Erasure erases waits at the count and is refused with `9GE01`. Once
+the Erasure has committed, the Version is not there and names no Scope to check, so the call is
+refused as one for a Version that does not exist.
+
+`sentences.rs` shows the refusal, the two orders of a write beside an Erasure, a batch of Sentences
+beside an Erasure of a later one's Edge, and that the check needs the lock: with a plain read the
+concurrency tests fail. `erase_graph.rs` shows each of the four Erasures advancing the Scopes it
+reaches and no other.
 
 ## Erasure's checks on statements and bound statements, and its other reads
 

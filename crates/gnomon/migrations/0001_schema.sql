@@ -1587,8 +1587,8 @@ create table gnomon.maintain_request (
 alter table gnomon.maintain_request enable row level security;
 
 -- The erasure count of each Scope (ADR-0054). Each Erasure that reaches a
--- Scope advances its count, once, and a write of generated text passes the
--- count its writer read before it read its inputs. A moved count refuses the
+-- Scope advances its count, once, and a write of a Sentence passes the count
+-- its writer read before it read its inputs. A moved count refuses the
 -- write (`gnomon.require_erasure_count`, 0003). A Scope no Erasure has
 -- reached has no row and counts 0. The row holds one integer and nothing of
 -- what was erased. It outlives an Erase Scope of its Scope, so a count never

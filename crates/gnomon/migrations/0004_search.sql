@@ -530,8 +530,8 @@
 -- Pipeline writes the Sentence of an Edge Version in its own stage, from the
 -- Version as the Store committed it, and stores it with
 -- `gnomon.store_sentence`, a definer owned by `gnomon_writer` (ADR-0009). It
--- takes the Edge's lock (ADR-0007), refuses a Sentence written from an
--- erasure count that has moved (ADR-0054), then inserts the row into
+-- refuses a Sentence written from an erasure count that has moved
+-- (ADR-0054), takes the Edge's lock (ADR-0007), then inserts the row into
 -- `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the
 -- one stored already. It writes no Version and changes no Recorded time: the
 -- Sentence is held outside the Version's values, so a Version stays
@@ -2930,30 +2930,27 @@ create function gnomon.store_sentence(
       raise exception using errcode = 'insufficient_privilege',
         message = 'a Sentence is stored only in the caller''s own Tenant';
     end if;
-    -- The locks of the Edge's Scope and of the Edge, as every write to the
-    -- Edge takes them, and then the Version again. A write or an Erasure of the Edge that held the lock
-    -- may have closed or erased it. Without the lock, a replaced Sentence
-    -- and a write that closes the Version can each wait for the other (#86).
     select v.edge_id, v.scope into v_edge, v_scope
       from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
-    if found then
-      perform gnomon.lock_scopes(p_tenant_id, array[v_scope]);
-      perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
-      select v.scope into v_scope
-        from gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
-    end if;
     if not found then
       raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'a Sentence states what an Edge Version says, and %s is not an Edge Version the '
           'caller can see', p_version_id);
     end if;
+    -- The locks of the Edge's Scope and of the Edge, as every write to the
+    -- Edge takes them. Without the Edge's, a replaced Sentence and a write
+    -- that closes the Version can each wait for the other (#86). The count is
+    -- checked between the two, as an Erasure takes its lock. A transaction
+    -- that stores a second Sentence holds the count's lock already, and an
+    -- Erasure that held the second Edge and waited for the count would
+    -- deadlock with it. Only an Erasure deletes a committed Version, and it
+    -- moves the count, so the Version read above is still there.
+    perform gnomon.lock_scopes(p_tenant_id, array[v_scope]);
     perform gnomon.refuse_read_only_scope(v_scope);
-    -- Before the write, so an Erasure that waits for this transaction has not
-    -- yet read or deleted any text.
     perform gnomon.require_erasure_count(p_tenant_id, v_scope, p_erasure_count);
+    perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
     insert into gnomon.sentence as s (tenant_id, scope, version_id, sentence)
       values (p_tenant_id, v_scope, p_version_id, p_sentence)
       on conflict (tenant_id, scope, version_id)

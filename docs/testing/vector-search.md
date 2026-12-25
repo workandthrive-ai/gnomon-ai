@@ -28,8 +28,8 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   Nodes whose Edges are in a Scope the caller cannot see. An Erase Episode and an Erase Node that
   each want a vector the other uses do not deadlock: the Erase Node waits for the Erase Episode at
   their Scope's erasure count, and then erases the Node. A Sentence replaced while an Erasure of
-  its Scope is uncommitted is refused, and replaced by a second transaction. A write that takes a vector another transaction
-  deletes, a Sentence or an Erasure that deletes one another transaction takes, and a call that
+  its Scope is uncommitted is refused, and replaced by a second transaction. A write that takes a
+  vector another transaction deletes, a Sentence or an Erasure that deletes one another transaction takes, and a call that
   stores an embedding whose stored vector is deleted meanwhile each succeed when the Store runs the
   call again. With both foreign keys to a full vector renamed in the test's database, each statement
   that can fail on them returns `Error::Conflict` with SQLSTATE 40001 to a caller's `Transaction`:
@@ -37,7 +37,7 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   a vector another transaction took, and bits given to a row from a vector another transaction
   deletes. In raw SQL, a Sentence that takes a deleted vector fails with 40001, and the message names
   the vector's hash (ADR-0032). A Sentence replaced while its Version is closed does not deadlock, and one stored
-  while its Edge is erased waits and is refused. The same text in another Tenant takes no vector.
+  while its Edge is erased waits and is refused for the moved erasure count. The same text in another Tenant takes no vector.
   The top K come back nearest first at full precision, each distance within 1e-5 of the exact cosine
   distance an oracle computes in the test. Results honour the valid-at and known-at instants, a
   Version closed by a later write after its embedding was stored among them. A Version is found at

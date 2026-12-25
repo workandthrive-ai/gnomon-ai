@@ -2620,8 +2620,9 @@ async fn a_sentence_replaced_while_its_version_is_closed_does_not_deadlock() {
 #[tokio::test]
 async fn a_sentence_stored_while_its_edge_is_erased_waits_and_is_refused() {
     // The Erasure has deleted the Edge's rows and not committed. A Sentence
-    // stored for its Version must wait for it, and then be refused as one
-    // for a Version that does not exist.
+    // stored for its Version must wait for it, and then be refused for the
+    // count the Erasure moved. One stored from now on is refused as one for a
+    // Version that does not exist, which names no Scope to check.
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let (edge, version) = edge_saying(&w, e, "Erased").await;
@@ -2638,6 +2639,16 @@ async fn a_sentence_stored_while_its_edge_is_erased_waits_and_is_refused() {
     assert!(done.is_none(), "the Sentence waits: {done:?}");
     erasing.commit().await.unwrap();
     let refused = storing.await.unwrap_err();
+    assert_eq!(
+        refused.sqlstate(),
+        Some(gnomon::ERASURE_COUNT_MOVED),
+        "{refused:?}"
+    );
+    let read = w.erasure_count(SCOPE).await;
+    let refused = caller
+        .store_sentence(w.tenant, version, "Too late", read)
+        .await
+        .unwrap_err();
     assert!(
         matches!(refused, gnomon::Error::InvalidWrite(_)),
         "{refused:?}"
