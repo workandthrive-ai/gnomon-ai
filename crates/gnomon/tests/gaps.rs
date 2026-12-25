@@ -656,6 +656,7 @@ async fn the_listing_pages_by_key_in_one_order_on_every_call() {
             assert!(page.gaps.len() <= limit as usize);
             pages += 1;
             paged.extend(page.gaps.clone());
+            assert!(paged.len() <= full.len(), "a gap listed twice: {paged:?}");
             match page.next {
                 Some(next) => {
                     assert_eq!(
