@@ -4165,3 +4165,17 @@ operator = "drop term"
 original = "n.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: only the Erasure definers reach this, each for the caller's own Tenant, and the eraser's policy on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.require_erasure_count"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only gnomon_writer runs this, after its caller has checked that p_tenant_id is the caller's Tenant, and the count's select policy shows it that Tenant's rows alone."
+
+[[accepted]]
+function = "gnomon.read_erasure_count"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the function refuses another Tenant before the lookup, and the count's select policy shows its caller roles their own Tenant's rows alone."
