@@ -46,7 +46,9 @@ use gnomon::model::{
 use gnomon::pipeline::{
     AddEpisode, CommunityOutcome, KindBrief, Ontology, Pipeline, SummaryOutcome, Timing,
 };
-use gnomon::{EdgeId, EpisodeId, NodeId, Scope, StageStatus, ValidTime};
+use gnomon::{
+    DerivedCitation, EdgeId, EpisodeId, Gap, NewSummary, NodeId, Scope, StageStatus, ValidTime,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Value, json};
@@ -1454,6 +1456,96 @@ async fn a_name_erased_during_a_call_stays_out_of_a_text_that_does_not_cite_its_
             assert_held_nowhere(&admin, &[name.as_str()], &[]).await;
         }
     }
+}
+
+/// The refresh stops where it reads the erasure count while an Erasure runs
+/// and commits. A refresh that read its inputs first would hold the erased
+/// name with a count that has already moved, and the Store would take the
+/// text (ADR-0054).
+#[tokio::test]
+async fn a_refresh_reads_the_erasure_count_before_its_inputs() {
+    for writes in [Writes::Summary, Writes::Community] {
+        let w = World::new().await;
+        let admin = w.db.admin().await;
+        let log: Shared = Arc::default();
+        let pipeline = pipeline_erasing(&log, Meanwhile::default());
+        let caller = w.caller();
+        let scope = Scope::new(SCOPE);
+        let name = name_of_its_own(0, 0);
+        let (named, account) = name_in_a_neighbours_sentence(&w, &name).await;
+        // Only the account has no Summary, so the refresh reads it first.
+        for gap in nodes_without_a_summary(&w).await {
+            if gap != account {
+                let summary = NewSummary {
+                    scope: scope.clone(),
+                    node: gap,
+                    content: "A company.".into(),
+                    as_of_valid: at(2025, 1, 1),
+                    citations: vec![DerivedCitation::of(named)],
+                };
+                w.write_summary(&caller, &summary).await.unwrap();
+            }
+        }
+
+        let holder = w.db.admin().await;
+        holder
+            .batch_execute(
+                "begin; lock table gnomon.erasure_count in access exclusive mode;
+                 set local role gnomon_worker",
+            )
+            .await
+            .unwrap();
+        let now = at(2025, 1, 1);
+        let mut refreshing = Box::pin(async {
+            if writes == Writes::Summary {
+                let refreshed = pipeline.refresh_summaries(&caller, w.tenant, &scope, &[], now);
+                refreshed.await.map(drop)
+            } else {
+                let refreshed = pipeline.refresh_communities(&caller, w.tenant, &scope, now);
+                refreshed.await.map(drop)
+            }
+        });
+        tokio::select! {
+            done = &mut refreshing => panic!("{writes:?}: the refresh did not wait: {done:?}"),
+            () = w.until_waiting(1) => {}
+        }
+        holder
+            .batch_execute(&format!(
+                "select set_config('request.jwt.claims', '{}', true);
+                 select gnomon.erase_episode('{}', '{}');
+                 commit",
+                w.claims(),
+                w.tenant.0,
+                named.0
+            ))
+            .await
+            .unwrap();
+        refreshing.await.unwrap();
+
+        let stored = prose(&admin, writes).await;
+        let asked = asked(&log, 0, writes);
+        assert!(
+            asked.iter().chain(&stored).all(|t| !t.contains(&name)),
+            "{writes:?}: read before the count: {asked:?} {stored:?}"
+        );
+        assert_held_nowhere(&admin, &[name.as_str()], &[]).await;
+    }
+}
+
+/// The Nodes of the Scope with no Summary.
+async fn nodes_without_a_summary(w: &World) -> Vec<NodeId> {
+    let gaps = w
+        .caller()
+        .list_gaps(w.tenant, &Scope::new(SCOPE), None, 100)
+        .await
+        .unwrap()
+        .gaps;
+    gaps.into_iter()
+        .filter_map(|g| match g {
+            Gap::Summary { node } => Some(node),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every reading of a run is outdated by an Erasure, so after as many as a

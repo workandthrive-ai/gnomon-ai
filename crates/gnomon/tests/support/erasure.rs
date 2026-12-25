@@ -685,7 +685,9 @@ impl World {
             .get(0)
     }
 
-    /// Writes `summary` as `caller` with the counts as they stand.
+    /// Writes `summary` as `caller` with the counts as they stand. It reads
+    /// them after the test made the content, so a test of a write beside an
+    /// Erasure must read them itself and call [`Caller::write_summary`].
     pub async fn write_summary(
         &self,
         caller: &Caller<'_>,
@@ -705,7 +707,8 @@ impl World {
         tx.write_summary(summary, own, node).await
     }
 
-    /// Writes `community` as `caller` with the count as it stands.
+    /// Writes `community` as `caller` with the count as it stands, which
+    /// [`write_summary`](Self::write_summary) says when not to use.
     pub async fn write_community(
         &self,
         caller: &Caller<'_>,
