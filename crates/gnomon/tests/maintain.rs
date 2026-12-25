@@ -17,7 +17,7 @@ use gnomon::model::{
     ReplyUsage,
 };
 use gnomon::pipeline::{CommunityOutcome, MaintainReport, MaintainStep, Pipeline, SummaryOutcome};
-use gnomon::{AsOf, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, ValidTime};
+use gnomon::{AsOf, EdgeId, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, ValidTime};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at, values};
 
@@ -231,22 +231,27 @@ async fn account(w: &World, ep: EpisodeId, name: &str) -> NodeId {
     .await
 }
 
-/// A `same_as` Edge of the Scope with no Sentence, written straight to the
+/// An Edge of `kind` in the Scope with no Sentence, written straight to the
 /// Store as a consumer would.
-async fn link(w: &World, a: NodeId, b: NodeId, ep: EpisodeId) {
+async fn join(w: &World, kind: &str, a: NodeId, b: NodeId, ep: EpisodeId) -> EdgeId {
     w.caller()
         .create_edge(
             &NewEdge {
                 tenant: Some(w.tenant),
                 scope: Scope::new(SCOPE),
-                kind: "same_as".into(),
+                kind: kind.into(),
                 source: a,
                 target: b,
             },
             &Patch::new(ep, ValidTime::UNKNOWN, values(json!({}))),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0
+}
+
+async fn link(w: &World, a: NodeId, b: NodeId, ep: EpisodeId) {
+    join(w, "same_as", a, b, ep).await;
 }
 
 /// Three accounts that every pair of Edges joins, with nothing derived.
@@ -1116,21 +1121,7 @@ async fn it_writes_no_sentence_for_a_different_from_edge() {
     let ep = w.episode(at(2024, 1, 1), None).await;
     let ada = account(&w, ep, "Ada").await;
     let adah = account(&w, ep, "Adah").await;
-    let edge = w
-        .caller()
-        .create_edge(
-            &NewEdge {
-                tenant: Some(w.tenant),
-                scope: Scope::new(SCOPE),
-                kind: "different_from".into(),
-                source: ada,
-                target: adah,
-            },
-            &Patch::new(ep, ValidTime::UNKNOWN, values(json!({}))),
-        )
-        .await
-        .unwrap()
-        .0;
+    let edge = join(&w, "different_from", ada, adah, ep).await;
     let rig = Rig::new();
     let p = rig.pipeline();
 
@@ -1154,4 +1145,28 @@ async fn it_writes_no_sentence_for_a_different_from_edge() {
         assert_eq!(written.len(), 1, "{written:?}");
     }
     assert!(gaps(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_sentence_a_caller_gave_a_different_from_edge_reaches_no_summary() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let ada = account(&w, ep, "Ada").await;
+    let adah = account(&w, ep, "Adah").await;
+    let edge = join(&w, "different_from", ada, adah, ep).await;
+    let version = w.current_edge_version(edge, now()).await;
+    w.store_sentence(version, "Ada could be mistaken for Adah")
+        .await;
+    let rig = Rig::new();
+
+    let report = maintain(&rig.pipeline(), &w).await;
+
+    for node in [ada, adah] {
+        assert!(matches!(
+            report.summaries.outcome(node),
+            Some(SummaryOutcome::Written(_))
+        ));
+    }
+    let inputs = rig.chat.inputs.lock().unwrap();
+    assert!(!inputs.iter().any(|i| i.contains("mistaken")), "{inputs:?}");
 }
