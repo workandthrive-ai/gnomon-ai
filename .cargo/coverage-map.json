@@ -244,6 +244,7 @@
       "crates/gnomon-server/tests/kinds.rs",
       "crates/gnomon-server/tests/log_fields.rs",
       "crates/gnomon-server/tests/mint.rs",
+      "crates/gnomon-server/tests/panic_hook.rs",
       "crates/gnomon-server/tests/serve.rs",
       "crates/gnomon-server/tests/stdio.rs"
     ],
@@ -1332,6 +1333,7 @@
       "crates/gnomon-server/tests/operations.rs",
       "crates/gnomon-server/tests/tenant_calls.rs",
       "crates/gnomon-server/tests/worker_exit.rs",
+      "crates/gnomon/src/lib.rs",
       "crates/gnomon/tests/add_episode.rs",
       "crates/gnomon/tests/add_episode_contradiction.rs",
       "crates/gnomon/tests/add_episode_lock.rs",
@@ -1895,6 +1897,7 @@
       "crates/gnomon/tests/erase_graph.rs",
       "crates/gnomon/tests/gap_failures.rs",
       "crates/gnomon/tests/gaps.rs",
+      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/search.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/stages.rs",
@@ -4680,6 +4683,7 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
+      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary.rs",
       "crates/gnomon/tests/summaries.rs"
