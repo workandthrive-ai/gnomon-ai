@@ -128,7 +128,8 @@ three reached a judgement call.
 
 A case whose model call fails is still recorded, as a failure, and is skipped on the next run. Check
 `calls.jsonl` and the report before keeping a run. Two earlier attempts on this day were dropped
-because OpenRouter answered 402 (payment required) partway through.
+because many model calls failed partway through. On the second, OpenRouter answered 402 (payment
+required). The first did not show its errors.
 
 ## The recorded run, 2026-12-03
 
