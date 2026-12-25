@@ -794,7 +794,7 @@ const WRITERS: &[&str] = &[
     "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[])",
     "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
-    "gnomon.store_sentence(uuid,uuid,text)",
+    "gnomon.store_sentence(uuid,uuid,text,bigint)",
     "gnomon.record_gap_failure(uuid,text,text,uuid,text,text)",
     "gnomon.reset_gap_failures(uuid,text,text,uuid,text)",
 ];
@@ -823,6 +823,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
     "gnomon.list_episode_gaps(uuid,text,uuid,integer)",
     "gnomon.read_gap_failures(uuid,text)",
+    "gnomon.read_erasure_count(uuid,text)",
     "gnomon.list_node_episodes(uuid,uuid)",
     "gnomon.list_statements(uuid,uuid)",
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
@@ -3153,6 +3154,7 @@ async fn in_single_tenant_mode_claims_that_bind_no_tenant_reach_only_the_default
 async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_of_every_table() {
     let db = TestDb::migrated().await;
     db.grant_kind_registration("authenticated").await;
+    db.grant_erasure("authenticated").await;
     let first = db.default_tenant().await.0;
     // A single-tenant deployment writes a row into every table through the
     // Store, naming no Tenant.
@@ -3165,6 +3167,12 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .unwrap(),
     );
+    // An Erasure writes the Scope's erasure count. Before anything else is
+    // written, it erases nothing.
+    single
+        .erase_scope(None, &Scope::new("support"))
+        .await
+        .unwrap();
     single
         .register_kind(&gnomon::NewKind {
             tenant: None,
@@ -3389,6 +3397,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "episode_retraction",
         "retracted_version_episode",
         "sentence",
+        "erasure_count",
         "stage_record",
         "stage_usage",
         "statement",
@@ -7466,8 +7475,12 @@ async fn cleanup_world() -> CleanupWorld {
         .unwrap()
         .expect("the Edge holds")
         .id;
+    let read = caller
+        .erasure_count(TenantId(t1), &Scope::new("support"))
+        .await
+        .unwrap();
     caller
-        .store_sentence(TenantId(t1), version, "a Sentence to delete")
+        .store_sentence(TenantId(t1), version, "a Sentence to delete", read)
         .await
         .unwrap();
     // A search text that has a hash, as a Sentence's has, so that the trigger
@@ -9942,7 +9955,9 @@ struct Sentenced {
     billing_open: Uuid,
 }
 
-const STORE_SENTENCE: &str = "select gnomon.store_sentence($1, $2, $3)";
+/// Its count is 0, the erasure count of a Scope no Erasure has reached, and
+/// no test that runs this erases anything.
+const STORE_SENTENCE: &str = "select gnomon.store_sentence($1, $2, $3, 0)";
 
 async fn sentenced() -> Sentenced {
     let e = edges().await;
@@ -9984,9 +9999,18 @@ async fn sentenced() -> Sentenced {
         (e.n.w.t2, "support", e2_open),
         (e.n.w.t1, "billing", billing_open.0),
     ] {
-        store
-            .as_worker(TenantId(t), Scope::new(scope), None)
-            .store_sentence(TenantId(t), gnomon::VersionId(version), "Its own Sentence.")
+        let caller = store.as_worker(TenantId(t), Scope::new(scope), None);
+        let read = caller
+            .erasure_count(TenantId(t), &Scope::new(scope))
+            .await
+            .unwrap();
+        caller
+            .store_sentence(
+                TenantId(t),
+                gnomon::VersionId(version),
+                "Its own Sentence.",
+                read,
+            )
             .await
             .unwrap();
     }
@@ -10205,8 +10229,12 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
         (w.t2, "support", s.e2_open),
     ] {
         let caller = store.as_worker(TenantId(t), Scope::new(scope), None);
+        let read = caller
+            .erasure_count(TenantId(t), &Scope::new(scope))
+            .await
+            .unwrap();
         caller
-            .store_sentence(TenantId(t), gnomon::VersionId(version), text)
+            .store_sentence(TenantId(t), gnomon::VersionId(version), text, read)
             .await
             .unwrap();
         caller
@@ -10272,12 +10300,17 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
     }
 
     // Committed by the Store, as the Pipeline would.
-    store
-        .as_worker(TenantId(w.t1), Scope::new("support"), None)
+    let support_worker = store.as_worker(TenantId(w.t1), Scope::new("support"), None);
+    let read = support_worker
+        .erasure_count(TenantId(w.t1), &Scope::new("support"))
+        .await
+        .unwrap();
+    support_worker
         .store_sentence(
             TenantId(w.t1),
             gnomon::VersionId(s.e.e1_open),
             "A new Sentence.",
+            read,
         )
         .await
         .unwrap();
@@ -10654,7 +10687,7 @@ async fn the_writer_inserts_a_sentence_and_changes_only_its_text_and_store_sente
                           from aclexplode(p.proacl) a where a.grantee <> p.proowner
                           order by 1)
              from pg_proc p
-             where p.oid in ('gnomon.store_sentence(uuid, uuid, text)'::regprocedure,
+             where p.oid in ('gnomon.store_sentence(uuid, uuid, text, bigint)'::regprocedure,
                              'gnomon.list_gaps(uuid, text, text, uuid, text, integer)'::regprocedure)
              order by 1",
             &[],
@@ -10757,6 +10790,11 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
         (
             "list_statements",
             "select r.* from pg_catalog.unnest($3) n(id), gnomon.list_statements($1, n.id) r",
+        ),
+        // The count a writer of generated text reads (ADR-0054).
+        (
+            "read_erasure_count",
+            "select * from gnomon.read_erasure_count($1, 'support')",
         ),
         // Summaries and Communities.
         (
@@ -11153,4 +11191,81 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
         "a direct call naming its own Tenant returns rows and one naming another returns none:\n{}",
         wrong.join("\n")
     );
+}
+
+#[tokio::test]
+async fn only_the_eraser_writes_an_erasure_count_and_a_caller_reads_only_those_of_its_scopes() {
+    let db = TestDb::migrated().await;
+    let admin = db.admin().await;
+    for (role, expected) in [
+        (USER, vec!["SELECT"]),
+        (WORKER, vec!["SELECT"]),
+        ("gnomon_writer", vec!["SELECT"]),
+        ("gnomon_definer", vec![]),
+        (
+            "gnomon_eraser",
+            vec![
+                "SELECT",
+                "erasures UPDATE",
+                "scope INSERT",
+                "tenant_id INSERT",
+            ],
+        ),
+    ] {
+        let held: Vec<String> = admin
+            .query_typed(
+                "select p from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+                                            'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
+                 where has_table_privilege($1, 'gnomon.erasure_count', p)
+                 union all
+                 select c || ' ' || p
+                 from unnest(array['tenant_id', 'scope', 'erasures']) c,
+                      unnest(array['INSERT', 'UPDATE', 'REFERENCES']) p
+                 where has_column_privilege($1, 'gnomon.erasure_count', c, p)
+                 order by 1",
+                &[(&role, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut held = held;
+        held.sort();
+        assert_eq!(held, expected, "{role} on gnomon.erasure_count");
+    }
+
+    let tenant = db.default_tenant().await.0;
+    admin
+        .execute_typed(
+            "insert into gnomon.erasure_count (tenant_id, scope)
+             values ($1, 'support'), ($1, 'billing'), (gen_random_uuid(), 'support')",
+            &[(&tenant, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    for role in [USER, WORKER] {
+        let mut client = db.login().await;
+        let tx = as_caller(&mut client, role, &claims(tenant, &["support"])).await;
+        let seen: Vec<String> = tx
+            .query_typed("select scope from gnomon.erasure_count", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(seen, ["support"], "{role}");
+        let refused = tx
+            .query_typed(
+                "select gnomon.read_erasure_count($1, 'billing')",
+                &[(&tenant, Type::UUID)],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code().map(SqlState::code),
+            Some(gnomon::INVALID_WRITE),
+            "{role}: {refused}"
+        );
+    }
 }

@@ -754,13 +754,13 @@ async fn no_call_leaves_a_full_vector_that_no_row_uses() {
     assert_eq!(vectors().await, 1);
     let third = text_hash(&w, "A third Sentence").await;
     let mut tx = caller.transaction(w.tenant).await.unwrap();
-    tx.store_sentence(version, "A third Sentence")
+    tx.store_sentence(version, "A third Sentence", w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     tx.store_embedding(&scope, &third, &rng.unit())
         .await
         .unwrap();
-    tx.store_sentence(version, "A fourth Sentence")
+    tx.store_sentence(version, "A fourth Sentence", w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1669,7 +1669,9 @@ async fn a_vector_goes_at_commit_when_the_transaction_replaces_its_last_text_aft
         .unwrap();
     let mut tx = caller.transaction(w.tenant).await.unwrap();
     tx.write_summary(&summary_of("Replaced")).await.unwrap();
-    tx.store_sentence(version, "Another").await.unwrap();
+    tx.store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     tx.write_summary(&summary_of("A Summary")).await.unwrap();
     tx.commit().await.unwrap();
     left.push(("Replaced", full_vectors_of(&w, "Replaced").await));
@@ -1816,7 +1818,10 @@ async fn drop_the_last_two_uses_of_a_vector_in_overlapping_transactions(
         }
         embed_text(&w, SCOPE, &text, &rng.unit()).await.unwrap();
         let remove = async |tx: &mut gnomon::Transaction, how, (episode, edge, version)| match how {
-            Removal::ReplaceSentence => tx.store_sentence(version, "Another").await,
+            Removal::ReplaceSentence => {
+                tx.store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+                    .await
+            }
             Removal::EraseEdge => tx.erase_edge(edge).await.map(|_| ()),
             Removal::EraseEpisode => tx.erase_episode(episode).await.map(|_| ()),
         };
@@ -1828,12 +1833,34 @@ async fn drop_the_last_two_uses_of_a_vector_in_overlapping_transactions(
         let mut removing = Box::pin(remove(&mut t2, second, uses[1]));
         let done = until_done_or_waiting(&w, &mut removing).await;
         t1.commit().await.unwrap();
-        match done {
-            Some(done) => done.unwrap(),
-            None => removing.as_mut().await.unwrap(),
-        }
+        let removed = match done {
+            Some(done) => done,
+            None => removing.as_mut().await,
+        };
         drop(removing);
-        t2.commit().await.unwrap();
+        // A Sentence written from a count read before an Erasure of its Scope
+        // committed is refused (ADR-0054), and written again from a new one.
+        if matches!(
+            (first, second),
+            (
+                Removal::EraseEdge | Removal::EraseEpisode,
+                Removal::ReplaceSentence
+            )
+        ) {
+            let refused = removed.unwrap_err();
+            assert_eq!(
+                refused.sqlstate(),
+                Some(gnomon::ERASURE_COUNT_MOVED),
+                "{first:?}: {refused:?}"
+            );
+            t2.rollback().await.unwrap();
+            let mut again = caller.transaction(w.tenant).await.unwrap();
+            remove(&mut again, second, uses[1]).await.unwrap();
+            again.commit().await.unwrap();
+        } else {
+            removed.unwrap();
+            t2.commit().await.unwrap();
+        }
         left.push((first, second, full_vectors_of(&w, &text).await));
     }
     assert!(
@@ -1912,7 +1939,10 @@ async fn a_write_that_takes_a_vector_another_transaction_deletes_succeeds_withou
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
-    dropping.store_sentence(version, "Another").await.unwrap();
+    dropping
+        .store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     let new_summary = NewSummary {
         scope: Scope::new(SCOPE),
         node,
@@ -1969,7 +1999,9 @@ async fn a_call_that_deletes_a_vector_another_transaction_took_succeeds_and_keep
         let mut dropping = Box::pin(async {
             match how {
                 Removal::ReplaceSentence => {
-                    caller.store_sentence(w.tenant, version, "Another").await
+                    caller
+                        .store_sentence(w.tenant, version, "Another", w.erasure_count(SCOPE).await)
+                        .await
                 }
                 Removal::EraseEdge => caller.erase_edge(w.tenant, edge).await.map(|_| ()),
                 Removal::EraseEpisode => caller.erase_episode(w.tenant, said).await.map(|_| ()),
@@ -2145,13 +2177,18 @@ async fn a_raw_sql_write_that_takes_a_vector_another_transaction_deletes_fails_w
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
-    dropping.store_sentence(dropped, "Another").await.unwrap();
+    dropping
+        .store_sentence(dropped, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     let mut client = w.db.login().await;
     let raw = w.raw(&mut client).await;
     let arguments: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
         [(&w.tenant.0, Type::UUID), (&taking.0, Type::UUID)];
-    let mut writing =
-        Box::pin(raw.query_typed("select gnomon.store_sentence($1, $2, 'Shared')", &arguments));
+    let mut writing = Box::pin(raw.query_typed(
+        "select gnomon.store_sentence($1, $2, 'Shared', 0)",
+        &arguments,
+    ));
     let done = until_done_or_waiting(&w, &mut writing).await;
     assert!(done.is_none(), "the write waits for the delete: {done:?}");
     dropping.commit().await.unwrap();
@@ -2182,7 +2219,10 @@ async fn a_search_text_that_takes_a_vector_another_transaction_deletes_is_a_conf
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
-    dropping.store_sentence(version, "Another").await.unwrap();
+    dropping
+        .store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     let mut tx = caller.transaction(w.tenant).await.unwrap();
     let summary = NewSummary {
         scope: Scope::new(SCOPE),
@@ -2219,7 +2259,10 @@ async fn a_name_that_takes_a_vector_another_transaction_deletes_is_a_conflict_wh
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
-    dropping.store_sentence(version, "Another").await.unwrap();
+    dropping
+        .store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     let mut tx = w
         .seeing(&[SCOPE, "billing"])
         .transaction(w.tenant)
@@ -2268,7 +2311,10 @@ async fn a_write_of_several_search_texts_names_only_the_text_whose_vector_was_de
 
     let caller = w.caller();
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
-    dropping.store_sentence(version, "Another").await.unwrap();
+    dropping
+        .store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     let mut tx = w
         .seeing(&[SCOPE, "billing"])
         .transaction(w.tenant)
@@ -2319,7 +2365,8 @@ async fn a_delete_of_a_vector_another_transaction_took_is_a_conflict_whatever_th
         .await
         .unwrap();
     let mut tx = caller.transaction(w.tenant).await.unwrap();
-    let mut dropping = Box::pin(tx.store_sentence(version, "Another"));
+    let mut dropping =
+        Box::pin(tx.store_sentence(version, "Another", w.erasure_count(SCOPE).await));
     let done = until_done_or_waiting(&w, &mut dropping).await;
     assert!(done.is_none(), "the delete waits for the write: {done:?}");
     writing.commit().await.unwrap();
@@ -2389,7 +2436,10 @@ async fn bits_given_from_a_vector_another_transaction_deletes_are_a_conflict_wha
         "the call waits for the Summary's row: {done:?}"
     );
     let mut dropping = caller.transaction(w.tenant).await.unwrap();
-    dropping.store_sentence(version, "Another").await.unwrap();
+    dropping
+        .store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+        .await
+        .unwrap();
     holding.commit().await.unwrap();
     let done = until_blocked_by(&w, "store_embedding", "store_sentence", &mut storing).await;
     assert!(done.is_none(), "the bits wait for the delete: {done:?}");
@@ -2465,15 +2515,13 @@ async fn renamed_by_erasure(
 }
 
 #[tokio::test]
-async fn an_erasure_that_waits_for_a_vector_has_deleted_none_that_a_replay_takes() {
+async fn a_second_erasure_of_a_scope_waits_for_one_that_waits_for_a_vector_and_then_succeeds() {
     // Erasing the Episode that names P "Zed" replays the name "Amy", which
     // only Q has a vector for. Q has the Alias "Zed" too. The first Erasure
     // locks the vector of "Zed", and a third transaction holds it there. The
-    // second erases Q. It must not delete the vector of "Amy" and then wait
-    // for that of "Zed", because the replay would wait for "Amy". The replay
-    // takes the vector of "Amy" first, so the second fails with a
-    // serialization failure, which a single call runs again, and not with a
-    // deadlock.
+    // second erases Q, which wants both vectors. It waits for the first at
+    // the Scope's erasure count, before it deletes anything (ADR-0054), so
+    // the two cannot each hold a vector the other wants.
     let w = World::new().await;
     let e = w.episode(at(2023, 1, 1), None).await;
     let mut rng = Rng::new(97);
@@ -2509,9 +2557,7 @@ async fn an_erasure_that_waits_for_a_vector_has_deleted_none_that_a_replay_takes
     drop(held);
     let (a, b) = tokio::join!(a, b);
     a.unwrap();
-    let refused = b.unwrap_err();
-    assert_eq!(refused.sqlstate(), Some("40001"), "{refused:?}");
-    caller.erase_node(w.tenant, q).await.unwrap();
+    b.unwrap();
     assert_eq!(full_vectors_of(&w, amy).await, 1);
     assert_eq!(full_vectors_of(&w, &zed).await, 0);
     assert_no_unused_full_vector(&w.db.admin().await).await;
@@ -2550,7 +2596,8 @@ async fn a_sentence_replaced_while_its_version_is_closed_does_not_deadlock() {
     let mut t1 = caller.transaction(w.tenant).await.unwrap();
     let mut t2 = caller.transaction(w.tenant).await.unwrap();
     let mut replacing = Box::pin(async {
-        t1.store_sentence(version, "Another").await?;
+        t1.store_sentence(version, "Another", w.erasure_count(SCOPE).await)
+            .await?;
         t1.commit().await
     });
     let done = until_done_or(&w, 1, &mut replacing).await;
@@ -2581,7 +2628,12 @@ async fn a_sentence_stored_while_its_edge_is_erased_waits_and_is_refused() {
     let caller = w.caller();
     let mut erasing = caller.transaction(w.tenant).await.unwrap();
     erasing.erase_edge(edge).await.unwrap();
-    let mut storing = Box::pin(caller.store_sentence(w.tenant, version, "Too late"));
+    let mut storing = Box::pin(caller.store_sentence(
+        w.tenant,
+        version,
+        "Too late",
+        w.erasure_count(SCOPE).await,
+    ));
     let done = until_done_or_waiting(&w, &mut storing).await;
     assert!(done.is_none(), "the Sentence waits: {done:?}");
     erasing.commit().await.unwrap();
@@ -2685,7 +2737,7 @@ async fn the_cleanup_of_a_replaced_text_reads_its_full_vector_and_what_uses_it_b
     assert_write_reads_by_key(
         &w,
         "replacing one Sentence",
-        "select gnomon.store_sentence($1, $2, 'Another Sentence')",
+        "select gnomon.store_sentence($1, $2, 'Another Sentence', 0)",
         &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
     )
     .await;

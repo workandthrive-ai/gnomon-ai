@@ -305,9 +305,15 @@ The Store works through transaction-mode poolers such as PgBouncer and Supavisor
 Each call on a `Caller` is a transaction of its own. To make several calls in one, start a transaction:
 
 ```rust
-let worker = store.as_worker(tenant, Scope::new("ingest"), None);
+let scope = Scope::new("ingest");
+let worker = store.as_worker(tenant, scope.clone(), None);
+// Read the count of the Version's Scope before you read what you write the
+// Sentence from. The Store refuses the Sentence if an Erasure has reached the
+// Scope since.
+let erasure_count = worker.erasure_count(tenant, &scope).await?;
+let sentence = write_sentence(&worker, version).await?; // your reads and model call
 let mut tx = worker.transaction(tenant).await?;
-tx.store_sentence(version, &sentence).await?;
+tx.store_sentence(version, &sentence, erasure_count).await?;
 tx.write_stages(&[finish]).await?;
 tx.commit().await?;
 ```

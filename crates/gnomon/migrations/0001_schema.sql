@@ -1586,6 +1586,22 @@ create table gnomon.maintain_request (
 
 alter table gnomon.maintain_request enable row level security;
 
+-- The erasure count of each Scope (ADR-0054). Each Erasure that reaches a
+-- Scope advances its count, once, and a write of generated text passes the
+-- count its writer read before it read its inputs. A moved count refuses the
+-- write (`gnomon.require_erasure_count`, 0003). A Scope no Erasure has
+-- reached has no row and counts 0. The row holds one integer and nothing of
+-- what was erased. It outlives an Erase Scope of its Scope, so a count never
+-- repeats.
+create table gnomon.erasure_count (
+  tenant_id uuid not null,
+  scope text not null,
+  erasures bigint not null default 1,
+  primary key (tenant_id, scope)
+);
+
+alter table gnomon.erasure_count enable row level security;
+
 -- The Tenant and Scope policies of the graph tables (ADR-0005, ADR-0009).
 --
 --   <table>_tenant_scope   callers, and `gnomon_writer` on the tables it
@@ -1698,7 +1714,8 @@ begin
          array['community', 'community_id']),
       ('node_name',            true,  false, 'true', 'true', false, 'all', null, null),
       ('gap_failure',          true,  true,  'true', 'true', false, null, null, null),
-      ('maintain_request',     true,  true,  'true', 'true', false, null, null, null)
+      ('maintain_request',     true,  true,  'true', 'true', false, null, null, null),
+      ('erasure_count',        true,  false, null, null, false, null, null, null)
     ) x(name, reads, inserts, update_using, update_check, deletes, definer, start_time, start_parent)
   loop
     execute format(

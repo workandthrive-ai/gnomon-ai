@@ -308,8 +308,6 @@
 -- Those waits are in no fixed order, so they can deadlock. These were run on
 -- both images, and each deadlocked:
 --
---   two Erase Episodes      each replays a text whose full vector the other
---                           deleted.
 --   two Sentences replaced  each new Sentence has the text of the other's
 --                           old one, on another Edge.
 --   a store and an Erasure  `gnomon.store_embedding` gives its bits to a row
@@ -327,7 +325,10 @@
 -- and takes another can be one of the two. A transaction that takes two can
 -- also deadlock with one that deletes the same two, such as the Erasure of a
 -- Node. PostgreSQL fails one of the two and rolls it back in full. The Store
--- treats that as a conflict too (#131).
+-- treats that as a conflict too (#131). Two Erasures that use full vectors of
+-- one Scope cannot deadlock on them: each holds the lock of that Scope's
+-- erasure count from before its first deletion to its commit (ADR-0054, see
+-- 0005).
 --
 -- The keys. The planner may take any index that leads with the Tenant and the
 -- Scope for a lookup by those and a hash, when the tables have no statistics.
@@ -529,7 +530,8 @@
 -- Pipeline writes the Sentence of an Edge Version in its own stage, from the
 -- Version as the Store committed it, and stores it with
 -- `gnomon.store_sentence`, a definer owned by `gnomon_writer` (ADR-0009). It
--- takes the Edge's lock (ADR-0007), then inserts the row into
+-- takes the Edge's lock (ADR-0007), refuses a Sentence written from an
+-- erasure count that has moved (ADR-0054), then inserts the row into
 -- `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the
 -- one stored already. It writes no Version and changes no Recorded time: the
 -- Sentence is held outside the Version's values, so a Version stays
@@ -2903,11 +2905,14 @@ create function gnomon.search(
   $$;
 
 -- Stores the Sentence of Edge Version `p_version_id`, replacing any stored
--- before. It runs as `gnomon_writer`, under its policies (ADR-0009).
+-- before. `p_erasure_count` is the erasure count of the Version's Scope that
+-- the writer read before the Version and the names it wrote the Sentence from
+-- (ADR-0054). It runs as `gnomon_writer`, under its policies (ADR-0009).
 create function gnomon.store_sentence(
   p_tenant_id uuid,
   p_version_id uuid,
-  p_sentence text
+  p_sentence text,
+  p_erasure_count bigint
 )
   returns void
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
@@ -2946,6 +2951,9 @@ create function gnomon.store_sentence(
           'caller can see', p_version_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
+    -- Before the write, so an Erasure that waits for this transaction has not
+    -- yet read or deleted any text.
+    perform gnomon.require_erasure_count(p_tenant_id, v_scope, p_erasure_count);
     insert into gnomon.sentence as s (tenant_id, scope, version_id, sentence)
       values (p_tenant_id, v_scope, p_version_id, p_sentence)
       on conflict (tenant_id, scope, version_id)

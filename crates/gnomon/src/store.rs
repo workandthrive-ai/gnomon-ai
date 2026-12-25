@@ -1258,6 +1258,15 @@ impl Caller<'_> {
     ///
     /// A Sentence is a stage's output, so a stage stores it and the stage's
     /// records in one [`Transaction`] (ADR-0011).
+    ///
+    /// `erasure_count` is the count of the Version's Scope that
+    /// [`erasure_count`](Self::erasure_count) returned before the writer read
+    /// the Version and the names it wrote the Sentence from. When an Erasure
+    /// has reached the Scope since, the call writes nothing and fails with
+    /// [`Error::Database`] and SQLSTATE
+    /// [`ERASURE_COUNT_MOVED`](crate::ERASURE_COUNT_MOVED): read the count and
+    /// the inputs again, and write the Sentence from what is left (ADR-0054).
+    ///
     /// A Version that is not an Edge Version the caller can see fails with
     /// [`Error::InvalidWrite`], and a Sentence with no word with
     /// [`Error::Database`] and SQLSTATE 22023.
@@ -1266,8 +1275,26 @@ impl Caller<'_> {
         tenant: impl Into<Option<TenantId>>,
         version: VersionId,
         sentence: &str,
+        erasure_count: i64,
     ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.store_sentence(version, sentence))
+        single!(self, tenant.into(), tx => tx.store_sentence(version, sentence, erasure_count))
+    }
+
+    /// The erasure count of `scope`: how many Erasures have reached it. It
+    /// says nothing of what they erased (ADR-0054).
+    ///
+    /// A writer of a Sentence reads it before it reads the inputs it writes
+    /// from, and passes it to [`store_sentence`](Self::store_sentence), which
+    /// refuses the write if the count has moved. Read in the other order, an
+    /// Erasure between the two reads would go unnoticed. A Scope the caller
+    /// cannot see is refused with [`Error::InvalidWrite`], as the other reads
+    /// of a named Scope refuse it.
+    pub async fn erasure_count(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+    ) -> Result<i64, Error> {
+        single!(self, tenant.into(), tx => tx.erasure_count(scope))
     }
 
     /// Records that the last attempt to repair `gap` failed for a reason a

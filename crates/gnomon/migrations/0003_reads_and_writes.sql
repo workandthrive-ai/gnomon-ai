@@ -759,6 +759,78 @@ create function gnomon.lock_scopes(p_tenant_id uuid, p_scopes text[], p_erased t
   end
   $$;
 
+-- The key of the lock on a Scope's erasure count (ADR-0054). An Erasure that
+-- reaches the Scope takes it in exclusive mode and a write of generated text
+-- in shared mode, each for the rest of its transaction.
+create function gnomon.erasure_count_lock_key(p_tenant_id uuid, p_scope text)
+  returns bigint
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$ select pg_catalog.hashtextextended(p_tenant_id::text || '/' || p_scope, 3) $$;
+
+-- The check every call that writes generated text makes before it commits:
+-- no Erasure has reached Scope `p_scope` since its writer read the count
+-- `p_erasure_count` (`gnomon.read_erasure_count`). Its caller has checked
+-- that `p_tenant_id` is the caller's Tenant.
+--
+-- The Scope locks do not order a write and an Erasure, since both take them
+-- in shared mode, and Erase Episode locks no Edge of a neighbour. So the
+-- count has a lock of its own, which the check takes and holds to the end of
+-- the transaction. An Erasure takes it before it reads which texts to remove
+-- (`gnomon.advance_erasure_counts`, 0005). Either the write takes it first,
+-- and the Erasure waits for the commit and then sees the text, or the Erasure
+-- does, and the check waits for its commit and then reads the advanced count.
+-- A plain read would see the count as it stood before an Erasure still
+-- running. A lock of the count's row would hold nothing before the first
+-- Erasure of a Scope, when there is no row, and would need the writer role to
+-- hold UPDATE on the count.
+create function gnomon.require_erasure_count(
+  p_tenant_id uuid,
+  p_scope text,
+  p_erasure_count bigint
+)
+  returns void
+  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if p_erasure_count is null then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = 'a write of generated text names the erasure count its writer read';
+    end if;
+    perform pg_catalog.pg_advisory_xact_lock_shared(
+      gnomon.erasure_count_lock_key(p_tenant_id, p_scope));
+    -- A statement of its own, so it sees an Erasure that committed while the
+    -- lock was waited for.
+    if p_erasure_count is distinct from coalesce(
+         (select c.erasures from gnomon.erasure_count c
+          where c.tenant_id = p_tenant_id and c.scope = p_scope), 0) then
+      raise exception using errcode = '9GE01',
+        message = pg_catalog.format(
+          'an Erasure has reached Scope %s since its erasure count was read; read the count '
+          'and the inputs again, and write from what is left', p_scope);
+    end if;
+  end
+  $$;
+
+-- The erasure count of Scope `p_scope`, which a writer of generated text
+-- reads before it reads its inputs and passes to the call that writes the
+-- text. Each statement sees a snapshot of its own, so the other order would
+-- let an Erasure fall between them unnoticed.
+create function gnomon.read_erasure_count(p_tenant_id uuid, p_scope text)
+  returns bigint
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if p_tenant_id is null or p_tenant_id is distinct from gnomon.tenant_id() then
+      raise exception using errcode = 'insufficient_privilege',
+        message = 'the erasure count is read only in the caller''s own Tenant';
+    end if;
+    perform gnomon.require_visible_scope(p_scope);
+    return coalesce(
+      (select c.erasures from gnomon.erasure_count c
+       where c.tenant_id = p_tenant_id and c.scope = p_scope), 0);
+  end
+  $$;
+
 -- For a call that names no Scope: takes the shared lock of each Scope of
 -- `p_scopes` that is free, without waiting, and returns those Scopes. So a
 -- Scope that is being erased holds up no work in the others. When none is

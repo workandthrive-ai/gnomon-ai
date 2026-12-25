@@ -361,6 +361,10 @@ grant update (due_at, lease_until, claimed_seq, attempts, last_error_code, last_
   on gnomon.maintain_request to gnomon_writer;
 grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
 
+-- Only an Erasure writes a count (ADR-0054).
+grant select on gnomon.erasure_count to authenticated, gnomon_worker, gnomon_writer;
+grant select, insert (tenant_id, scope), update (erasures) on gnomon.erasure_count to gnomon_eraser;
+
 grant select on gnomon.node_name to authenticated, gnomon_worker, gnomon_writer;
 grant select, insert, delete on gnomon.node_name to gnomon_definer;
 grant select, delete on gnomon.node_name to gnomon_eraser;
@@ -448,6 +452,14 @@ grant execute on function gnomon.scope_lock_key(uuid, text)
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.lock_scopes(uuid, text[], text)
   to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.erasure_count_lock_key(uuid, text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_erasure_count(uuid, text, bigint)
+  to gnomon_writer;
+grant execute on function gnomon.advance_erasure_counts(uuid, text[])
+  to gnomon_eraser;
+grant execute on function gnomon.read_erasure_count(uuid, text)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.lock_free_scopes(uuid, text[])
   to gnomon_writer;
 grant execute on function gnomon.lock_episode_scope(uuid, uuid)
@@ -627,7 +639,7 @@ grant execute on function gnomon.search_neighbourhood(uuid, uuid[], integer, tim
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search(uuid, text, real[], timestamptz, timestamptz, uuid[], integer, double precision, double precision, double precision, double precision, double precision, integer)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.store_sentence(uuid, uuid, text)
+grant execute on function gnomon.store_sentence(uuid, uuid, text, bigint)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_gaps(uuid, text, text, uuid, text, integer)
   to authenticated, gnomon_worker;

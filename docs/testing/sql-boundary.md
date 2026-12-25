@@ -184,6 +184,10 @@
   no Tenant and a page token of no kind are refused, and so is a token of a missing embedding with
   an ID or without a hash, and one of another kind with a hash or without an ID. The writer holds
   SELECT on `gnomon.sentence`, INSERT on its four columns and UPDATE of the text alone, and no
-  DELETE or TRUNCATE on the embedding tables. `gnomon.store_sentence` is a definer and
+  DELETE or TRUNCATE on the embedding tables. On `gnomon.erasure_count` callers and the writer hold
+  SELECT and the eraser SELECT, INSERT of the Tenant and Scope and UPDATE of the count, so only an
+  Erasure changes a count. `gnomon.read_erasure_count` is among the reads that take a Tenant, and
+  `gnomon.store_sentence` refuses a count that has moved (ADR-0054). `gnomon.store_sentence` is a
+  definer and
   `gnomon.list_gaps` an invoker, both with the search path `pg_catalog, pg_temp` and executable by
   the two caller roles alone.

@@ -181,7 +181,12 @@ async fn each_kind_of_gap_is_listed_until_it_is_repaired() {
     // The Sentence is stored, and its embedding is missing next.
     let sentence = "Ada holds seven percent of Acme";
     w.caller()
-        .store_sentence(w.tenant, edge_version, sentence)
+        .store_sentence(
+            w.tenant,
+            edge_version,
+            sentence,
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
     let mut expected = embeddings(
@@ -486,7 +491,7 @@ async fn erasing_an_episode_puts_the_edge_versions_it_recomputes_back_in_the_lis
     for (i, v) in before.iter().enumerate() {
         let sentence = format!("Ada holds a share of Acme, take {i}");
         w.caller()
-            .store_sentence(w.tenant, *v, &sentence)
+            .store_sentence(w.tenant, *v, &sentence, w.erasure_count(SCOPE).await)
             .await
             .unwrap();
         embed_text(&w, SCOPE, &sentence, &rng.unit()).await.unwrap();
@@ -529,7 +534,7 @@ async fn erasing_an_episode_puts_the_edge_versions_it_recomputes_back_in_the_lis
     let sentence = "Ada holds forty percent of Acme";
     for v in &after {
         w.caller()
-            .store_sentence(w.tenant, *v, sentence)
+            .store_sentence(w.tenant, *v, sentence, w.erasure_count(SCOPE).await)
             .await
             .unwrap();
     }
@@ -554,7 +559,7 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
     let first = w.current_edge_version(owns, at(2024, 6, 1)).await;
     let sentence = "Ada holds seven percent of Acme";
     w.caller()
-        .store_sentence(w.tenant, first, sentence)
+        .store_sentence(w.tenant, first, sentence, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     embed_text(&w, SCOPE, sentence, &Rng::new(5).unit())
@@ -603,7 +608,7 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
     // The Pipeline stores it again, and the same text takes the stored full
     // vector when it is written, so it is no gap.
     w.caller()
-        .store_sentence(w.tenant, refined, sentence)
+        .store_sentence(w.tenant, refined, sentence, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     assert_eq!(of_edge(gaps(&w).await), vec![]);
@@ -836,7 +841,12 @@ async fn repair(w: &World, g: &Gap, rng: &mut Rng, episode: EpisodeId) {
     let c = w.caller();
     match g {
         Gap::Sentence { version, .. } => c
-            .store_sentence(w.tenant, *version, "A Sentence.")
+            .store_sentence(
+                w.tenant,
+                *version,
+                "A Sentence.",
+                w.erasure_count(SCOPE).await,
+            )
             .await
             .unwrap(),
         Gap::Embedding { text_hash, .. } => c

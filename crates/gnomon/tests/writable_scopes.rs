@@ -468,7 +468,12 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
     }
     assert_read_only(
         caller
-            .store_sentence(t, r.edge_version, "The account owns a share of Acme.")
+            .store_sentence(
+                t,
+                r.edge_version,
+                "The account owns a share of Acme.",
+                w.erasure_count(SCOPE).await,
+            )
             .await,
         "storing a Sentence",
     );

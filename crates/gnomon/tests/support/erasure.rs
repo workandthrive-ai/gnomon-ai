@@ -619,15 +619,25 @@ impl World {
             == 1
     }
 
+    /// The erasure count of `scope`, as that Scope's worker reads it.
+    pub async fn erasure_count(&self, scope: &str) -> i64 {
+        self.worker_in(scope)
+            .erasure_count(self.tenant, &Scope::new(scope))
+            .await
+            .unwrap()
+    }
+
     pub async fn store_sentence(&self, version: VersionId, sentence: &str) {
         self.store_sentence_in(SCOPE, version.0, sentence).await;
     }
 
     /// Stores a Sentence of an Edge Version of `scope` as that Scope's
-    /// worker, as the Pipeline does.
+    /// worker, as the Pipeline does: it reads the Scope's erasure count and
+    /// then writes.
     pub async fn store_sentence_in(&self, scope: &str, version: Uuid, sentence: &str) {
+        let read = self.erasure_count(scope).await;
         self.worker_in(scope)
-            .store_sentence(self.tenant, gnomon::VersionId(version), sentence)
+            .store_sentence(self.tenant, gnomon::VersionId(version), sentence, read)
             .await
             .unwrap();
     }
@@ -1127,6 +1137,9 @@ pub async fn every_row_tables(admin: &Client) -> Vec<String> {
                 // A request to run `maintain` names a Scope and no Episode,
                 // and every Erasure asks for one (#43).
                 && t != "maintain_request"
+                // The erasure count names a Scope and nothing else, and every
+                // Erasure advances it (ADR-0054). `erase_graph.rs` checks it.
+                && t != "erasure_count"
                 && t != FULL_VECTORS
                 && !BM25_COUNT_TABLES.contains(&t.as_str())
         })

@@ -20,7 +20,7 @@ use gnomon::{
     StageWrite, Store, ValidTime,
 };
 use serde_json::json;
-use support::erasure::{World, at, values};
+use support::erasure::{SCOPE, World, at, values};
 use tokio::sync::Barrier;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -441,9 +441,13 @@ async fn store_output(
                 .edge(a, b, e, ValidTime::UNKNOWN, json!({ "share": 5 }))
                 .await;
             let version = w.current_edge_version(edge, at(2024, 6, 1)).await;
-            tx.store_sentence(version, &format!("{name} owns five percent"))
-                .await
-                .unwrap();
+            tx.store_sentence(
+                version,
+                &format!("{name} owns five percent"),
+                w.erasure_count(SCOPE).await,
+            )
+            .await
+            .unwrap();
             Saved::Sentence(version)
         }
         Output::Embedding => {

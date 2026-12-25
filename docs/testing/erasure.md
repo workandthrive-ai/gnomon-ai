@@ -41,7 +41,7 @@
   creation on an affected Node waiting for the Erasure to commit while a write to an unaffected Node
   does not; the Sentence of every Edge Version the Erasure deletes or recomputes gone; a Version
   that a retracted Episode and the erased Episode both cite no longer current, because the replay
-  applies the Episode Retraction at its step; an Erasure of 500 Nodes holding 502 advisory locks;
+  applies the Episode Retraction at its step; an Erasure of 500 Nodes holding 503 advisory locks;
   and Erasure refused without the grant and for an Episode already erased. The lock tests show the
   Erasure locking each Node the Episode wrote, where its write lost too, and the ends of its Edges
   and no other Node; waiting for a running write that cites the Episode and undoing it; locking a
@@ -134,7 +134,8 @@
   succeeds, and the test reads the functions from the catalog, so a new one without a case fails it.
   An Episode and a Node written while a Scope is erased wait and land after it, while a write to a
   Scope that no Edge connects to it goes on. An Edge that would join a Node of an erased Scope waits
-  and fails. Erase Scope holds one advisory lock for a small Scope and for a larger one. Two Erase
+  and fails. Erase Scope holds two advisory locks, its Scope's and its erasure count's, for a small
+  Scope and for a larger one. Two Erase
   Scopes of Scopes that Edges join, run in either order, both complete. Erase Scope, Erase Node and
   Erase Episode each fail with a serialization failure when a further Scope appears after their
   Scope locks. A write that waits for a Scope's lock holds no other, an Erasure waits first for the
@@ -212,7 +213,8 @@ An Erase Episode then takes the advisory lock of the Episode's ID, then the advi
 such Edge, in order of their IDs, and then the Episode's row FOR UPDATE. It then locks whatever the
 writes it waited for touched. Writes take the lock of the Node or Edge they write, and creating an
 Edge takes the locks of both endpoints in order of their IDs, so a write to an affected Node waits
-for the Erasure, and two Erasures cannot deadlock on these locks. They can on full vectors (below).
+for the Erasure, and two Erasures cannot deadlock on these locks. Two that reach one Scope also run
+one after the other from the erasure count on (below).
 The header of `0005_erasure.sql` says the same.
 
 Erasing a Node or an Edge takes the lock of every Node and Edge it erases and of both endpoints of
@@ -226,19 +228,23 @@ transaction runs it again. For a single call the Store does, up to 8 times. The 
 `Transaction` gets `Error::Conflict` and runs the whole transaction again itself, and so does a
 caller of raw SQL, on the Postgres error (ADR-0026). The same holds for the deadlocks below.
 
+After its Node and Edge locks, and before it deletes anything, an Erasure advances the erasure
+count of each Scope whose lock it holds, under that count's own lock (see below).
+
 Last, an Erasure takes the advisory lock (`gnomon.embedding_lock_key`) of each full vector that its
 deleted texts used and another row still appears to use, once for all its texts, in order of Scope
 and hash. A full vector that only the erased texts used takes no lock. Every one of these locks is
 taken before any full vector is deleted. Storing a Sentence takes the lock of its Edge, and
-replacing one takes the full vector's lock by the same rule. So replacing a Sentence on an Edge an
-Erasure does not touch can wait until the Erasure commits. The check after the lock needs READ
+then the lock of its Scope's erasure count. So a Sentence write in a Scope an Erasure reaches waits
+until the Erasure commits, on an Edge the Erasure does not touch too, and is then refused. The check after the lock needs READ
 COMMITTED. The Store opens every transaction there whatever the default, and every Erasure refuses
 REPEATABLE READ and SERIALIZABLE with `9GI01` (ADR-0026, #132). `read_committed.rs` covers the
 refusal, and `vector_search.rs` runs the overlapping deletions under each higher default.
 
 Two transactions can deadlock on the full vectors themselves, because a row that takes one waits for
-a transaction that has deleted it. Two Erase Episodes did, with a third transaction to pause them,
-and so did two Sentence replacements, with no pause. A call that stores an embedding and an Erasure
+a transaction that has deleted it. Two Erase Episodes did, with a third transaction to pause them.
+They no longer can, because both advance the count of the vectors' Scope before either deletes. Two
+Sentence replacements did too, with no pause. A call that stores an embedding and an Erasure
 did, and so did a write and a check at commit, each with its order forced. ADR-0010 gives the runs,
 and the cases that were only read. The suite has no test of these deadlocks, because they are
 accepted until #131. It covers the case that was fixed, an Erase Episode beside an Erase Node
@@ -246,17 +252,54 @@ accepted until #131. It covers the case that was fixed, an Erase Episode beside 
 
 Each advisory lock is an entry in the server's shared lock table, which holds
 `max_locks_per_transaction * (max_connections + max_prepared_transactions)` entries for every
-session together. An Erasure holds one per Scope, Node, Edge and endpoint it locks, one per full
+session together. An Erasure holds two per Scope, the Scope's and its erasure count's, one per Node,
+Edge and endpoint it locks, one per full
 vector it locks, and Erase Episode one for the Episode, and one transaction may hold more than
 `max_locks_per_transaction` while the table has room. An Erasure that needs more than the table has
 free fails with SQLSTATE 53200 and erases nothing. The locks are not batched, because an Erasure is
 one transaction. `erase_episode.rs` erases an Episode across 500 Nodes on the test images' defaults
-(`max_locks_per_transaction = 64`) and counts its 502 advisory locks. `scope_locks.rs` shows that
-Erase Scope of a small and of a larger Scope, with nothing reaching in, each hold one. A deployment
+(`max_locks_per_transaction = 64`) and counts its 503 advisory locks. `scope_locks.rs` shows that
+Erase Scope of a small and of a larger Scope, with nothing reaching in, each hold two. A deployment
 that erases Episodes cited across many thousands of Nodes, Scopes that many thousands of other
 Scopes' Edges reach into, or texts that share many thousands of full vectors with other rows, raises
 the setting first. No test exceeds the table, because the suites share one server and a test that
 filled its lock table would fail the tests running beside it.
+
+## The erasure count
+
+A writer of generated text reads what it writes from, waits on a model and then writes, so it can
+write what an Erasure removed in between (ADR-0054). `gnomon.erasure_count` holds one integer for
+each Tenant and Scope. Each Erasure advances it, once, for every Scope whose lock it holds
+(`gnomon.advance_erasure_counts`). For Erase Episode those are the Scopes it would reach were every
+Node the Episode touched to lose a name, so it refuses a write in flight in a Scope where it removes
+nothing. A writer reads the count first (`gnomon.read_erasure_count`), then its inputs, and passes
+the count to the call that writes the text. `gnomon.require_erasure_count` refuses a moved count
+with `9GE01`. `gnomon.store_sentence` is the call that makes this check.
+
+The Scope locks do not order the two: a write and every Erasure but the erased Scope's own take them
+in shared mode, and Erase Episode locks no Edge of a neighbour. So the count has its own advisory
+lock. The check takes it in shared mode and an Erasure in exclusive mode, after its Node and Edge
+locks and before it reads which texts to remove. A write that came first is committed and visible to
+the Erasure, and one that came second reads the advanced count. A `select ... for share` of the row
+would lock nothing before a Scope's first Erasure, when there is no row, and would need
+`gnomon_writer` to hold UPDATE on the count.
+
+The row of a Scope outlives an Erase Scope of it, so a count never repeats. It holds the Tenant, the
+Scope's key and the number, and nothing of what was erased.
+
+Two Erasures that reach one Scope run one after the other from the advance on, as an update of the
+count's row would make them wherever it ran. `vector_search.rs` shows a second Erasure waiting for
+one that waits for a full vector.
+
+A single write and an Erasure cannot deadlock on the count's lock: the write takes it after its Edge
+lock and holds nothing the Erasure waits for before the Erasure takes the count. A transaction that
+writes several texts holds the count's lock from its first write while it takes the next Edge's
+lock, so it can deadlock with an Erasure that holds that Edge. Postgres rolls one of them back, as
+for the Node and Edge locks.
+
+`sentences.rs` shows the refusal, the two orders of a write beside an Erasure, and that the check
+needs the lock: with a plain read both concurrency tests fail. `erase_graph.rs` shows each of the
+four Erasures advancing the Scopes it reaches and no other.
 
 ## Erasure's checks on statements and bound statements, and its other reads
 

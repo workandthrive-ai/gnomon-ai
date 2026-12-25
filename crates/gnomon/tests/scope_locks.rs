@@ -316,7 +316,7 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
         (
             "store_sentence",
             None,
-            format!("select gnomon.store_sentence('{t}', '{edge_version}', 'Acme is owned')"),
+            format!("select gnomon.store_sentence('{t}', '{edge_version}', 'Acme is owned', 0)"),
         ),
         (
             "record_gap_failure",
@@ -512,7 +512,7 @@ async fn erase_scope_takes_as_many_advisory_locks_for_a_large_scope_as_for_a_sma
         )
         .await;
         let sentence = format!(
-            "select gnomon.store_sentence('{}', '{version}', 'sentence {day}')",
+            "select gnomon.store_sentence('{}', '{version}', 'sentence {day}', 0)",
             w.tenant.0
         );
         let mut client = w.db.login().await;
@@ -553,7 +553,11 @@ async fn erase_scope_takes_as_many_advisory_locks_for_a_large_scope_as_for_a_sma
         tx.commit().await.unwrap();
         held.push(locks);
     }
-    assert_eq!(held, [1, 1], "only the Scope's own lock");
+    assert_eq!(
+        held,
+        [2, 2],
+        "only the Scope's own lock and its erasure count's"
+    );
 }
 
 #[tokio::test]
@@ -660,7 +664,11 @@ async fn two_erasures_of_scopes_that_edges_join_both_complete() {
 
         finished(one).await.unwrap();
         finished(other).await.unwrap();
+        // An erased Scope's erasure count outlives it (ADR-0054).
         for table in tables_with_a_scope(&admin).await {
+            if table == "erasure_count" {
+                continue;
+            }
             let n: i64 = admin
                 .query_typed(&format!("select count(*) from gnomon.{table}"), &[])
                 .await

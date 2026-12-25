@@ -606,8 +606,8 @@ async fn sentence_swaps(rounds: usize) -> Outcome {
             (texts[0], texts[1])
         };
         let (r0, r1) = tokio::join!(
-            caller.store_sentence(w.tenant, versions[0], a),
-            caller.store_sentence(w.tenant, versions[1], b),
+            caller.store_sentence(w.tenant, versions[0], a, w.erasure_count(SCOPE).await),
+            caller.store_sentence(w.tenant, versions[1], b, w.erasure_count(SCOPE).await),
         );
         for r in [r0, r1] {
             match r {
@@ -622,7 +622,7 @@ async fn sentence_swaps(rounds: usize) -> Outcome {
             let held = w.sentence_of(versions[0]).await.unwrap();
             let other = if held == texts[0] { texts[1] } else { texts[0] };
             caller
-                .store_sentence(w.tenant, versions[1], other)
+                .store_sentence(w.tenant, versions[1], other, w.erasure_count(SCOPE).await)
                 .await
                 .unwrap();
         }

@@ -18,6 +18,12 @@
 //! A conflict runs the batch's transaction again with the reply still in
 //! memory, so it costs no second model call, and the reply is stored nowhere
 //! else.
+//!
+//! The stage and the `maintain` repair read the Scope's erasure count before
+//! they read the Versions and the names they give the model, and pass it with
+//! each Sentence (ADR-0054). The Store refuses a Sentence once an Erasure has
+//! reached the Scope since, and that refusal ends the stage or the pass as
+//! any other Store failure does, with nothing of the batch stored.
 
 use std::collections::HashMap;
 
@@ -78,7 +84,7 @@ pub(super) async fn run(
     episode: EpisodeId,
     claim: &StageRecord,
 ) -> Result<SentenceWrite, Failure> {
-    let items = gather(&cx, caller, tenant, episode).await?;
+    let (erasure_count, items) = gather(&cx, caller, tenant, episode).await?;
     let mut out = SentenceWrite::default();
     let to = Committer {
         caller,
@@ -93,7 +99,7 @@ pub(super) async fn run(
             then: cx.then,
             usage: &usage,
         };
-        commit(&to, &[], &mut out, Some(&finish)).await?;
+        commit(&to, erasure_count, &[], &mut out, Some(&finish)).await?;
         return Ok(out);
     }
     let last = batches.len() - 1;
@@ -109,7 +115,7 @@ pub(super) async fn run(
             then: cx.then,
             usage: &usage,
         });
-        commit(&to, &sentences, &mut out, finish.as_ref()).await?;
+        commit(&to, erasure_count, &sentences, &mut out, finish.as_ref()).await?;
         if done {
             usage::trace(episode, &claim.stage, &usage);
         }
@@ -122,20 +128,22 @@ pub(super) async fn run(
     Ok(out)
 }
 
-/// The Edge Versions the Episode cites that have no Sentence, as the Store
-/// holds them now, up to the stage's limit.
+/// The erasure count of the Episode's Scope, read first, and then the Edge
+/// Versions the Episode cites that have no Sentence, as the Store holds them
+/// now, up to the stage's limit.
 async fn gather(
     cx: &Context<'_>,
     caller: &Caller<'_>,
     tenant: TenantId,
     episode: EpisodeId,
-) -> Result<Vec<Item>, Failure> {
+) -> Result<(i64, Vec<Item>), Failure> {
     let mut tx = caller.transaction(tenant).await?;
     let Some(row) = tx.read_episode(episode).await? else {
         return Err(Failure::Store(Error::InvalidWrite(format!(
             "Episode {episode} is not visible to the caller"
         ))));
     };
+    let erasure_count = tx.erasure_count(&row.scope).await?;
     let gaps = tx
         .list_episode_gaps(&row.scope, episode, MAX_VERSIONS as i32)
         .await?;
@@ -146,18 +154,21 @@ async fn gather(
             _ => None,
         })
         .collect();
-    items_of(cx, tx, versions, row.reference_time).await
+    let items = items_of(cx, tx, versions, row.reference_time).await?;
+    Ok((erasure_count, items))
 }
 
-/// The Edge Versions of `scope` that have no Sentence, as the Store holds
-/// them now, up to the pass's limit, with the names of their endpoints read
-/// at the Version's start or else at `fallback_time`. It ends `tx`.
+/// The erasure count of `scope`, read first, and then the Edge Versions of
+/// the Scope that have no Sentence, as the Store holds them now, up to the
+/// pass's limit, with the names of their endpoints read at the Version's
+/// start or else at `fallback_time`. It ends `tx`.
 async fn gather_in(
     cx: &Context<'_>,
     mut tx: crate::Transaction,
     scope: &Scope,
     fallback_time: jiff::Timestamp,
-) -> Result<Vec<Item>, Failure> {
+) -> Result<(i64, Vec<Item>), Failure> {
+    let erasure_count = tx.erasure_count(scope).await?;
     let mut versions: Vec<VersionId> = Vec::new();
     let mut after: Option<GapCursor> = None;
     'pages: loop {
@@ -179,7 +190,8 @@ async fn gather_in(
             _ => break,
         }
     }
-    items_of(cx, tx, versions, fallback_time).await
+    let items = items_of(cx, tx, versions, fallback_time).await?;
+    Ok((erasure_count, items))
 }
 
 /// Reads each Version of `versions` with the names of its endpoints, read at
@@ -320,12 +332,13 @@ async fn write_batch(
 /// in one transaction. A conflict runs it again.
 async fn commit(
     to: &Committer<'_>,
+    erasure_count: i64,
     sentences: &[(VersionId, String)],
     out: &mut SentenceWrite,
     finish: Option<&Finish<'_>>,
 ) -> Result<(), Failure> {
     commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
-        store(to, sentences, finish, usage)
+        store(to, erasure_count, sentences, finish, usage)
     })
     .await?;
     out.versions.extend(sentences.iter().map(|(v, _)| *v));
@@ -334,13 +347,14 @@ async fn commit(
 
 async fn store(
     to: &Committer<'_>,
+    erasure_count: i64,
     sentences: &[(VersionId, String)],
     finish: Option<&Finish<'_>>,
     usage: Option<&[StageUsage]>,
 ) -> Result<(), Error> {
     let mut tx = to.caller.transaction(to.tenant).await?;
     for (version, sentence) in sentences {
-        tx.store_sentence(*version, sentence).await?;
+        tx.store_sentence(*version, sentence, erasure_count).await?;
     }
     if let (Some(finish), Some(usage)) = (finish, usage) {
         let mut writes = vec![StageWrite::finish(
@@ -380,7 +394,7 @@ pub(super) async fn repair(
     fallback_time: jiff::Timestamp,
 ) -> Result<Repaired, Failure> {
     let tx = caller.transaction(tenant).await?;
-    let items = gather_in(cx, tx, scope, fallback_time).await?;
+    let (erasure_count, items) = gather_in(cx, tx, scope, fallback_time).await?;
     let to = Committer {
         caller,
         tenant,
@@ -399,7 +413,8 @@ pub(super) async fn repair(
                             out.refused.push(item.version.id);
                         }
                         Err(failure) => {
-                            commit(&to, &kept, &mut SentenceWrite::default(), None).await?;
+                            let mut write = SentenceWrite::default();
+                            commit(&to, erasure_count, &kept, &mut write, None).await?;
                             out.written.extend(kept.iter().map(|(v, _)| *v));
                             out.failure = Some(failure);
                             return Ok(out);
@@ -414,7 +429,7 @@ pub(super) async fn repair(
             }
         };
         let mut write = SentenceWrite::default();
-        commit(&to, &sentences, &mut write, None).await?;
+        commit(&to, erasure_count, &sentences, &mut write, None).await?;
         out.written.extend(write.versions);
     }
     Ok(out)
