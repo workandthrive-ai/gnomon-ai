@@ -981,6 +981,20 @@ reason = "Equivalent: the caller's policy on version repeats the Tenant term (#2
 [[accepted]]
 function = "gnomon.list_gaps"
 operator = "drop term"
+original = "e.tenant_id = u.tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on edge repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
+original = "v.edge_id is not null"
+replacement = "true"
+reason = "Equivalent: the Version is joined to its Edge by edge_id, so a Node Version, whose edge_id is null, finds none. The term keeps Node Versions out of the Sentence and gap failure checks."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
 original = "t.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on search_text repeats the Tenant term (#200)."
@@ -1202,6 +1216,20 @@ operator = "drop term"
 original = "v.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on version repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "e.tenant_id = u.tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on edge repeats the Tenant term (#200)."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "v.edge_id is not null"
+replacement = "true"
+reason = "Equivalent: the Version is joined to its Edge by edge_id, so a Node Version, whose edge_id is null, finds none. The term keeps Node Versions out of the Sentence and gap failure checks."
 
 [[accepted]]
 function = "gnomon.list_episode_gaps"
