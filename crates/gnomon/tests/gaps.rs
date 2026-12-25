@@ -1446,6 +1446,33 @@ async fn a_gap_left_out_takes_no_place_on_a_page_or_under_a_limit() {
     );
 }
 
+/// Asserts that a page of 10 of each listing holds `listed` Sentence gaps and
+/// looks up at most as many Edges, each by its key.
+async fn assert_edge_lookups(w: &World, episode: EpisodeId, listed: i64) {
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
+        (&w.tenant.0, Type::UUID),
+        (&SCOPE, Type::TEXT),
+        (&episode.0, Type::UUID),
+    ];
+    for (call, params) in [
+        (
+            "gnomon.list_gaps($1, $2, null, null, null, 10)",
+            &params[..2],
+        ),
+        ("gnomon.list_episode_gaps($1, $2, $3, 10)", &params[..]),
+    ] {
+        let sql = format!("select count(*) from {call} where kind = 'sentence'");
+        let reads = support::texts::reads_of_call(w, "gnomon.edge", &sql, params).await;
+        for (setting, r, count) in reads {
+            assert_eq!(count, listed, "{call}");
+            assert!(
+                r.sequential_scans == 0 && r.index_scans <= listed && r.index_entries <= listed,
+                "with {setting:?}, {call} listed {listed} and read gnomon.edge by {r:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_listing_looks_up_the_edges_of_the_versions_with_no_sentence_alone() {
     // 1,000 Edge Versions have a Sentence and one has none. Written as
@@ -1462,26 +1489,37 @@ async fn the_listing_looks_up_the_edges_of_the_versions_with_no_sentence_alone()
         .await;
     w.edge(a, c, f, ValidTime::UNKNOWN, json!({})).await;
 
-    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
-        (&w.tenant.0, Type::UUID),
-        (&SCOPE, Type::TEXT),
-        (&f.0, Type::UUID),
-    ];
-    for (call, params) in [
-        (
-            "gnomon.list_gaps($1, $2, null, null, null, 10)",
-            &params[..2],
-        ),
-        ("gnomon.list_episode_gaps($1, $2, $3, 10)", &params[..]),
-    ] {
-        let call = format!("select count(*) from {call} where kind = 'sentence'");
-        let reads = support::texts::reads_of_call(&w, "gnomon.edge", &call, params).await;
-        for (setting, r, listed) in reads {
-            assert_eq!(listed, 1);
-            assert!(
-                r.sequential_scans == 0 && r.index_scans <= 1 && r.index_entries <= 1,
-                "with {setting:?}, one Edge Version with no Sentence read gnomon.edge by {r:?}"
-            );
-        }
-    }
+    assert_edge_lookups(&w, f, 1).await;
+}
+
+#[tokio::test]
+async fn a_page_of_a_backlog_looks_up_no_more_edges_than_it_lists() {
+    // No Edge Version has a Sentence. Unless the Versions come in the page's
+    // order before their Edges are looked up, a page looks up every Edge.
+    let w = World::new().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, SCOPE, 1_000).await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         delete from gnomon.sentence",
+    )
+    .await
+    .unwrap();
+    let cited = tx
+        .execute_typed(
+            "insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property,
+                                          episode_reference_time, episode_recorded_at)
+             select v.tenant_id, v.scope, v.id, e.id, 'holds', e.reference_time, e.recorded_at
+             from gnomon.version v, gnomon.episode e
+             where v.edge_id is not null and e.id = $1",
+            &[(&f.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(cited, 1_000);
+    tx.commit().await.unwrap();
+
+    assert_edge_lookups(&w, f, 10).await;
 }

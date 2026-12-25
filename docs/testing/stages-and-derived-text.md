@@ -91,4 +91,5 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   `gnomon_worker` whose claims hold both Scopes is listed it and repairs it. Such a gap, older than
   one the worker can see, takes no place on a page of one or under a limit of one. A plan test loads
   1,000 Edge Versions with a Sentence beside one without, and each listing looks up one Edge, by
-  its key, with nested loops on and off.
+  its key, with nested loops on and off. Another loads 1,000 with none,
+  and each listing, asked for 10 gaps, looks up at most 10 Edges.

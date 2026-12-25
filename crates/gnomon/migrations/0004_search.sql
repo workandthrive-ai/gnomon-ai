@@ -2953,11 +2953,13 @@ create function gnomon.store_sentence(
 -- `embed_text`, and no ID. Every other kind has an ID and neither of those.
 --
 -- A `sentence` gap is listed only to a caller who sees both Nodes of the
--- Edge, the rule Edge reads follow (ADR-0057): any other caller cannot read
--- the Version, so cannot write its Sentence. The Nodes are looked up before
--- the limit, so a gap left out takes no place on a page, and only for the
--- Versions with no Sentence: each `offset 0` there keeps the planner from
--- looking them up for every Version of the Scope.
+-- Edge, the rule Edge reads follow (ADR-0057): `gnomon.read_edge_version`
+-- gives any other caller no Version to write a Sentence from. The Nodes are
+-- looked up before the limit, so a gap left out takes no place on a page.
+-- They are looked up only for the Versions with no Sentence, and only until
+-- the page is full. Without the `offset 0` of the Edge's subquery, the
+-- planner may join every Edge of the Scope. Without the inner `order by`, a
+-- page looks up the Edge of every Version with no Sentence.
 create function gnomon.list_gaps(
   p_tenant_id uuid,
   p_scope text,
