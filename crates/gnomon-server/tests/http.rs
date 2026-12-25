@@ -22,6 +22,7 @@ mod support;
 mod telemetry;
 
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gnomon::auth::Route;
@@ -30,11 +31,14 @@ use gnomon_conformance::{
     Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Ran, Reply, Surface, SurfaceName,
     cases_dir, default_token, load_cases, run_case, tokens_dir,
 };
-use gnomon_server::Components;
+use gnomon_server::{Components, Identity, Permit, RateLimiter, Verdict, VerdictFuture};
 use running::Running;
 use serde_json::{Value, json};
 use support::TestDb;
 use telemetry::Capture;
+
+/// A URL with no database behind it, for calls that never reach one.
+const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/none";
 
 /// The HTTP API as a surface.
 struct Http(Running);
@@ -587,5 +591,63 @@ async fn the_two_trust_sets_are_refused_on_each_others_routes() {
         let reply = server.post("run_queue", Some(&worker), body).await;
         assert_eq!(reply.status, 400, "{body}: {}", reply.body);
         assert_eq!(reply.body["code"], "invalid_request");
+    }
+}
+
+/// Allows every call and records the Operation it was asked about.
+#[derive(Default)]
+struct Asked(Mutex<Vec<String>>);
+
+impl Asked {
+    /// The Operations asked about since the last call of this.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl RateLimiter for Asked {
+    fn check<'a>(&'a self, _identity: &'a Identity<'a>, operation: &'a str) -> VerdictFuture<'a> {
+        self.0.lock().unwrap().push(operation.to_owned());
+        Box::pin(async { Verdict::Allow(Permit::default()) })
+    }
+}
+
+/// Every entry of the registry is served on `POST /v1/<name>`, takes a token
+/// of the trust set its route names and refuses one of the other (ADR-0018).
+/// The body is one no request type reads, so a call that passes the gate is
+/// refused before the database is reached. The rate limiter is asked by the
+/// name of the entry the route runs, and only once the token is verified, so
+/// it shows that each route runs its own entry and that a refused token gets
+/// no further.
+#[tokio::test]
+async fn every_registry_entry_is_served_on_its_route() {
+    const UNREADABLE: &str = r#"{"no_such_field": 1}"#;
+    Capture::install();
+    let limiter = Arc::new(Asked::default());
+    let server = Running::start_with_limiter(NO_DATABASE, limiter.clone()).await;
+    let tenant = support::tenant().to_string();
+    let worker = server.worker_token(&tenant, "support");
+    let user = server.token(&tenant, &["support"]);
+    for operation in gnomon::api::REGISTRY {
+        let name = operation.name;
+        let (own, other) = match operation.route {
+            Route::Queue => (&worker, &user),
+            _ => (&user, &worker),
+        };
+
+        let served = server.post(name, Some(own), UNREADABLE).await;
+        assert_eq!(served.status, 400, "{name}: {}", served.body);
+        assert_eq!(served.body["code"], "invalid_request", "{name}");
+        let detail = served.body["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("unknown field `no_such_field`"),
+            "{name}: {detail}"
+        );
+        assert_eq!(limiter.take(), [name], "the entry the route ran");
+
+        let refused = server.post(name, Some(other), UNREADABLE).await;
+        assert_eq!(refused.status, 401, "{name}: {}", refused.body);
+        assert_eq!(refused.body["code"], "unauthenticated", "{name}");
+        assert!(limiter.take().is_empty(), "{name}: a refused token");
     }
 }

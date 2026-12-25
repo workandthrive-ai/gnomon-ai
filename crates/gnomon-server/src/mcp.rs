@@ -4,11 +4,17 @@
 //!
 //! # The tools
 //!
+//! The list is read from the Operation registry (ADR-0017): each entry whose
+//! MCP exposure is a tool, leaving out an Erasure-gated one while
+//! `mcp.erasure` is off (ADR-0003). This module holds the text of the tools'
+//! descriptions, which an entry's exposure names.
+//!
 //! The reads are `context`, the main one, which returns Context's text, and
 //! `search`, `get_as_of`, `traverse` and `citations`, which return rows. The
-//! writes are `add_episode` and `retract_episode`. `erase_episode` is a tool
-//! only when `mcp.erasure` is on (ADR-0003). Kind registration, `maintain`,
-//! queue control, the other Erasures and the migrations are never tools.
+//! writes are `add_episode` and `retract_episode`. `erase_episode` is the
+//! Erasure-gated one. Kind registration, `maintain`, queue control, the other
+//! Erasures and the migrations are never tools (ADR-0019).
+//!
 //! Each tool takes and returns the HTTP route's types from `gnomon::api`, as
 //! structured content with the same JSON as text, except that:
 //!
@@ -67,7 +73,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use gnomon::Caller;
-use gnomon::api::{self, ApiError, ErrorCode};
+use gnomon::api::{self, ApiError, ErrorCode, McpDescription, McpEffect, McpTool, Operation};
 use gnomon::auth::{AuthError, Route, Verified};
 use gnomon::config::AllowedOrigin;
 use rmcp::model::{
@@ -79,13 +85,14 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, ServerHandler, ServiceExt};
-use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
+use schemars::{Schema, SchemaGenerator};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::app::{Body, DeadlineClass, Handler, Token};
-use crate::http::{OPERATIONS, Operation, bearer, read};
+use crate::app::{Body, Handler, Token};
+use crate::http::{bearer, read};
 use crate::problem::Problem;
 use crate::{App, StartError};
 
@@ -273,16 +280,6 @@ pub(crate) struct Tools {
     list: Arc<[Tool]>,
 }
 
-/// What a tool may do to the graph, which sets its hints (#49, story 81).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Effect {
-    Read,
-    /// Adds to the graph, and removes nothing a later As-of read could see.
-    Write,
-    /// Erasure: deletes rows for good (ADR-0003).
-    Erase,
-}
-
 /// The descriptions say what each tool returns, in the glossary's terms,
 /// because a model picks a tool by them (ADR-0019).
 const CONTEXT_DESCRIPTION: &str = "Returns Context for a query, as text: the Nodes, Edges, \
@@ -338,79 +335,92 @@ const ERASE_EPISODE_DESCRIPTION: &str = "Returns what an Erasure of an Episode r
 const TENANT_DESCRIPTION: &str =
     "The Tenant, by ID. Left out, it is the Tenant of the signed-in caller's token.";
 
-/// A tool that takes `Req`, with the hints `effect` gives.
-fn tool<Req: JsonSchema + 'static>(
-    name: &'static str,
-    title: &str,
-    description: &'static str,
-    effect: Effect,
-) -> Tool {
-    let mut tool = Tool::new(name, description, serde_json::Map::new())
-        .with_input_schema::<Req>()
-        .with_title(title);
-    let mut schema = (*tool.input_schema).clone();
-    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+/// The text of the description an entry's exposure names.
+fn description(of: McpDescription) -> &'static str {
+    match of {
+        McpDescription::Context => CONTEXT_DESCRIPTION,
+        McpDescription::Search => SEARCH_DESCRIPTION,
+        McpDescription::GetAsOf => GET_AS_OF_DESCRIPTION,
+        McpDescription::Traverse => TRAVERSE_DESCRIPTION,
+        McpDescription::Citations => CITATIONS_DESCRIPTION,
+        McpDescription::AddEpisode => ADD_EPISODE_DESCRIPTION,
+        McpDescription::RetractEpisode => RETRACT_EPISODE_DESCRIPTION,
+        McpDescription::EraseEpisode => ERASE_EPISODE_DESCRIPTION,
+        // `McpDescription` is non-exhaustive, so the compiler cannot ask for
+        // a text here. The list is built at start, so a listed tool with no
+        // text stops the server there and in every test that starts one.
+        _ => unreachable!("every tool's description has its text here"),
+    }
+}
+
+/// A type's schema as a tool carries it: the document `settings` make, without
+/// its `title` and `description`, which name the Rust type and say nothing a
+/// model needs.
+fn tool_schema(
+    document: fn(SchemaGenerator) -> Schema,
+    settings: SchemaSettings,
+) -> Map<String, Value> {
+    let Value::Object(mut schema) = document(settings.into_generator()).to_value() else {
+        unreachable!("a type a tool takes or returns has an object as its schema");
+    };
+    schema.remove("title");
+    schema.remove("description");
+    schema
+}
+
+/// The tool named `name` that `exposure` describes, with the hints its
+/// effect gives (#49, story 81).
+fn tool(name: &'static str, exposure: McpTool) -> Tool {
+    // What a client may send, so the input schema is what the request type
+    // reads.
+    let mut input = tool_schema(exposure.input_schema, SchemaSettings::draft2020_12());
+    // The MCP tools page: a tool's arguments are an object.
+    assert_eq!(
+        input.get("type").and_then(Value::as_str),
+        Some("object"),
+        "the input schema of {name}"
+    );
+    if let Some(Value::Object(properties)) = input.get_mut("properties") {
         // The deployment decides whether `add_episode` waits.
         properties.remove("wait");
         if let Some(Value::Object(tenant)) = properties.get_mut("tenant") {
             tenant.insert("description".into(), TENANT_DESCRIPTION.into());
         }
     }
-    tool.input_schema = Arc::new(schema);
+    let title = exposure.title;
+    let mut tool = Tool::new(name, description(exposure.description), input).with_title(title);
+    if let Some(output) = exposure.output_schema {
+        // What the server writes, so the output schema is what the response
+        // type serializes.
+        let settings = SchemaSettings::draft2020_12().for_serialize();
+        tool = tool.with_raw_output_schema(Arc::new(tool_schema(output, settings)));
+    }
     let hints = ToolAnnotations::with_title(title)
-        .read_only(effect == Effect::Read)
+        .read_only(exposure.effect == McpEffect::Read)
         .open_world(false);
-    let hints = match effect {
-        Effect::Read => hints,
-        Effect::Write => hints.destructive(false),
-        Effect::Erase => hints.destructive(true),
+    let hints = match exposure.effect {
+        McpEffect::Read => hints,
+        McpEffect::Write => hints.destructive(false),
+        // Erasure, and any effect this server does not know.
+        _ => hints.destructive(true),
     };
     tool.annotate(hints)
 }
 
-/// The tools of a deployment, in the order they are listed. `erase_episode`
-/// is one only when `erasure` is on. Kind registration, `maintain`, queue
-/// control, the other Erasures and the migrations are never tools
-/// (ADR-0019).
+/// The tools of a deployment, in the order they are listed: the registry's
+/// entries whose exposure is a tool, by their positions. An Erasure-gated one
+/// is listed only when `erasure` is on.
 fn tool_list(erasure: bool) -> Vec<Tool> {
-    use Effect::{Erase, Read, Write};
-    let mut list = vec![
-        tool::<api::ContextRequest>(api::CONTEXT, "Context", CONTEXT_DESCRIPTION, Read),
-        tool::<api::SearchRequest>(api::SEARCH, "Search", SEARCH_DESCRIPTION, Read)
-            .with_output_schema::<api::SearchResponse>(),
-        tool::<api::GetAsOfRequest>(api::GET_AS_OF, "As-of read", GET_AS_OF_DESCRIPTION, Read)
-            .with_output_schema::<api::GetAsOfResponse>(),
-        tool::<api::TraverseRequest>(api::TRAVERSE, "Traverse", TRAVERSE_DESCRIPTION, Read)
-            .with_output_schema::<api::TraverseResponse>(),
-        tool::<api::CitationsRequest>(api::CITATIONS, "Citations", CITATIONS_DESCRIPTION, Read)
-            .with_output_schema::<api::CitationsResponse>(),
-        tool::<api::AddEpisodeRequest>(
-            api::ADD_EPISODE,
-            "Add Episode",
-            ADD_EPISODE_DESCRIPTION,
-            Write,
-        )
-        .with_output_schema::<api::AddEpisodeResponse>(),
-        tool::<api::RetractEpisodeRequest>(
-            api::RETRACT_EPISODE,
-            "Retract Episode",
-            RETRACT_EPISODE_DESCRIPTION,
-            Write,
-        )
-        .with_output_schema::<api::RetractEpisodeResponse>(),
-    ];
-    if erasure {
-        list.push(
-            tool::<api::EraseEpisodeRequest>(
-                api::ERASE_EPISODE,
-                "Erase Episode",
-                ERASE_EPISODE_DESCRIPTION,
-                Erase,
-            )
-            .with_output_schema::<api::EraseEpisodeResponse>(),
-        );
-    }
-    list
+    let mut exposed: Vec<(&'static str, McpTool)> = api::REGISTRY
+        .iter()
+        .filter_map(|operation| Some((operation.name, operation.mcp?)))
+        .filter(|(_, exposure)| erasure || !exposure.erasure_gated)
+        .collect();
+    exposed.sort_by_key(|(_, exposure)| exposure.position);
+    exposed
+        .into_iter()
+        .map(|(name, exposure)| tool(name, exposure))
+        .collect()
 }
 
 impl Tools {
@@ -458,8 +468,8 @@ impl Tools {
     }
 }
 
-/// One call of an MCP tool: the Operation of the HTTP API's table it
-/// runs, as the gate's [`Handler`].
+/// One call of an MCP tool: the registry entry of the Operation it runs, as
+/// the gate's [`Handler`].
 struct ToolCall<'t> {
     tools: &'t Tools,
     operation: &'static Operation,
@@ -468,13 +478,8 @@ struct ToolCall<'t> {
 impl Handler for ToolCall<'_> {
     type Output = CallToolResult;
 
-    fn name(&self) -> &'static str {
-        self.operation.name
-    }
-
-    /// The class of the Operation the tool runs.
-    fn deadline(&self) -> DeadlineClass {
-        self.operation.deadline
+    fn operation(&self) -> &Operation {
+        self.operation
     }
 
     /// Runs the operation and returns its answer as structured content.
@@ -507,7 +512,7 @@ impl Handler for ToolCall<'_> {
                 request.wait = !self.tools.worker_claims(request.tenant, &request.scope);
                 structured(api::add_episode(&app.pipeline, caller, &request).await?)
             }
-            _ => structured(self.operation.run(app, caller, body).await?),
+            _ => structured(self.operation.run(&app.pipeline, caller, body).await?),
         })
     }
 }
@@ -537,9 +542,7 @@ impl ServerHandler for Tools {
     ) -> Result<CallToolResponse, ErrorData> {
         // A tool the list leaves out, `erase_episode` with the switch off
         // among them, is refused as one that does not exist.
-        let operation = OPERATIONS
-            .iter()
-            .find(|operation| operation.name == request.name)
+        let operation = Operation::named(&request.name)
             .filter(|_| self.list.iter().any(|tool| tool.name == request.name));
         let Some(operation) = operation else {
             return Err(ErrorData::invalid_params(

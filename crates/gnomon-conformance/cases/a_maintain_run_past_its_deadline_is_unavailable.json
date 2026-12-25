@@ -1,0 +1,26 @@
+{
+  "name": "a maintain run past its deadline is unavailable, and the next run goes on",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ann] called [Bob], [Cat], [Dan], [Eve], [Fay], [Gus] and [Hal].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } }
+    },
+    {
+      "operation": "maintain",
+      "input": { "tenant": "${tenant}", "scope": "support", "deadline_ms": 1 },
+      "expect": { "error": "unavailable" }
+    },
+    {
+      "operation": "maintain",
+      "input": { "tenant": "${tenant}", "scope": "support" },
+      "expect": { "ok": { "failures": [], "failed_permanently": [] } }
+    }
+  ]
+}

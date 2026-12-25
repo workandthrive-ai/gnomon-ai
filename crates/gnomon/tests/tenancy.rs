@@ -4,7 +4,7 @@
 //! The migrations install single-tenant mode with a default Tenant. A
 //! deployment switches to multi-tenant mode with
 //! `gnomon.switch_to_multi_tenant()`, run by an operator role, and cannot
-//! switch back. The adversarial cases live in sql_boundary.rs.
+//! switch back. The adversarial cases live in sql_boundary/tenancy_modes.rs.
 
 #![allow(clippy::unwrap_used)]
 

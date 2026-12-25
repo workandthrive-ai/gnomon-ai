@@ -3,7 +3,8 @@
 //! derived from it alone are deleted, and every surviving Version it touched,
 //! current and closed, is recomputed under the rule it recorded, through the
 //! Rust core's Store API against real Postgres. The oracle test is
-//! erase_oracle.rs, and the adversarial cases live in sql_boundary.rs.
+//! erase_oracle.rs, and the adversarial cases live in
+//! sql_boundary/erase_episode.rs.
 
 #![allow(clippy::unwrap_used)]
 

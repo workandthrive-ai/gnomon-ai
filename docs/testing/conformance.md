@@ -48,6 +48,10 @@ Python and Node runners assert the report each one prints. The MCP runner's is a
 `the_mcp_runner_reports_which_surface_ran_each_step` in `crates/gnomon-server/tests/mcp.rs`, which
 needs no database.
 
+A tool is a registry entry with an MCP exposure, and the MCP runner reads which entries have one. In
+the same file, `every_case_passes_over_mcp` also reads the reports of its run: each tool needs a step
+that ran over MCP and not as setup, so a new tool cannot ship untested on MCP.
+
 ## The Telemetry allowlist
 
 `crates/gnomon/tests/support/telemetry.rs` defines the field names and metric labels that Telemetry
@@ -99,6 +103,17 @@ as a binding, uses `gnomon_conformance::endpoint::ScriptedEndpoint`: a fake chat
 OpenAI's Chat Completions API that answers with the same rules. `endpoint.config()` is the model
 configuration that points both chat roles at it.
 
+## Error codes
+
+Every stable error code (`ErrorCode::ALL`) is asserted by some step's `expect`, or is on
+`CODES_WITHOUT_A_CASE` in `crates/gnomon-conformance/src/lib.rs`, the list of the stable codes that
+no conformance case asserts, each with the reason why (#322). A Surface may still return a listed
+code: `tenant_required`, `conflict` and `rate_limited` are on the list because no case can ask for a
+multi-tenant deployment, configure the per-Tenant cap or send concurrent calls. The tests in
+`crates/gnomon-conformance/tests/error_codes.rs` fail on a code that is neither, so a new code
+forces a decision, and on a listed code that a case asserts, so the list cannot go stale. They read
+`cases/` and `cases/tokens/` and need no database.
+
 ## Grants
 
 A case may list `grants`: `erasure` and `kind_registration`. The runner grants EXECUTE on those
@@ -133,13 +148,14 @@ no runner change unless it uses a new operation.
 
 ## The Python runner
 
-`crates/gnomon-python/tests/conformance.py` is the Python runner (#51). It reads the same case files,
-applies the same rules in Python, and calls the binding's `Caller`: `add_episode` and `get_as_of` for
-the async form, `add_episode_sync` and `get_as_of_sync` for the sync form. An `error` expectation is
-compared with the exception's `code`. The model is a fake chat endpoint
-(`crates/gnomon-python/tests/fake_model.py`) that extracts nothing, reached through the configuration
-dict, so the cases run through the real HTTP adapter. It does not yet run the Store operations, the
-scripted model or `grants`, so the cases those use fail on it until the binding exposes them (#57).
+`crates/gnomon-python/tests/conformance.py` is the Python runner (#51). It reads one case file,
+applies the same rules in Python and calls the binding's `Caller` method named after each step's
+operation, with the step's input as keyword arguments, in its async form (`add_episode`) or its sync
+form (`add_episode_sync`). A queue operation (`run_queue`, `count_due`) runs on
+`client.as_worker(tenant, first_scope)` and every other on `client.as_user(claims)`. An `error`
+expectation is compared with the `GnomonError`'s `code`. `conformance_python.rs`, which drives the
+runner, serves the scripted model with `ScriptedEndpoint` and applies the case's `grants`, so the
+runner runs every case in `cases/`.
 
 `crates/gnomon/tests/conformance_python.rs` replays every case through the runner, once for each
 form, on a fresh database. It also runs the binding's pytest suite, and runs
@@ -197,9 +213,9 @@ Pipeline has an embedder, so `context` reads by text alone.
 
 ## The OpenAPI document
 
-`gnomon_server::openapi` builds the OpenAPI 3.1 document from the route table, and the server serves
-it at `GET /v1/openapi.json` without a token. A copy is checked in at
-`crates/gnomon-server/openapi.json`. The unit test
+`gnomon_server::openapi` builds the OpenAPI 3.1 document from the Operation registry,
+`gnomon::api::REGISTRY`, and the server serves it at `GET /v1/openapi.json` without a token. A copy
+is checked in at `crates/gnomon-server/openapi.json`. The unit test
 `openapi::tests::the_checked_in_document_matches_the_types` fails when a request or response type
 changes without the copy, in both CI lanes. To accept a change, run
 `GNOMON_TEST_UPDATE_OPENAPI=1 cargo nextest run -p gnomon-server openapi` and commit the file.

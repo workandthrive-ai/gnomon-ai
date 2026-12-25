@@ -94,6 +94,12 @@
 //! many callers in many Tenants at once, which every runner also makes, and
 //! [`isolation::run_isolation`] runs it on any [`Surface`].
 //!
+//! # Error codes
+//!
+//! Every stable error code of the core is asserted by some step's `expect`,
+//! or is on [`CODES_WITHOUT_A_CASE`] with its reason. `tests/error_codes.rs`
+//! fails on a code that is neither, and on a listed code that a case asserts.
+//!
 //! # Token cases
 //!
 //! `cases/tokens/` holds the cases for a surface that verifies a JWT: the
@@ -185,6 +191,60 @@ pub const GRANT_ERASURE: &str = "erasure";
 /// The grant of EXECUTE on Kind registration and the merge-rule setter, in a
 /// case's `grants`.
 pub const GRANT_KIND_REGISTRATION: &str = "kind_registration";
+
+/// The stable error codes that no conformance case asserts, each with the
+/// reason why. A Surface may still return a listed code: `tenant_required`,
+/// `conflict` and `rate_limited` are here because no case can set up what
+/// raises them. Every other stable code is asserted by a case
+/// (`tests/error_codes.rs` holds both).
+pub const CODES_WITHOUT_A_CASE: [(&str, &str); 8] = [
+    (
+        "schema_version",
+        "only the check of the database's migration ledger raises it, and no Operation writes the \
+         ledger",
+    ),
+    (
+        "invalid_embedding_dimension",
+        "only the schema's own `gnomon.embedding_dimension()` decides it, which the migration \
+         files state and no Operation writes",
+    ),
+    (
+        "invalid_connection",
+        "only the deployment's connection settings raise it, while the Store is built",
+    ),
+    (
+        "tenant_required",
+        "a multi-tenant deployment returns it to a caller whose token carries no Tenant, in one \
+         request (`a_multi_tenant_caller_runs_in_its_tokens_tenant` in \
+         `crates/gnomon-server/tests/http.rs`), but no case can ask for a multi-tenant deployment, \
+         and the token cases, the only ones that can name a token with no Tenant, run with no \
+         database",
+    ),
+    (
+        "stage_claim_lost",
+        "a claim is lost only to a second worker after the lease expires, and `add_episode` and \
+         `run_queue` then go on without returning it",
+    ),
+    (
+        "conflict",
+        "a write such as `retract_episode` returns it, on any Surface, once the Store's reruns \
+         after a conflict with a concurrent transaction run out, but a case runs one call at a \
+         time",
+    ),
+    (
+        "rolled_back",
+        "only the commit of a `Transaction` after a failed call raises it, and no Operation hands \
+         a `Transaction` to its caller",
+    ),
+    (
+        "rate_limited",
+        "HTTP and MCP return it when a Tenant has more `add_episode` and `maintain` calls in \
+         flight than its cap allows (#305, `[limits] tenant_calls`), as \
+         `a_refused_call_over_mcp_is_a_rate_limited_tool_error` and the HTTP tests beside it in \
+         `crates/gnomon-server/tests/tenant_calls.rs` assert, but no case can configure the cap or \
+         send concurrent calls",
+    ),
+];
 
 /// Who a case's steps run as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

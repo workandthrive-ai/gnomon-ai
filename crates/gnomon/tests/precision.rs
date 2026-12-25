@@ -2,7 +2,7 @@
 //! Valid-time bound at a precision, reading it back, and stating a bound that
 //! an earlier Version left unknown or coarse, through the Rust core's Store
 //! API against real Postgres (ADR-0004, ADR-0007, ADR-0008). The adversarial
-//! cases live in sql_boundary.rs.
+//! cases live in sql_boundary/stated_bounds.rs.
 
 #![allow(clippy::unwrap_used)]
 

@@ -92,10 +92,10 @@ rather than a file matters: the `transaction` module names most functions, and n
 executes some of it.
 
 A function inherits its callers' test files even when Rust also calls it directly, because both
-paths run it. `gnomon.search_vector` is called directly only by `vector_search.rs` and
-`sql_boundary.rs`, but every Search through the Store reaches it through `gnomon.search`, so it maps
-to 18 test files. That costs time per mutant, against the prototype's one test file, and buys a
-mutant the tests of every path that runs it.
+paths run it. `gnomon.search_vector` is called directly only by `vector_search.rs` and the
+`sql_boundary` tests, which the map names `sql_boundary/main.rs`, but every Search through the
+Store reaches it through `gnomon.search`, so it maps to 25 test files. That costs time per mutant,
+against the prototype's one test file, and buys a mutant the tests of every path that runs it.
 
 Regenerate it before each sweep starts, and commit it with the sweep:
 
@@ -252,6 +252,9 @@ because the map cannot say what the test file executes now. When the diff change
 `.cargo/coverage-map.json` too, the map is newer than the test file, and names it for each source
 file it executes. A test that executes no line of a file cannot kill a mutant of that file, so the
 test file joins only the groups the map gives it. One the map does not list still joins every group.
+A changed file under `tests/<name>/` stands for the test binary `tests/<name>/main.rs`, as the map
+names it, so a change to one module of `sql_boundary/` runs the whole `sql_boundary` binary. A
+directory with no `main.rs`, such as `tests/support/`, is no test binary.
 So regenerate the map in a branch that changes test files: on the diff of #631 the mutants of the
 reference model then run 3 test files and not 10. Regenerate it after the last change to a test
 file, or a mutant only that change kills is reported as a survivor.

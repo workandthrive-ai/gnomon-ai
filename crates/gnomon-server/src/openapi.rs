@@ -1,21 +1,20 @@
 //! The OpenAPI 3.1 document of the HTTP API, served at
 //! [`PATH`] (ADR-0017).
 //!
-//! It is built from [`OPERATIONS`] and the schemars schemas of each
-//! operation's request and response types, so it cannot list a route the
-//! server does not serve. Every route has the problem details body as its
-//! `4XX` and `5XX` responses. A copy is checked in at
-//! `crates/gnomon-server/openapi.json`, and a test fails when the types
+//! It is built from the registry, [`gnomon::api::REGISTRY`], and the
+//! schemars schemas of each operation's request and response types, so it
+//! cannot list a route the server does not serve. Every route has the
+//! problem details body as its `4XX` and `5XX` responses. A copy is checked
+//! in at `crates/gnomon-server/openapi.json`, and a test fails when the types
 //! change without it.
 
-use gnomon::api::ErrorCode;
+use gnomon::api::{ErrorCode, REGISTRY};
 use gnomon::auth::Route;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::http::OPERATIONS;
 use crate::problem::CONTENT_TYPE;
 
 /// Where the server serves the document.
@@ -50,7 +49,7 @@ pub fn document() -> Value {
         .into_generator();
     let problem = generator.subschema_for::<ProblemSchema>();
     let mut paths = Map::new();
-    for operation in OPERATIONS {
+    for operation in REGISTRY {
         let request = (operation.request)(&mut generator);
         let response = (operation.response)(&mut generator);
         // A queue route takes a worker token and no user token (ADR-0018).
@@ -161,8 +160,8 @@ mod tests {
         let document = document();
         assert_eq!(document["openapi"], "3.1.0");
         let paths = document["paths"].as_object().unwrap();
-        assert_eq!(paths.len(), OPERATIONS.len());
-        for operation in OPERATIONS {
+        assert_eq!(paths.len(), REGISTRY.len());
+        for operation in REGISTRY {
             let post = &paths[&format!("/v1/{}", operation.name)]["post"];
             assert_eq!(post["operationId"], operation.name);
             let worker = operation.route == Route::Queue;

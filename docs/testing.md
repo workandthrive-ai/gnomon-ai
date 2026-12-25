@@ -53,7 +53,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | `untrusted_episode.rs` | Untrusted Episode text (#34, ADR-0007): with ranked merge on, injected text that makes the model label pairs `contradicts_and_ended`, `contradicts_and_wrong` or `retracted_by_source` ends nothing a higher-Authority Episode stated, the statement stays held and applies if that Episode is erased, Retract Episode undoes it, and a reply outside the labels or schema fails the stage. Fixtures in `tests/recordings/untrusted/cases.json`. A scripted model client. |
 | [Search](testing/search.md) | `search.rs`, the one call that fuses the branches. |
 | [Tenants, Scopes and who recorded an Episode](testing/tenants-and-scopes.md) | `tenancy.rs`, `writable_scopes.rs` and `recorded_by.rs`. |
-| [The SQL boundary](testing/sql-boundary.md) | `sql_boundary.rs`, the adversarial tests that connect as a caller role. |
+| [The SQL boundary](testing/sql-boundary.md) | `tests/sql_boundary/`, the adversarial tests that connect as a caller role. |
 | [The performance suite](testing/performance.md) | `performance.rs`, `scripts/perf.sh`, the budgets and how a case measures. |
 | [Query plans](testing/query-plans.md) | `query_plans.rs` and exploring plans with `scripts/plans.sh`. |
 | `crates/gnomon-server/tests/limits.rs` | The rate limiter seam (#68, ADR-0017): a limiter that refuses a call gets 429 with `Retry-After` on HTTP and a `rate_limited` tool error on MCP, after verification and before the handler, the default limiter allows every call, `[limits]` refuses an unknown key, and a permit prints without the value it holds. No database. |

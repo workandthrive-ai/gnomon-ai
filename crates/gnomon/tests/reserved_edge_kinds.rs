@@ -5,7 +5,7 @@
 //! register, redefine or specialize them. They are ordinary Edges, so they
 //! carry Citations, end by a Retraction and are erased like any Edge, and
 //! reads do not collapse the Nodes they join. The adversarial cases live in
-//! sql_boundary.rs.
+//! sql_boundary/reserved_edge_kinds.rs.
 
 #![allow(clippy::unwrap_used)]
 

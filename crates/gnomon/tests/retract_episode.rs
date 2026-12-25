@@ -2,7 +2,7 @@
 //! Episode's Contributions count, which leaves what Erase Episode of it would
 //! leave, and history that stays readable (ADR-0003, ADR-0007, ADR-0009), through the Rust core's
 //! Store API against real Postgres. The adversarial cases live in
-//! sql_boundary.rs.
+//! sql_boundary/retract_episode.rs.
 
 #![allow(clippy::unwrap_used)]
 

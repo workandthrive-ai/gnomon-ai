@@ -1,7 +1,8 @@
 # The SQL boundary
 
-- `crates/gnomon/tests/sql_boundary.rs` is seam 2: adversarial tests that connect as a caller role
-  with claims set, bypassing the Rust core. No caller role, and not the login role, holds an INSERT,
+- `crates/gnomon/tests/sql_boundary/` is seam 2: adversarial tests that connect as a caller role
+  with claims set, bypassing the Rust core. It is one test binary, with a module for each thing the
+  tests prove, and `helpers.rs` for what the modules share. No caller role, and not the login role, holds an INSERT,
   UPDATE, DELETE or TRUNCATE privilege on any gnomon table or column, whether or not default
   privileges grant callers everything first, and each caller role executes exactly the read
   functions, the helpers they call and the write functions the test lists (#81). Among the helpers

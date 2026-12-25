@@ -1,7 +1,7 @@
 //! Seam 1, ranked merge and Authority: a Kind turns ranked merge on, and a
 //! Version's values are then chosen by Authority, then Reference time, then
 //! Recorded time, through the Rust core's Store API against real Postgres
-//! (ADR-0007). The adversarial cases live in sql_boundary.rs.
+//! (ADR-0007). The adversarial cases live in sql_boundary/merge_rules.rs.
 
 #![allow(clippy::unwrap_used)]
 
