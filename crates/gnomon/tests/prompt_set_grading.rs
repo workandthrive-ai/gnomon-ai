@@ -223,9 +223,14 @@ fn a_statement_that_replaces_nothing_passes_only_with_both_edges_current() {
             new_holds: false,
             ..both_current()
         },
+        // An end that is still to come: the Edge holds, but it has an end.
+        ReplacementRecord {
+            old_to: bound("2030-01-01T00:00:00Z", "day"),
+            ..both_current()
+        },
     ];
     let s = grade::score_replacement(&records);
-    assert_eq!((s.passed, s.total), (1, 3));
+    assert_eq!((s.passed, s.total), (1, 4));
 }
 
 #[test]
