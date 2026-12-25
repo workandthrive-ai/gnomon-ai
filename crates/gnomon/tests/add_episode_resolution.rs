@@ -465,11 +465,11 @@ async fn only_the_candidate_the_judgement_names_is_recorded() {
     for name in ["Acme Limited", "Acme Holdings", "Acme Partners"] {
         seeded.push((name, seed(&w, "company", json!({ "name": name })).await));
     }
-    // 1 is named twice, and 3 is one past the last candidate offered.
+    // 1 is named twice. No candidate offered has any of the other indexes.
     let model = Script::new(
         vec![("Acme", "company")],
         json!({ "judgements": [
-            { "mention": 0, "decision": "different", "candidate": 0, "confusable": [1, 3, 63, 1] }
+            { "mention": 0, "decision": "different", "candidate": 0, "confusable": [1, 3, 64, -1, 1] }
         ] }),
     );
     let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
@@ -479,6 +479,8 @@ async fn only_the_candidate_the_judgement_names_is_recorded() {
         .await
         .unwrap();
 
+    // An index that was never offered does not send the reply to repair.
+    assert_eq!(model.judgements().len(), 1);
     let sent = offered(&model.judgements()[0], 0);
     assert_eq!(sent.len(), 3);
     let named = seeded.iter().find(|(name, _)| *name == sent[1]).unwrap().1;

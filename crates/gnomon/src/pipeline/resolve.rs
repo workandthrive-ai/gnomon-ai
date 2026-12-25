@@ -95,8 +95,9 @@ struct Judgement {
     decision: Decision,
     candidate: usize,
     /// The candidates that could be mistaken for the mention, by index. Read
-    /// for a `different` answer only.
-    confusable: Vec<usize>,
+    /// for a `different` answer only, and signed so that an index no
+    /// candidate has is ignored.
+    confusable: Vec<i64>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -414,7 +415,7 @@ async fn judge_all(
                     distinct_from: candidates
                         .iter()
                         .enumerate()
-                        .filter(|(k, _)| j.confusable.contains(k))
+                        .filter(|(k, _)| j.confusable.iter().any(|&n| usize::try_from(n) == Ok(*k)))
                         .map(|(_, c)| c.node)
                         .collect(),
                 },
@@ -479,10 +480,9 @@ async fn judge(
                         "mention": { "type": "integer", "minimum": 0, "maximum": mentions.len() - 1 },
                         "decision": { "type": "string", "enum": ["same", "different", "unsure"] },
                         "candidate": { "type": "integer", "minimum": 0, "maximum": 63 },
-                        "confusable": {
-                            "type": "array",
-                            "items": { "type": "integer", "minimum": 0, "maximum": 63 }
-                        }
+                        // No bounds: a bound would send the whole reply to
+                        // repair for an index that is only to be ignored.
+                        "confusable": { "type": "array", "items": { "type": "integer" } }
                     },
                     "required": ["mention", "decision", "candidate", "confusable"],
                     "additionalProperties": false
