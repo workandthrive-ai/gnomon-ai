@@ -1333,3 +1333,52 @@ async fn a_group_that_ends_and_writes_does_not_deadlock_with_an_erasure_of_an_en
     );
     assert_eq!(current(&w, SCOPE).await.len(), 1);
 }
+
+/// A refresh that only ends a Community takes no erasure count, so when an
+/// Erasure removes that Community first, the Store refuses the end as invalid
+/// and not as a moved count. The refresh reads the count again, finds it
+/// moved, and reads and decides again (ADR-0054).
+#[tokio::test]
+async fn an_end_of_a_community_an_erasure_removed_first_is_read_again() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let named = w.episode(at(2024, 2, 1), None).await;
+    let a = account(&w, ep, "a").await;
+    let b = account(&w, ep, "b").await;
+    // No Edge joins them, so the refresh ends it and writes nothing.
+    w.write_community(
+        &w.seeing(ALL_SCOPES),
+        &NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![a, b],
+            content: "a and b".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(named)],
+        },
+    )
+    .await
+    .unwrap();
+    let model = Script::new();
+    let p = pipeline(&model);
+
+    // The refresh reads the Community and stops at a member's lock, before
+    // it ends it.
+    let holder = w.hold_lock(a.0).await;
+    let caller = w.seeing(ALL_SCOPES);
+    let scope = Scope::new(SCOPE);
+    let mut refreshing = Box::pin(p.refresh_communities(&caller, w.tenant, &scope, now()));
+    tokio::select! {
+        done = &mut refreshing => panic!("the refresh did not wait: {done:?}"),
+        () = w.until_waiting(1) => {}
+    }
+    w.erase(named).await;
+    holder.batch_execute("commit").await.unwrap();
+    let refreshed = refreshing.await;
+
+    let refreshed = refreshed.unwrap_or_else(|e| panic!("the refresh failed: {e:?}"));
+    assert_eq!(refreshed.ended, [], "{refreshed:?}");
+    assert_eq!(refreshed.communities, [], "{refreshed:?}");
+    assert_eq!(current(&w, SCOPE).await.len(), 0);
+}
