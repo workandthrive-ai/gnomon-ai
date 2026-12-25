@@ -10,7 +10,7 @@ We chose this for two reasons. One lock for each Episode, Node and Edge made the
 
 ## The lock
 
-- Scope locks come before any Episode, Node or Edge lock, in order of their keys.
+- Scope locks come before any Episode, Node or Edge lock, in order of their keys. The locks of the Scopes' erasure counts come directly after them (ADR-0054, which gives the whole order).
 - Creating an Edge takes the lock of the Edge's Scope and of both endpoints' Scopes.
 - Erase Scope still locks one by one what reaches in from other Scopes: the Edges of other Scopes that join its Nodes, and the endpoints of other Scopes of the Edges it erases. It holds the locks of those Scopes, and of those with a Summary of one of its Nodes, in shared mode. If it finds a further Scope after taking its Scope locks, it fails with a serialization failure and is run again.
 - Erase Episode, Erase Node and Erase Edge take the lock in shared mode and keep their Node and Edge locks. They fail the same way on a further Scope.
@@ -25,7 +25,7 @@ We chose this for two reasons. One lock for each Episode, Node and Edge made the
 
 ## Consequences
 
-- Each write takes one more lock for each Scope it touches.
+- Each write takes one more lock for each Scope it touches. An Erasure takes a second for each Scope, that of its erasure count, and so does a write of a Sentence, a Summary or a Community for each Scope whose count it checks (ADR-0054).
 - While a Scope is erased, every write to it waits. A write that waited then goes ahead, unless it reaches its statement timeout first (ADR-0050), so a Scope can be written again after its Erasure. One that names something the Erasure removed is refused. An application stops recording for a user before it erases their Scopes.
 - A transaction that writes to several Scopes takes their locks as it goes, so it can deadlock with an Erasure. PostgreSQL rolls one of the two back, and it is run again.
 - A write path that takes no Scope lock lets Erase Scope leave its rows behind. Tests cover every write path against a held exclusive lock.

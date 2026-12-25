@@ -53,8 +53,9 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   their writer's reading (ADR-0054, [erasure.md](erasure.md)). A count an Erasure moved refuses the
   write, which leaves no row, and a null count is refused. A first Summary of another Scope's Node is
   refused when the Erasure reached only the Node's Scope, and when it reached only the Summary's. A
-  write beside a running Erasure waits at the count and is refused, an Erasure waits for a write that
-  came first and removes what it stored, and a transaction of several Communities neither deadlocks
+  write beside a running Erase Episode, Erase Node or Erase Edge waits at the count and is refused,
+  each of the three waits for a write that came first and removes what it stored, and a transaction
+  of several Communities neither deadlocks
   with an Erasure of a later one's member nor keeps an earlier one when a later one is refused.
 - `crates/gnomon/tests/sentences.rs` is seam 1 for storing a Sentence (ADR-0013). Storing one adds,
   removes and changes no Version row or Recorded time, and the next call finds the Edge Version by a
@@ -73,7 +74,10 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   every call the reruns allow writes nothing, leaves the stage's record to be retried and is
   reported by `maintain`, and the next run writes the Sentence. After a refusal only the Versions
   still without a Sentence go to the model again, and a run that reads again writes no more than its
-  200 Versions. A Version whose Edge was erased during the call drops out. A `9GW01` for a Version
+  200 Versions. A Sentence the run stored and an Erasure then deleted does not count towards the
+  200,
+  and neither the stage nor `maintain` reports its Version unless it is written again. A Version
+  whose Edge was erased during the call drops out. A `9GW01` for a Version
   that stays fails the stage for good after one call. A Version the model refused before an Erasure
   is put to it again. A conflict runs the transaction again with the same reply and no second call.
 - `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them

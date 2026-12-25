@@ -66,8 +66,9 @@
   cannot see among them, and the result names only the one the caller sees. Erasing a Node removes
   its rows and every Edge that joins it, whatever the Edge's Scope, an Edge of a Scope the caller
   cannot see among them, and every bare endpoint those Edges leave, whatever its Scope. Erasing a
-  Scope leaves no row in any table with a `scope` column, the stage records and usage counts of its
-  Episodes among them, while another Scope's stay. Erasing a Node keeps the stage records of the
+  Scope leaves no row in any table with a `scope` column but its erasure count
+  ([below](#the-erasure-count)). The stage records and usage counts of its Episodes go, while
+  another Scope's stay. Erasing a Node keeps the stage records of the
   Episodes that wrote it. It also removes every Edge of another Scope that joins one of its Nodes,
   and the bare endpoints they leave. Erasing a Node, an Edge or a Scope removes each Retraction of
   what it erases, with the rows that record the Episodes behind the retracted Version (#346). Each test runs the shared no-residue check,
@@ -79,7 +80,10 @@
   the caller sees, though it erases the others too. One test runs Erase Episode, Erase Node, Erase
   Edge and Erase Scope on the same data, each in a transaction that rolls back, as a user of one
   Scope and as a user of all three, and finds the same rows left after each, with a bare Node of a
-  Scope the first user cannot read erased and named only to the second (#83). The other tests show a
+  Scope the first user cannot read erased and named only to the second (#83). The data holds a
+  Sentence, a Summary and a Community in each Scope and a name only the erased Episode states, and
+  the test names the texts each Erasure removes, so none stays because the caller cannot read it.
+  The other tests show a
   write to an endpoint of an Edge the Erasure erases and a new Edge to the erased Node waiting for
   the Erasure, the new Edge then failing, while a write elsewhere does not wait; and Erasure refused
   without the grant and for what is already erased. An Erasure locks each endpoint of the Edges it
@@ -95,6 +99,8 @@
   of one Scope joins two Nodes of another. Erase Node, Edge and Scope, each made by a caller that
   cannot read all three Scopes, leave no Summary of either end and no Community that holds one,
   current or closed, in any Scope, with no search text, token row or full vector of theirs.
+  Each end has a closed Summary and a Community of its own. Erase Scope also removes the Sentence
+  another Scope holds of an Edge to one of its Nodes.
   The texts of the far Node's other neighbour stay, and each Scope that lost a text is asked for one
   run of `maintain`, one that lost only a Summary and one that lost only a Community among them.
   Erase Episode does the same for an Edge only the erased Episode stated, and not for one it only
@@ -341,11 +347,14 @@ an end before the first write would hold them while it waited for the count.
 
 `sentences.rs` shows the refusal, the two orders of a write beside an Erasure, a batch of Sentences
 beside an Erasure of a later one's Edge, and that the check needs the lock: with a plain read the
-concurrency tests fail. `summaries.rs` shows the same for a Summary and a Community,
+concurrency tests fail. `summaries.rs` shows the same for a Summary and a Community, beside each of
+Erase Episode, Erase Node and Erase Edge,
 `communities.rs` a group that ends and writes beside an Erasure and a refused group generated again
 whole, and `no_residue_pipeline.rs` a name erased during a Summary's or a Community's call and a
 refresh that reads the count before its inputs. `erase_graph.rs` shows each of the four Erasures
-advancing the Scopes it reaches and no other.
+advancing the Scopes it reaches and no other. `maintain.rs` shows the run each of the four queues
+writing the removed texts again from inputs that hold nothing erased. It does not cover a Summary of
+another Scope's Node, which no run writes again (#645).
 
 ## Erasure's checks on statements and bound statements, and its other reads
 
