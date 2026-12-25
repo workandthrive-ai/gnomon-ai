@@ -64,7 +64,14 @@ impl<'a> Reruns<'a> {
     /// first rerun is `timing.conflict_backoff`, and each later wait is twice
     /// the one before.
     pub(super) async fn after(&mut self, error: &impl Conflict) -> bool {
-        if !error.is_conflict() || self.done >= self.timing.conflict_reruns {
+        error.is_conflict() && self.another().await
+    }
+
+    /// Waits as [`after`](Self::after) does, and says to run again, while a
+    /// rerun is left. The Sentence stage counts its new readings here, after
+    /// a write the Store refused, which is never run again as it stands.
+    pub(super) async fn another(&mut self) -> bool {
+        if self.done >= self.timing.conflict_reruns {
             return false;
         }
         tokio::time::sleep(self.timing.conflict_backoff * 2u32.pow(self.done)).await;

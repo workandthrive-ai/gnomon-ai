@@ -22,8 +22,12 @@
 //! The stage and the `maintain` repair read the Scope's erasure count before
 //! they read the Versions and the names they give the model, and pass it with
 //! each Sentence (ADR-0054). The Store refuses a Sentence once an Erasure has
-//! reached the Scope since, and that refusal ends the stage or the pass as
-//! any other Store failure does, with nothing of the batch stored.
+//! reached the Scope since (`9GE01`), and one for a Version that is gone
+//! (`9GW01`). Nothing of a refused batch is stored, and its Sentences are
+//! never tried again. The count, the Versions and the names are read again,
+//! and the model is called again for the Versions still without a Sentence,
+//! as often as a conflict runs a transaction again. Past that the stage's
+//! record is left to be retried, and the pass leaves its gaps for the next.
 
 use std::collections::HashMap;
 
@@ -31,13 +35,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::graph::{Failure, with_deployment};
-use super::rerun::{Committer, Finish, commit_with_usage};
+use super::rerun::{Committer, Finish, Reruns, commit_with_usage};
 use super::usage::{self, Metered};
 use super::{Ontology, SentenceWrite, Stage, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
-    AsOf, Bound, Caller, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NodeId, Scope,
-    StageOutcome, StageRecord, StageUsage, StageWrite, TenantId, VersionId,
+    AsOf, Bound, Caller, ERASURE_COUNT_MOVED, EdgeVersion, EpisodeId, Error, Gap, GapCursor,
+    NodeId, Scope, StageOutcome, StageRecord, StageUsage, StageWrite, TenantId, VersionId,
 };
 
 /// The most Versions one run of the stage writes. Any beyond are left for
@@ -84,13 +88,33 @@ pub(super) async fn run(
     episode: EpisodeId,
     claim: &StageRecord,
 ) -> Result<SentenceWrite, Failure> {
-    let (erasure_count, items) = gather(&cx, caller, tenant, episode).await?;
-    let mut out = SentenceWrite::default();
     let to = Committer {
         caller,
         tenant,
         timing: cx.timing,
     };
+    let mut out = SentenceWrite::default();
+    let mut reruns = Reruns::new(cx.timing);
+    loop {
+        match write_listed(&cx, &to, episode, claim, &mut out).await {
+            Err(Failure::ErasureCountMoved) if reruns.another().await => {}
+            done => return done.map(|()| out),
+        }
+    }
+}
+
+/// Reads the Versions of the Episode that have no Sentence, as many as the
+/// run may still write, and writes theirs, a batch at a time. The last batch
+/// commits with the stage record. What it stores is added to `out`.
+async fn write_listed(
+    cx: &Context<'_>,
+    to: &Committer<'_>,
+    episode: EpisodeId,
+    claim: &StageRecord,
+    out: &mut SentenceWrite,
+) -> Result<(), Failure> {
+    let limit = MAX_VERSIONS - out.versions.len();
+    let (erasure_count, items) = gather(cx, to.caller, to.tenant, episode, limit).await?;
     let batches: Vec<&[Item]> = items.chunks(cx.batch.max(1)).collect();
     if batches.is_empty() {
         let usage = cx.models.usage();
@@ -99,14 +123,13 @@ pub(super) async fn run(
             then: cx.then,
             usage: &usage,
         };
-        commit(&to, erasure_count, &[], &mut out, Some(&finish)).await?;
-        return Ok(out);
+        return commit(to, erasure_count, &[], &mut out.versions, Some(&finish)).await;
     }
     let last = batches.len() - 1;
     let mut missing = 0usize;
     for (i, batch) in batches.iter().enumerate() {
         // A failed batch ends the stage. Earlier batches are stored.
-        let sentences = write_batch(&cx, batch).await?;
+        let sentences = write_batch(cx, batch).await?;
         missing += batch.len() - sentences.len();
         let done = i == last && missing == 0;
         let usage = if done { cx.models.usage() } else { Vec::new() };
@@ -115,7 +138,8 @@ pub(super) async fn run(
             then: cx.then,
             usage: &usage,
         });
-        commit(&to, erasure_count, &sentences, &mut out, finish.as_ref()).await?;
+        let written = &mut out.versions;
+        commit(to, erasure_count, &sentences, written, finish.as_ref()).await?;
         if done {
             usage::trace(episode, &claim.stage, &usage);
         }
@@ -125,17 +149,18 @@ pub(super) async fn run(
             violation: "the reply left Versions without a Sentence".to_owned(),
         }));
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The erasure count of the Episode's Scope, read first, and then the Edge
 /// Versions the Episode cites that have no Sentence, as the Store holds them
-/// now, up to the stage's limit.
+/// now, up to `limit`.
 async fn gather(
     cx: &Context<'_>,
     caller: &Caller<'_>,
     tenant: TenantId,
     episode: EpisodeId,
+    limit: usize,
 ) -> Result<(i64, Vec<Item>), Failure> {
     let mut tx = caller.transaction(tenant).await?;
     let Some(row) = tx.read_episode(episode).await? else {
@@ -145,7 +170,7 @@ async fn gather(
     };
     let erasure_count = tx.erasure_count(&row.scope).await?;
     let gaps = tx
-        .list_episode_gaps(&row.scope, episode, MAX_VERSIONS as i32)
+        .list_episode_gaps(&row.scope, episode, limit as i32)
         .await?;
     let versions = gaps
         .iter()
@@ -328,21 +353,54 @@ async fn write_batch(
     Ok(out)
 }
 
-/// Stores a batch's Sentences, and with `done` and a claim the stage record,
-/// in one transaction. A conflict runs it again.
+/// Stores a batch's Sentences, and with `finish` the stage record, in one
+/// transaction, and adds their Versions to `written`. A conflict runs it
+/// again. A refusal that an Erasure explains is
+/// [`Failure::ErasureCountMoved`], and nothing is stored.
 async fn commit(
     to: &Committer<'_>,
     erasure_count: i64,
     sentences: &[(VersionId, String)],
-    out: &mut SentenceWrite,
+    written: &mut Vec<VersionId>,
     finish: Option<&Finish<'_>>,
 ) -> Result<(), Failure> {
-    commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
+    let stored = commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
         store(to, erasure_count, sentences, finish, usage)
     })
-    .await?;
-    out.versions.extend(sentences.iter().map(|(v, _)| *v));
+    .await;
+    if let Err(error) = stored {
+        return Err(if erased_meanwhile(to, sentences, &error).await? {
+            Failure::ErasureCountMoved
+        } else {
+            error.into()
+        });
+    }
+    written.extend(sentences.iter().map(|(v, _)| *v));
     Ok(())
+}
+
+/// Whether `error` refused `sentences` because of an Erasure: the Scope's
+/// erasure count has moved, or a Version they state is gone. The Store names
+/// no Scope for a Version that is gone, so it refuses that write as invalid,
+/// as it does one for what was never an Edge Version.
+async fn erased_meanwhile(
+    to: &Committer<'_>,
+    sentences: &[(VersionId, String)],
+    error: &Error,
+) -> Result<bool, Error> {
+    if error.sqlstate() == Some(ERASURE_COUNT_MOVED) {
+        return Ok(true);
+    }
+    if !matches!(error, Error::InvalidWrite(_)) {
+        return Ok(false);
+    }
+    let mut tx = to.caller.transaction(to.tenant).await?;
+    let mut gone = false;
+    for (version, _) in sentences {
+        gone |= tx.read_edge_version(*version).await?.is_none();
+    }
+    tx.rollback().await?;
+    Ok(gone)
 }
 
 async fn store(
@@ -384,8 +442,10 @@ pub(super) struct Repaired {
 /// Writes the Sentence of each Edge Version of `scope` that has none, up to
 /// the pass's limit, with no stage record (`maintain`, #39). A batch the
 /// model refuses is sent again one Version at a time, so only a Version the
-/// model refuses on its own is reported as refused. Any other failure ends
-/// the pass, and what earlier batches stored stays.
+/// model refuses on its own is reported as refused. A write an Erasure made
+/// the Store refuse reads the gaps again, and the pass reports the refusal
+/// once no rerun is left. Any other failure ends the pass. What earlier
+/// batches stored stays.
 pub(super) async fn repair(
     cx: &Context<'_>,
     caller: &Caller<'_>,
@@ -393,14 +453,40 @@ pub(super) async fn repair(
     scope: &Scope,
     fallback_time: jiff::Timestamp,
 ) -> Result<Repaired, Failure> {
-    let tx = caller.transaction(tenant).await?;
-    let (erasure_count, items) = gather_in(cx, tx, scope, fallback_time).await?;
     let to = Committer {
         caller,
         tenant,
         timing: cx.timing,
     };
     let mut out = Repaired::default();
+    let mut reruns = Reruns::new(cx.timing);
+    loop {
+        match repair_listed(cx, &to, scope, fallback_time, &mut out).await {
+            Err(Failure::ErasureCountMoved) => {
+                // The model may have refused a Version for what was erased
+                // since, so the next reading decides again.
+                out.refused.clear();
+                if !reruns.another().await {
+                    out.failure = Some(Failure::ErasureCountMoved);
+                    return Ok(out);
+                }
+            }
+            done => return done.map(|()| out),
+        }
+    }
+}
+
+/// Reads the Versions of `scope` that have no Sentence and writes theirs, a
+/// batch at a time, for [`repair`]. What it does is added to `out`.
+async fn repair_listed(
+    cx: &Context<'_>,
+    to: &Committer<'_>,
+    scope: &Scope,
+    fallback_time: jiff::Timestamp,
+    out: &mut Repaired,
+) -> Result<(), Failure> {
+    let tx = to.caller.transaction(to.tenant).await?;
+    let (erasure_count, items) = gather_in(cx, tx, scope, fallback_time).await?;
     for batch in items.chunks(cx.batch.max(1)) {
         let sentences = match write_batch(cx, batch).await {
             Ok(sentences) => sentences,
@@ -413,11 +499,9 @@ pub(super) async fn repair(
                             out.refused.push(item.version.id);
                         }
                         Err(failure) => {
-                            let mut write = SentenceWrite::default();
-                            commit(&to, erasure_count, &kept, &mut write, None).await?;
-                            out.written.extend(kept.iter().map(|(v, _)| *v));
+                            commit(to, erasure_count, &kept, &mut out.written, None).await?;
                             out.failure = Some(failure);
-                            return Ok(out);
+                            return Ok(());
                         }
                     }
                 }
@@ -425,12 +509,10 @@ pub(super) async fn repair(
             }
             Err(failure) => {
                 out.failure = Some(failure);
-                return Ok(out);
+                return Ok(());
             }
         };
-        let mut write = SentenceWrite::default();
-        commit(&to, erasure_count, &sentences, &mut write, None).await?;
-        out.written.extend(write.versions);
+        commit(to, erasure_count, &sentences, &mut out.written, None).await?;
     }
-    Ok(out)
+    Ok(())
 }

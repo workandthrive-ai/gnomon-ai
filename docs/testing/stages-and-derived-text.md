@@ -62,6 +62,14 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   Version, a Sentence with no word and another Tenant are refused. A Sentence of a closed Version is
   stored and found at a known-at the Version held. A Sentence commits with the stage records its
   transaction writes, and a refused store fails the transaction, which then commits none.
+- `crates/gnomon/tests/sentence_stage.rs` covers the Pipeline's Sentence stage (ADR-0013). For a
+  write the Store refuses because of an Erasure (ADR-0054, [erasure.md](erasure.md)): a refusal in
+  every call the reruns allow writes nothing, leaves the stage's record to be retried and is
+  reported by `maintain`, and the next run writes the Sentence. After a refusal only the Versions
+  still without a Sentence go to the model again, and a run that reads again writes no more than its
+  200 Versions. A Version whose Edge was erased during the call drops out. A `9GW01` for a Version
+  that stays fails the stage for good after one call. A Version the model refused before an Erasure
+  is put to it again. A conflict runs the transaction again with the same reply and no second call.
 - `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them
   is a missing embedding, which has its text and the hash of that text and no ID. Each kind is
   listed until it is repaired. An Edge Version without a Sentence is listed for that alone, then the

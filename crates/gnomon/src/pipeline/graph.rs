@@ -61,6 +61,11 @@ pub(super) enum Failure {
     /// A text the embeddings stage listed is gone from the Store, so the
     /// stage lists again.
     Stale,
+    /// The Store refused Sentences because an Erasure had reached what they
+    /// were written from (ADR-0054). Nothing of the batch is stored, and the
+    /// stage reads and calls the model again. It is recorded once no rerun is
+    /// left, and a retry reads everything again.
+    ErasureCountMoved,
     /// Under the Scope's lock, on the last pass the write allows itself, a
     /// mention resolved to an existing Node it had not matched before. The
     /// contradiction plan was made for the old resolution and no pass is
@@ -105,6 +110,7 @@ impl Failure {
             }
             Failure::Stale => ("embedding.stale", None, false),
             Failure::StalePlan => ("graph.stale_plan", None, false),
+            Failure::ErasureCountMoved => ("store.erasure_count_moved", None, false),
             Failure::Store(Error::Conflict(_)) => ("store.conflict", None, false),
             Failure::Store(Error::Unavailable { .. }) => ("store.unavailable", None, false),
             Failure::Store(Error::Forbidden(_)) => ("store.forbidden", None, true),

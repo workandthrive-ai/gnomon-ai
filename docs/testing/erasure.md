@@ -129,6 +129,11 @@
   each of the four Erasures removed a text, some texts had to be left, a name travelled into a
   Sentence, a Summary and a Community, and the loss of a name alone reached a Sentence and a Summary
   that held it. `PROPTEST_RNG_SEED` fixes the cases.
+
+  One more test has the scripted model erase the Episode that alone states a name while it writes a
+  Sentence that holds it, in the Sentence stage and in `maintain`. The model is called again without
+  the name, and no table holds it. With a stage that stores the reply it has under the new count,
+  the test fails on the stored Sentence.
 - `crates/gnomon/tests/scope_locks.rs` is seam 1 for the Scope lock (ADR-0052, #279, #519). Each
   definer function that writes, held against its Scope's lock in exclusive mode, waits and then
   succeeds, and the test reads the functions from the catalog, so a new one without a case fails it.
@@ -303,6 +308,15 @@ Scopes. Postgres rolls one of the two back, as for the Node and Edge locks.
 A Sentence whose Edge a running Erasure erases waits at the count and is refused with `9GE01`. Once
 the Erasure has committed, the Version is not there and names no Scope to check, so the call is
 refused as one for a Version that does not exist.
+
+The Sentence stage and the `maintain` repair take either refusal as a reading an Erasure has
+outdated. For `9GW01`, which also refuses what was never an Edge Version, they first look up the
+batch's Versions, and only a Version that is gone counts. They never store a refused reply. They
+read the count, the Versions and the names again and call the model for the Versions still without a
+Sentence, at most `Timing::conflict_reruns` times in one run of the stage or one pass of the repair.
+Past that the stage's record is left to be retried with `store.erasure_count_moved`, and the pass
+reports the same code and leaves its gaps. `sentence_stage.rs` shows these, and
+`no_residue_pipeline.rs` shows the name an Erasure removed during a call staying out.
 
 `sentences.rs` shows the refusal, the two orders of a write beside an Erasure, a batch of Sentences
 beside an Erasure of a later one's Edge, and that the check needs the lock: with a plain read the

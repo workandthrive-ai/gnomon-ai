@@ -9,16 +9,7 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use gnomon::model::{
-    AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
-};
-use gnomon::pipeline::{Ontology, Pipeline};
-use gnomon::{
-    AsOf, EpisodeId, Error, Gap, Scope, StageStatus, StageWrite, ValidTime, VersionId, Versioned,
-};
+use gnomon::{AsOf, EpisodeId, Error, Gap, Scope, StageWrite, ValidTime, VersionId, Versioned};
 use serde_json::json;
 use support::branches;
 use support::erasure::{
@@ -713,8 +704,6 @@ fn assert_count_moved(refused: Result<(), Error>) {
 /// Sentences of Ada's Edges, and it locks neither Edge.
 struct Chain {
     w: World,
-    /// The Episode that states both Edges, and Acme's and Bob's names.
-    stated: EpisodeId,
     named: EpisodeId,
     ada: gnomon::NodeId,
     acme: gnomon::NodeId,
@@ -750,7 +739,6 @@ async fn chain() -> Chain {
     let acme_bob = w.current_edge_version(second, at(2024, 6, 1)).await;
     Chain {
         w,
-        stated: f,
         named,
         ada,
         acme,
@@ -917,111 +905,4 @@ async fn a_caller_of_two_scopes_reads_and_writes_by_each_scopes_own_count() {
     both.store_sentence(w.tenant, version, "Ada owns Acme", 1)
         .await
         .unwrap();
-}
-
-/// A small model that erases an Episode while it answers its first Sentence
-/// call, and states what each request it gets tells it.
-struct ErasesMeanwhile {
-    w: Arc<World>,
-    erase: Mutex<Option<EpisodeId>>,
-    asked: Mutex<Vec<String>>,
-}
-
-impl ModelClient for ErasesMeanwhile {
-    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
-        Box::pin(async move {
-            if request.schema["properties"].get("sentences").is_none() {
-                return Err(ModelError::CutOff);
-            }
-            let text = &request.messages[0].text;
-            self.asked.lock().unwrap().push(text.clone());
-            let erase = self.erase.lock().unwrap().take();
-            if let Some(episode) = erase {
-                self.w.erase(episode).await;
-            }
-            let versions: Vec<serde_json::Value> =
-                serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
-            let sentences: Vec<_> = versions
-                .iter()
-                .map(|v| {
-                    let (source, target) = (&v["source"], &v["target"]);
-                    json!({ "index": v["index"], "sentence": format!("{source} owns {target}") })
-                })
-                .collect();
-            Ok(ModelReply::new(
-                json!({ "sentences": sentences }).to_string(),
-            ))
-        })
-    }
-}
-
-/// The Pipeline reads the count before what it gives the model, and passes
-/// that count with the reply. So a Sentence that holds a name erased during
-/// the call is never stored, and only a new call writes the next one.
-#[tokio::test]
-async fn a_sentence_the_model_wrote_while_its_input_was_erased_is_never_stored() {
-    for path in ["stage", "maintain"] {
-        let c = chain().await;
-        let (named, stated, ada_acme) = (c.named, c.stated, c.ada_acme);
-        let w = Arc::new(c.w);
-        let model = Arc::new(ErasesMeanwhile {
-            w: w.clone(),
-            erase: Mutex::new(Some(named)),
-            asked: Mutex::default(),
-        });
-        let models = Models::new(model.clone(), model.clone()).with_budget(AttemptBudget {
-            retries: 0,
-            first_wait: Duration::ZERO,
-            longest_wait: Duration::ZERO,
-        });
-        let ontology = Ontology {
-            node_kinds: vec![],
-            edge_kinds: vec![],
-        };
-        let pipeline = Pipeline::new(models, ontology);
-        let caller = w.caller();
-        let scope = Scope::new(SCOPE);
-
-        if path == "stage" {
-            caller
-                .write_stages(w.tenant, &[StageWrite::pending(stated, "sentences")])
-                .await
-                .unwrap();
-            let report = pipeline
-                .run_queue(&caller, w.tenant, Duration::from_secs(60), 1)
-                .await
-                .unwrap();
-            assert_eq!((report.stages, report.retried), (1, 1), "{report:?}");
-            let records = w.stage_records_of(SCOPE, stated).await;
-            assert_eq!(records[0].status, StageStatus::Retry);
-        } else {
-            // Whether the run reports the failure or ends on it is not of
-            // interest here.
-            let _ = pipeline
-                .maintain(&caller, w.tenant, &scope, now().valid_at)
-                .await;
-        }
-
-        let asked = std::mem::take(&mut *model.asked.lock().unwrap());
-        assert_eq!(asked.len(), 1, "{path}: the refusal ends the pass");
-        assert!(asked[0].contains("Ada"), "{path}: {}", asked[0]);
-        for version in [c.ada_acme, c.acme_bob] {
-            assert_eq!(w.sentence_of(version).await, None, "{path}");
-        }
-
-        // The next pass reads again and calls the model again.
-        let _ = pipeline
-            .maintain(&caller, w.tenant, &scope, now().valid_at)
-            .await;
-        let asked = model.asked.lock().unwrap().join("\n");
-        assert!(
-            !asked.is_empty() && !asked.contains("Ada"),
-            "{path}: {asked}"
-        );
-        let sentence = w.sentence_of(ada_acme).await;
-        assert!(
-            sentence.as_ref().is_some_and(|s| !s.contains("Ada")),
-            "{path}: {sentence:?}"
-        );
-    }
 }

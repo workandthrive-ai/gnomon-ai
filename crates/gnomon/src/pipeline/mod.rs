@@ -172,7 +172,10 @@ pub struct Timing {
     pub poll_interval: Duration,
     /// The attempts a stage gets before its record stays failed.
     pub max_attempts: i32,
-    /// How often a stage's Store transaction runs again after a conflict.
+    /// How often a stage's Store transaction runs again after a conflict. The
+    /// Sentence stage and the `maintain` repair read and call the model again
+    /// at most as often, after the Store refuses a Sentence because of an
+    /// Erasure (ADR-0054).
     pub conflict_reruns: u32,
     /// The wait before the first rerun. Each later wait is twice the one
     /// before.

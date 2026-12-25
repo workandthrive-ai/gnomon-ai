@@ -44,7 +44,7 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models, ReplyUsage,
 };
 use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, Timing};
-use gnomon::{EdgeId, EpisodeId, NodeId, Scope};
+use gnomon::{EdgeId, EpisodeId, NodeId, Scope, StageStatus};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Value, json};
@@ -230,7 +230,11 @@ type Shared = Arc<Mutex<Log>>;
 /// names it is given. It judges two names of one account one Node.
 struct Chat {
     log: Shared,
+    /// An Erasure to run while the next Sentence call is under way.
+    meanwhile: Meanwhile,
 }
+
+type Meanwhile = Arc<Mutex<Option<(Arc<World>, EpisodeId)>>>;
 
 impl ModelClient for Chat {
     fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
@@ -309,7 +313,16 @@ impl ModelClient for Chat {
         };
         let mut reply = ModelReply::new(reply.to_string());
         reply.usage = usage("scripted-chat");
-        Box::pin(async move { Ok(reply) })
+        let meanwhile = has("sentences")
+            .then(|| self.meanwhile.lock().unwrap().take())
+            .flatten();
+        // The reply was made from the input, so it holds what is erased now.
+        Box::pin(async move {
+            if let Some((w, episode)) = meanwhile {
+                w.erase(episode).await;
+            }
+            Ok(reply)
+        })
     }
 }
 
@@ -348,7 +361,15 @@ impl Embedder for Vectors {
 }
 
 fn pipeline(log: &Shared) -> Pipeline {
-    let chat = Arc::new(Chat { log: log.clone() });
+    pipeline_erasing(log, Meanwhile::default())
+}
+
+/// [`pipeline`], whose chat model runs the Erasure `meanwhile` holds.
+fn pipeline_erasing(log: &Shared, meanwhile: Meanwhile) -> Pipeline {
+    let chat = Arc::new(Chat {
+        log: log.clone(),
+        meanwhile,
+    });
     let models = Models::new(chat.clone(), chat).with_budget(AttemptBudget {
         retries: 0,
         first_wait: Duration::ZERO,
@@ -1014,6 +1035,106 @@ async fn run(case: &Case) -> Reached {
         }
     }
     reached
+}
+
+/// The second Episode's Sentence holds the name only the first states. The
+/// first is erased while the model writes that Sentence, so the reply holds a
+/// name no query may show any longer (ADR-0054).
+#[tokio::test]
+async fn a_sentence_the_model_wrote_while_its_name_was_erased_is_read_and_written_again() {
+    for path in ["stage", "maintain"] {
+        let w = Arc::new(World::new().await);
+        let admin = w.db.admin().await;
+        let log: Shared = Arc::default();
+        let meanwhile = Meanwhile::default();
+        let pipeline = pipeline_erasing(&log, meanwhile.clone());
+        let caller = w.caller();
+        let scope = Scope::new(SCOPE);
+        let name = name_of_its_own(0, 0);
+        let episode = |company: usize, account: &str, n: usize| {
+            let mut request = AddEpisode::new(
+                scope.clone(),
+                format!("{account}|{}|{}", COMPANIES[company], marker(n)),
+                at(2024, 1, 1),
+            );
+            request.tenant = Some(w.tenant);
+            request
+        };
+        let naming = pipeline
+            .add_episode(&caller, episode(0, &name, 0))
+            .await
+            .unwrap();
+        assert!(naming.is_complete(), "{:?}", naming.stages);
+        // The second Episode's graph is written, and its Sentence is not.
+        let mut queued = episode(1, ACCOUNTS[0], 1);
+        queued.wait = false;
+        let stated = pipeline.add_episode(&caller, queued).await.unwrap().episode;
+        let run_one = || pipeline.run_queue(&caller, w.tenant, Duration::from_secs(60), 1);
+        assert_eq!(run_one().await.unwrap().succeeded, 1);
+        let before = log.lock().unwrap().chat.len();
+
+        *meanwhile.lock().unwrap() = Some((w.clone(), naming.episode));
+        if path == "stage" {
+            let report = run_one().await.unwrap();
+            assert_eq!((report.stages, report.succeeded), (1, 1), "{report:?}");
+            let records = w.stage_records_of(SCOPE, stated).await;
+            let sentences = records.iter().find(|r| r.stage == "sentences").unwrap();
+            assert_eq!(sentences.status, StageStatus::Succeeded);
+        } else {
+            let report = pipeline
+                .maintain(&caller, w.tenant, &scope, at(2025, 1, 1))
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+        }
+        assert!(
+            meanwhile.lock().unwrap().is_none(),
+            "{path}: nothing erased"
+        );
+
+        let sentences: Vec<String> = admin
+            .query("select sentence from gnomon.sentence", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(sentences.len(), 1, "{path}: {sentences:?}");
+        assert!(
+            !sentences[0].contains(&name),
+            "{path}: a Sentence holds the erased name {name}: {}",
+            sentences[0]
+        );
+        // The model was called again, with what the Store held by then.
+        let asked: Vec<String> = log.lock().unwrap().chat[before..]
+            .iter()
+            .filter(|text| text.starts_with("The Edge Versions"))
+            .cloned()
+            .collect();
+        assert_eq!(asked.len(), 2, "{path}: {asked:?}");
+        if path == "stage" {
+            let records = w.stage_records_of(SCOPE, stated).await;
+            let record = records.iter().find(|r| r.stage == "sentences").unwrap();
+            assert_eq!(record.usage[0].calls, 2, "both calls are counted");
+        }
+        assert!(asked[0].contains(&name), "{path}: {}", asked[0]);
+        assert!(!asked[1].contains(&name), "{path}: {}", asked[1]);
+
+        let erased = [name.as_str(), &marker(0)];
+        assert_held_nowhere(&admin, &erased, &[]).await;
+        assert_no_residue(
+            &admin,
+            &Residue {
+                episodes: &[naming.episode.0],
+                nodes: &[],
+                edges: &[],
+                versions: &[],
+                recomputed: &[],
+                markers: &erased,
+            },
+        )
+        .await;
+    }
 }
 
 #[test]

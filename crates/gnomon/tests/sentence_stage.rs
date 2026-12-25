@@ -16,11 +16,11 @@ use gnomon::model::{
     Models,
 };
 use gnomon::pipeline::{
-    AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, StageReport, Timing,
+    AddEpisode, AddEpisodeResult, KindBrief, MaintainStep, Ontology, Pipeline, StageReport, Timing,
 };
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EdgeId, KindOf, NewKind, Precision, Scope, StageStatus,
-    ValidTime, VersionId, Versioned,
+    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EpisodeId, Gap, KindOf, NewKind, Precision,
+    Scope, StageRecord, StageStatus, ValidTime, VersionId, Versioned,
 };
 use serde_json::{Value, json};
 use support::branches;
@@ -784,4 +784,310 @@ async fn the_stage_covers_this_episodes_edges_whatever_backlog_the_scope_holds()
     let record = records.iter().find(|r| r.stage == "sentences").unwrap();
     assert_eq!(record.usage.len(), 1);
     assert_eq!(record.usage[0].calls, 1);
+}
+
+/// The model is scripted to run an Erasure during its Sentence calls number
+/// `during`. The Erasure is of an Episode that states nothing, so it takes
+/// nothing from the graph, and the Store refuses what was read before it.
+fn refused_in_calls(w: &Arc<World>, during: std::ops::Range<usize>) -> Arc<Script> {
+    let w = w.clone();
+    Script::new(move |r, call| {
+        let reply = canned(r);
+        let erases = r_is_sentence(&reply) && during.contains(&call);
+        let w = w.clone();
+        Box::pin(async move {
+            if erases {
+                let empty = w.episode(at(2024, 2, 1), None).await;
+                w.erase(empty).await;
+            }
+            Ok(reply)
+        })
+    })
+}
+
+async fn stored_sentences(w: &World) -> i64 {
+    w.db.admin()
+        .await
+        .query_one("select count(*) from gnomon.sentence", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn sentence_record(w: &World, episode: EpisodeId) -> StageRecord {
+    let records = w.caller().stage_records(w.tenant, episode).await.unwrap();
+    records
+        .into_iter()
+        .find(|r| r.stage == "sentences")
+        .unwrap()
+}
+
+/// An Episode stored with its stages pending, and `edges` Edges from one
+/// account to companies of their own that cite it. The graph stage adds one
+/// more Edge when the Episode's stages run.
+async fn an_episode_with_edges(w: &World, edges: usize) -> EpisodeId {
+    let mut stored = request(w);
+    stored.wait = false;
+    let e = Pipeline::new(Script::steady().models(), ontology())
+        .add_episode(&w.caller(), stored)
+        .await
+        .unwrap()
+        .episode;
+    let hub = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "name": "Hub" }))
+        .await;
+    for i in 0..edges {
+        let leaf = w
+            .node(
+                "company",
+                e,
+                ValidTime::UNKNOWN,
+                json!({ "name": format!("Leaf {i}") }),
+            )
+            .await;
+        w.edge(hub, leaf, e, ValidTime::UNKNOWN, json!({})).await;
+    }
+    e
+}
+
+fn again(w: &World, episode: EpisodeId) -> AddEpisode {
+    let mut r = request(w);
+    r.id = Some(episode);
+    r
+}
+
+#[tokio::test]
+async fn a_refusal_that_outlasts_the_reruns_writes_nothing_and_leaves_the_work_due() {
+    let w = Arc::new(World::new().await);
+    // `fast` allows three reruns, so the stage's four calls are all refused,
+    // and then the four of the `maintain` pass.
+    let model = refused_in_calls(&w, 0..8);
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let scope = Scope::new(SCOPE);
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    let StageReport::Failed(error) = sentences(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.code, "store.erasure_count_moved");
+    assert_eq!(model.sentence_requests().len(), 4);
+    assert_eq!(stored_sentences(&w).await, 0);
+    let record = sentence_record(&w, result.episode).await;
+    assert_eq!(record.status, StageStatus::Retry);
+    assert_eq!(record.usage[0].calls, 4, "every call is counted");
+
+    let report = pipeline
+        .maintain(&w.caller(), w.tenant, &scope, at(2024, 6, 1))
+        .await
+        .unwrap();
+
+    let failures: Vec<(MaintainStep, &str)> = report
+        .failures
+        .iter()
+        .map(|f| (f.step, f.error.code.as_str()))
+        .collect();
+    assert_eq!(
+        failures,
+        vec![(MaintainStep::Sentences, "store.erasure_count_moved")]
+    );
+    assert_eq!(report.sentences, vec![]);
+    assert_eq!(report.failed_permanently, vec![]);
+    assert_eq!(model.sentence_requests().len(), 8);
+    assert_eq!(stored_sentences(&w).await, 0);
+
+    // The next run of the stage writes what was left.
+    let result = pipeline
+        .add_episode(&w.caller(), again(&w, result.episode))
+        .await
+        .unwrap();
+    assert!(result.is_complete(), "{result:?}");
+    assert_eq!(model.sentence_requests().len(), 9);
+    assert_eq!(stored_sentences(&w).await, 1);
+}
+
+#[tokio::test]
+async fn after_a_refusal_only_the_versions_still_without_a_sentence_are_generated_again() {
+    let w = Arc::new(World::new().await);
+    let e = an_episode_with_edges(&w, 3).await;
+    let model = refused_in_calls(&w, 1..2);
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_sentence_batch(1);
+
+    let result = pipeline
+        .add_episode(&w.caller(), again(&w, e))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    let StageReport::Sentences(write) = sentences(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(write.versions.len(), 4);
+    assert_eq!(stored_sentences(&w).await, 4);
+    // The first batch, the refused one, and then the three that were left.
+    let targets: Vec<Value> = model
+        .sentence_requests()
+        .iter()
+        .map(|r| versions_of(r)[0]["target"].clone())
+        .collect();
+    assert_eq!(targets.len(), 5, "{targets:?}");
+    assert!(!targets[1..].contains(&targets[0]), "{targets:?}");
+}
+
+#[tokio::test]
+async fn a_version_an_erasure_removed_during_the_call_drops_out_of_the_stage() {
+    for others in [0, 1] {
+        let w = Arc::new(World::new().await);
+        let e = an_episode_with_edges(&w, others).await;
+        // During the first call the Edge of the Version it states is erased,
+        // so the Store no longer has the Version to refuse by its count.
+        let model = {
+            let w = w.clone();
+            Script::new(move |r, call| {
+                let reply = canned(r);
+                let erases = r_is_sentence(&reply) && call == 0;
+                let w = w.clone();
+                Box::pin(async move {
+                    if erases {
+                        let gaps = w
+                            .caller()
+                            .list_gaps(w.tenant, &Scope::new(SCOPE), None, 1)
+                            .await
+                            .unwrap()
+                            .gaps;
+                        let Gap::Sentence { version, .. } = gaps[0] else {
+                            panic!("{gaps:?}")
+                        };
+                        let version = w.caller().read_edge_version(w.tenant, version).await;
+                        w.erase_edge(version.unwrap().unwrap().edge).await;
+                    }
+                    Ok(reply)
+                })
+            })
+        };
+        let pipeline = Pipeline::new(model.models(), ontology())
+            .with_timing(fast())
+            .with_sentence_batch(1);
+
+        let result = pipeline
+            .add_episode(&w.caller(), again(&w, e))
+            .await
+            .unwrap();
+
+        assert!(result.is_complete(), "{others}: {result:?}");
+        assert_eq!(stored_sentences(&w).await, others as i64);
+        let requests = model.sentence_requests();
+        assert_eq!(requests.len(), 1 + others);
+        if others == 1 {
+            let [erased, kept] = [0, 1].map(|i| versions_of(&requests[i])[0].clone());
+            assert_ne!(erased["target"], kept["target"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sentence_refused_as_invalid_for_a_version_that_stays_fails_the_stage_for_good() {
+    let w = World::new().await;
+    w.db.admin()
+        .await
+        .batch_execute(
+            "create function public.refuse_sentence() returns trigger language plpgsql as $$
+               begin
+                 raise exception using errcode = '9GW01', message = 'forced refusal';
+               end $$;
+             create trigger refuse_sentence before insert on gnomon.sentence
+               for each row execute function public.refuse_sentence();",
+        )
+        .await
+        .unwrap();
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    let StageReport::Failed(error) = sentences(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.code, "store.invalid_write");
+    assert_eq!(model.sentence_requests().len(), 1);
+    let record = sentence_record(&w, result.episode).await;
+    assert_eq!(record.status, StageStatus::Failed);
+}
+
+#[tokio::test]
+async fn a_version_the_model_refused_before_an_erasure_is_put_to_it_again() {
+    let w = Arc::new(World::new().await);
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let hub = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "name": "Hub" }))
+        .await;
+    for name in ["Acme", "Bolt"] {
+        let leaf = w
+            .node("company", e, ValidTime::UNKNOWN, json!({ "name": name }))
+            .await;
+        w.edge(hub, leaf, e, ValidTime::UNKNOWN, json!({})).await;
+    }
+    // Of each reading, the model refuses the batch and then its first Version
+    // alone. An Erasure runs while it states the other one the first time.
+    let model = {
+        let w = w.clone();
+        Script::new(move |r, call| {
+            let reply = canned(r);
+            let w = w.clone();
+            let sentence = r_is_sentence(&reply);
+            Box::pin(async move {
+                if sentence && call % 3 < 2 {
+                    return Err(ModelError::Refused {
+                        category: None,
+                        words: None,
+                    });
+                }
+                if sentence && call == 2 {
+                    let empty = w.episode(at(2024, 2, 1), None).await;
+                    w.erase(empty).await;
+                }
+                Ok(reply)
+            })
+        })
+    };
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let report = pipeline
+        .maintain(&w.caller(), w.tenant, &Scope::new(SCOPE), at(2024, 6, 1))
+        .await
+        .unwrap();
+
+    assert_eq!(model.sentence_requests().len(), 6);
+    assert_eq!(report.sentences.len(), 1);
+    assert_eq!(report.failed_permanently.len(), 1, "{report:?}");
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+}
+
+#[tokio::test]
+async fn a_stage_that_reads_again_keeps_to_its_limit_of_versions() {
+    let w = Arc::new(World::new().await);
+    // With the graph stage's Edge the Episode has 201, one more than a run of
+    // the stage writes (200).
+    let e = an_episode_with_edges(&w, 200).await;
+    let model = refused_in_calls(&w, 1..2);
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_sentence_batch(100);
+
+    let result = pipeline
+        .add_episode(&w.caller(), again(&w, e))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    assert_eq!(model.sentence_requests().len(), 3);
+    assert_eq!(stored_sentences(&w).await, 200);
 }
