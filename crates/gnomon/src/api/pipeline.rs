@@ -148,7 +148,9 @@ pub enum RefreshOutcome {
     Missing,
     /// An Edge it needs has no Sentence yet.
     SentencesPending,
-    /// The model call failed, with the code and status a stage records.
+    /// None was written, with the code and status a stage records: the model
+    /// call failed, or Erasures outdated what was read for it as often as the
+    /// refresh reads again (`store.erasure_count_moved`).
     Failed {
         /// The error code, such as `model.status`.
         code: String,

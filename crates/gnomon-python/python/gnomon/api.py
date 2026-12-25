@@ -206,7 +206,11 @@ class CommunityViewSentencesPending(TypedDict):
 
 
 class CommunityViewFailed(TypedDict):
-    """The model call failed, with the code and status a stage records."""
+    """
+    None was written, with the code and status a stage records: the model
+    call failed, or Erasures outdated what was read for it as often as the
+    refresh reads again (`store.erasure_count_moved`).
+    """
     # The error code, such as `model.status`.
     code: str
     outcome: Literal["failed"]
@@ -997,7 +1001,11 @@ class SummaryViewSentencesPending(TypedDict):
 
 
 class SummaryViewFailed(TypedDict):
-    """The model call failed, with the code and status a stage records."""
+    """
+    None was written, with the code and status a stage records: the model
+    call failed, or Erasures outdated what was read for it as often as the
+    refresh reads again (`store.erasure_count_moved`).
+    """
     # The error code, such as `model.status`.
     code: str
     outcome: Literal["failed"]
