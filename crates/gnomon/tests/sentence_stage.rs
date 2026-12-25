@@ -19,8 +19,8 @@ use gnomon::pipeline::{
     AddEpisode, AddEpisodeResult, KindBrief, MaintainStep, Ontology, Pipeline, StageReport, Timing,
 };
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EpisodeId, Gap, KindOf, NewKind, Precision,
-    Scope, StageRecord, StageStatus, ValidTime, VersionId, Versioned,
+    AsOf, Bound, BoundSide, BoundStatement, EdgeId, EpisodeId, Gap, KindOf, NewKind, NodeId,
+    Precision, Scope, StageRecord, StageStatus, ValidTime, VersionId, Versioned,
 };
 use serde_json::{Value, json};
 use support::branches;
@@ -1090,4 +1090,162 @@ async fn a_stage_that_reads_again_keeps_to_its_limit_of_versions() {
     assert!(result.is_complete(), "{result:?}");
     assert_eq!(model.sentence_requests().len(), 3);
     assert_eq!(stored_sentences(&w).await, 200);
+}
+
+/// Gives the source of the Episode's Edges a second name that only the
+/// Episode this returns states, so erasing that one removes the Sentences of
+/// every one of those Edges.
+async fn a_name_of_the_hub(w: &World, episode: EpisodeId) -> EpisodeId {
+    let hub: uuid::Uuid =
+        w.db.admin()
+            .await
+            .query_one(
+                "select distinct v.node_id from gnomon.version v
+                   join gnomon.citation c on c.version_id = v.id
+                 where c.episode_id = $1 and v.props ->> 'name' = 'Hub'",
+                &[&episode.0],
+            )
+            .await
+            .unwrap()
+            .get(0);
+    let naming = w.episode(at(2024, 4, 1), None).await;
+    w.write(
+        NodeId(hub),
+        naming,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Hubert" }),
+    )
+    .await;
+    naming
+}
+
+/// A model that erases `naming` during its Sentence call number `during`.
+fn erasing_in_call(w: &Arc<World>, naming: EpisodeId, during: usize) -> Arc<Script> {
+    let w = w.clone();
+    Script::new(move |r, call| {
+        let reply = canned(r);
+        let erases = r_is_sentence(&reply) && call == during;
+        let w = w.clone();
+        Box::pin(async move {
+            if erases {
+                w.erase(naming).await;
+            }
+            Ok(reply)
+        })
+    })
+}
+
+/// The Versions that hold a Sentence, in order.
+async fn versions_with_a_sentence(w: &World) -> Vec<VersionId> {
+    w.db.admin()
+        .await
+        .query(
+            "select version_id from gnomon.sentence order by version_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| VersionId(r.get(0)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sentence_an_erasure_deleted_does_not_count_against_the_stages_limit() {
+    let w = Arc::new(World::new().await);
+    // One more than a run of the stage writes (200), as above.
+    let e = an_episode_with_edges(&w, 200).await;
+    let naming = a_name_of_the_hub(&w, e).await;
+    // The Erasure deletes the first batch's Sentences and has the second
+    // refused.
+    let model = erasing_in_call(&w, naming, 1);
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_sentence_batch(100);
+
+    let result = pipeline
+        .add_episode(&w.caller(), again(&w, e))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    let StageReport::Sentences(write) = sentences(&result) else {
+        panic!("{result:?}")
+    };
+    let stored = versions_with_a_sentence(&w).await;
+    assert_eq!(stored.len(), 200);
+    let mut written = write.versions.clone();
+    written.sort();
+    assert!(written == stored, "the report names what is stored, once");
+    assert_eq!(model.sentence_requests().len(), 4);
+}
+
+#[tokio::test]
+async fn maintain_reports_a_version_once_whose_sentence_an_erasure_deleted_meanwhile() {
+    let w = Arc::new(World::new().await);
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let hub = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "name": "Hub" }))
+        .await;
+    for name in ["Acme", "Bolt"] {
+        let leaf = w
+            .node("company", e, ValidTime::UNKNOWN, json!({ "name": name }))
+            .await;
+        w.edge(hub, leaf, e, ValidTime::UNKNOWN, json!({})).await;
+    }
+    let naming = a_name_of_the_hub(&w, e).await;
+    let model = erasing_in_call(&w, naming, 1);
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_sentence_batch(1);
+
+    let report = pipeline
+        .maintain(&w.caller(), w.tenant, &Scope::new(SCOPE), at(2024, 6, 1))
+        .await
+        .unwrap();
+
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let mut written = report.sentences.clone();
+    written.sort();
+    assert_eq!(written, versions_with_a_sentence(&w).await);
+    assert_eq!(model.sentence_requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_version_an_erasure_removed_after_its_sentence_was_stored_leaves_the_result() {
+    let w = Arc::new(World::new().await);
+    let e = an_episode_with_edges(&w, 2).await;
+    // During the second call the Edge of the Sentence the first one stored is
+    // erased, and its Version with it.
+    let model = {
+        let w = w.clone();
+        Script::new(move |r, call| {
+            let reply = canned(r);
+            let erases = r_is_sentence(&reply) && call == 1;
+            let w = w.clone();
+            Box::pin(async move {
+                if erases {
+                    let stored = versions_with_a_sentence(&w).await;
+                    let version = w.caller().read_edge_version(w.tenant, stored[0]).await;
+                    w.erase_edge(version.unwrap().unwrap().edge).await;
+                }
+                Ok(reply)
+            })
+        })
+    };
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_sentence_batch(1);
+
+    let result = pipeline
+        .add_episode(&w.caller(), again(&w, e))
+        .await
+        .unwrap();
+
+    assert!(result.is_complete(), "{result:?}");
+    let StageReport::Sentences(write) = sentences(&result) else {
+        panic!("{result:?}")
+    };
+    assert_eq!(write.versions.len(), 2);
+    assert_eq!(write.versions, versions_with_a_sentence(&w).await);
 }

@@ -28,6 +28,8 @@
 //! and the model is called again for the Versions still without a Sentence,
 //! as often as a conflict runs a transaction again. Past that the stage's
 //! record is left to be retried, and the pass leaves its gaps for the next.
+//! The Erasure may also have deleted Sentences the run had stored. Their
+//! Versions leave the run's result, and so its limit.
 
 use std::collections::HashMap;
 
@@ -105,7 +107,8 @@ pub(super) async fn run(
 
 /// Reads the Versions of the Episode that have no Sentence, as many as the
 /// run may still write, and writes theirs, a batch at a time. The last batch
-/// commits with the stage record. What it stores is added to `out`.
+/// commits with the stage record. What it stores is added to `out`, which
+/// first loses the Versions whose Sentence an Erasure has deleted.
 async fn write_listed(
     cx: &Context<'_>,
     to: &Committer<'_>,
@@ -113,8 +116,8 @@ async fn write_listed(
     claim: &StageRecord,
     out: &mut SentenceWrite,
 ) -> Result<(), Failure> {
-    let limit = MAX_VERSIONS - out.versions.len();
-    let (erasure_count, items) = gather(cx, to.caller, to.tenant, episode, limit).await?;
+    let written = &mut out.versions;
+    let (erasure_count, items) = gather(cx, to.caller, to.tenant, episode, written).await?;
     let batches: Vec<&[Item]> = items.chunks(cx.batch.max(1)).collect();
     if batches.is_empty() {
         let usage = cx.models.usage();
@@ -123,7 +126,7 @@ async fn write_listed(
             then: cx.then,
             usage: &usage,
         };
-        return commit(to, erasure_count, &[], &mut out.versions, Some(&finish)).await;
+        return commit(to, erasure_count, &[], written, Some(&finish)).await;
     }
     let last = batches.len() - 1;
     let mut missing = 0usize;
@@ -138,7 +141,6 @@ async fn write_listed(
             then: cx.then,
             usage: &usage,
         });
-        let written = &mut out.versions;
         commit(to, erasure_count, &sentences, written, finish.as_ref()).await?;
         if done {
             usage::trace(episode, &claim.stage, &usage);
@@ -154,13 +156,14 @@ async fn write_listed(
 
 /// The erasure count of the Episode's Scope, read first, and then the Edge
 /// Versions the Episode cites that have no Sentence, as the Store holds them
-/// now, up to `limit`.
+/// now, as many as the run may write beside those `written` keeps (see
+/// [`keep_stored`]).
 async fn gather(
     cx: &Context<'_>,
     caller: &Caller<'_>,
     tenant: TenantId,
     episode: EpisodeId,
-    limit: usize,
+    written: &mut Vec<VersionId>,
 ) -> Result<(i64, Vec<Item>), Failure> {
     let mut tx = caller.transaction(tenant).await?;
     let Some(row) = tx.read_episode(episode).await? else {
@@ -169,6 +172,8 @@ async fn gather(
         ))));
     };
     let erasure_count = tx.erasure_count(&row.scope).await?;
+    keep_stored(&mut tx, written).await?;
+    let limit = MAX_VERSIONS - written.len();
     let gaps = tx
         .list_episode_gaps(&row.scope, episode, limit as i32)
         .await?;
@@ -183,17 +188,36 @@ async fn gather(
     Ok((erasure_count, items))
 }
 
+/// Drops from `written`, the Versions a run has stored a Sentence for, those
+/// that have none now. The run has read again because of an Erasure, which can
+/// have deleted what it stored. A first reading has none to look up.
+async fn keep_stored(
+    tx: &mut crate::Transaction,
+    written: &mut Vec<VersionId>,
+) -> Result<(), Error> {
+    for id in std::mem::take(written) {
+        let version = tx.read_edge_version(id).await?;
+        if version.is_some_and(|v| v.sentence.is_some()) {
+            written.push(id);
+        }
+    }
+    Ok(())
+}
+
 /// The erasure count of `scope`, read first, and then the Edge Versions of
 /// the Scope that have no Sentence, as the Store holds them now, up to the
 /// pass's limit, with the names of their endpoints read at the Version's
-/// start or else at `fallback_time`. It ends `tx`.
+/// start or else at `fallback_time`. `written` loses what an Erasure deleted
+/// ([`keep_stored`]). It ends `tx`.
 async fn gather_in(
     cx: &Context<'_>,
     mut tx: crate::Transaction,
     scope: &Scope,
     fallback_time: jiff::Timestamp,
+    written: &mut Vec<VersionId>,
 ) -> Result<(i64, Vec<Item>), Failure> {
     let erasure_count = tx.erasure_count(scope).await?;
+    keep_stored(&mut tx, written).await?;
     let mut versions: Vec<VersionId> = Vec::new();
     let mut after: Option<GapCursor> = None;
     'pages: loop {
@@ -486,7 +510,8 @@ async fn repair_listed(
     out: &mut Repaired,
 ) -> Result<(), Failure> {
     let tx = to.caller.transaction(to.tenant).await?;
-    let (erasure_count, items) = gather_in(cx, tx, scope, fallback_time).await?;
+    let written = &mut out.written;
+    let (erasure_count, items) = gather_in(cx, tx, scope, fallback_time, written).await?;
     for batch in items.chunks(cx.batch.max(1)) {
         let sentences = match write_batch(cx, batch).await {
             Ok(sentences) => sentences,
