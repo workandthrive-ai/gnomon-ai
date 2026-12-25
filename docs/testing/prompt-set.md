@@ -87,10 +87,10 @@ Set with this ticket, before the first run. A section's score is over its cases.
 | Relation effects (every probe holds as labelled) | at least 0.85 |
 | Replacement cases | 1.00 |
 
-The three relation scores are the relation section's, set with #434 before its first run. A wrong repeat cites a
-new relation on the old Edge and loses what it said, so it has its own tight limit. The replacement
-threshold was set with #636 before its first run. Each of its cases is one rule of ADR-0059, so each
-is to pass.
+The three relation scores are the relation section's, set with #434 before its first run. A wrong
+repeat cites a new relation on the old Edge and loses what it said, so it has its own tight limit.
+The replacement threshold was set with #636 before its first run. Each of its cases is one rule of
+ADR-0059, so each is to pass.
 
 A wrong merge is a mention that went to an existing Node when the label says new, or to another Node.
 A wrong split is a mention that made a new Node when the label names an existing one. The wrong merge
@@ -120,6 +120,12 @@ the relation and replacement sections.
 All six replacement cases passed. In the four that replace the job, the Acme Edge ended and the
 Initech Edge started at exactly 2024-06-01T09:00Z with precision `instant`. In the "now" case and
 the plain statement, both Edges stayed current.
+
+In each of those four, the Edge reply also restated the Acme Edge with an end at the Reference time,
+and the contradiction label was `contradicts_and_ended`. The restated end is enough by itself to end
+the Acme Edge, so this run does not show that the new Edge's start would have ended it alone. It
+does show that the model applied the exception, because the Initech Edge starts at the Reference
+time.
 
 The two scores that are not met have the same values as on 2026-12-04. The five contradiction misses
 are the same cases (`con-05`, `con-06`, `con-07`, `con-08`, `con-20`). The three wrong splits are
