@@ -1239,6 +1239,66 @@ async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries
 }
 
 #[tokio::test]
+async fn erasing_a_scope_removes_the_sentences_other_scopes_hold_of_edges_to_its_nodes() {
+    let w = World::new().await;
+    let h = w.episode_in(HR, at(2024, 1, 1), "hr's").await;
+    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
+    let person = w
+        .node_in(HR, "account", h, json!({ "name": NAME, "plan": "staff" }))
+        .await;
+    let customer = w
+        .node_in(BILLING, "account", b, json!({ "plan": "pro" }))
+        .await;
+    let acme = w
+        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
+        .await;
+    // Both Edges are billing's and only billing's Episode states them. One
+    // joins hr's Node, and has a closed Version beside its current one.
+    let reaching = w
+        .edge_in(BILLING, person, acme, b, json!({ "share": 1 }))
+        .await;
+    w.seeing(ALL_SCOPES)
+        .write_edge(
+            w.tenant,
+            reaching,
+            &Patch::new(b, ValidTime::UNKNOWN, values(json!({ "share": 2 }))),
+        )
+        .await
+        .unwrap();
+    let within = w
+        .edge_in(BILLING, customer, acme, b, json!({ "share": 3 }))
+        .await;
+    let versions = edge_versions(&w, reaching).await;
+    assert_eq!(versions.len(), 2, "one closed and one current");
+    for v in &versions {
+        w.store_sentence_in(BILLING, v.0, &format!("{NAME} owns Acme"))
+            .await;
+    }
+    let kept = edge_versions(&w, within).await[0];
+    w.store_sentence_in(BILLING, kept.0, "a customer owns Acme")
+        .await;
+
+    // The worker of hr cannot see billing.
+    w.erase_scope(HR).await;
+
+    for v in versions {
+        assert_eq!(w.sentence_of(v).await, None);
+    }
+    assert_no_residue(
+        &w.db.admin().await,
+        &Residue {
+            markers: NAME_MARKERS,
+            ..Residue::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        w.sentence_of(kept).await.as_deref(),
+        Some("a customer owns Acme")
+    );
+}
+
+#[tokio::test]
 async fn a_node_an_erasure_would_leave_bare_stays_while_a_summary_that_cites_another_episode_names_it()
  {
     let w = World::new().await;
@@ -1340,7 +1400,15 @@ async fn neighbours() -> Neighbours {
     let y_closed = write_summary(&w, &doomed_summary(SCOPE, y, f, "y before")).await;
     let y_open = write_summary(&w, &doomed_summary(SCOPE, y, f, "y now")).await;
     let y_billing = write_summary(&w, &doomed_summary(BILLING, y, b, "y in billing")).await;
+    // The same of x, the Edge's other end: a closed Summary, an open one and a
+    // Community of its own.
+    let x_closed = write_summary(&w, &doomed_summary(SCOPE, x, f, "x before")).await;
     let x_open = write_summary(&w, &doomed_summary(SCOPE, x, f, "x now")).await;
+    let x_community = write_community(
+        &w,
+        &community(SCOPE, &[x], &format!("{DOOMED} x's group"), &[f], &[]),
+    )
+    .await;
     // z's Community, closed by one that holds y as well, and y's before it.
     let z_closed = write_community(&w, &community(SCOPE, &[z], "z alone", &[f], &[])).await;
     let y_community = write_community(
@@ -1376,7 +1444,9 @@ async fn neighbours() -> Neighbours {
             ("summary", y_billing.0),
             ("community", y_community.0),
             ("community", yz_community.0),
+            ("summary", x_closed.0),
             ("summary", x_open.0),
+            ("community", x_community.0),
         ],
         kept: vec![
             ("summary", z_summary.0),
@@ -1429,7 +1499,7 @@ async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_e
     for erasure in ["node", "edge", "scope"] {
         let n = neighbours().await;
         let w = &n.w;
-        assert_eq!(embedded(w, &n.doomed).await, 6, "each is embedded");
+        assert_eq!(embedded(w, &n.doomed).await, 8, "each is embedded");
         assert_eq!(embedded(w, &n.kept).await, 3, "each is embedded");
 
         match erasure {
@@ -1452,8 +1522,8 @@ async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_e
             }
         }
 
-        // x's own Summary goes with x; an Erasure of the Edge or of hr takes
-        // it because x is an end of the Edge.
+        // x's own texts go with x; an Erasure of the Edge or of hr takes them
+        // because x is an end of the Edge.
         let gone: Vec<String> = n.doomed.iter().map(|(_, id)| id.to_string()).collect();
         let mut markers: Vec<&str> = gone.iter().map(String::as_str).collect();
         markers.push(DOOMED);
@@ -2295,22 +2365,63 @@ async fn named() -> Named {
     }
 }
 
+/// Each Erasure that works on [`named`]'s Scope from inside it, with each
+/// kind of text a write beside it stores.
+fn erasures_and_kinds() -> impl Iterator<Item = (&'static str, &'static str)> {
+    ["episode", "node", "edge"]
+        .into_iter()
+        .flat_map(|erased| ["summary", "community"].map(|kind| (erased, kind)))
+}
+
+/// An Edge from Ada to Acme that the Episode which stays states.
+async fn owned_by_ada(n: &Named) -> EdgeId {
+    n.w.edge(
+        n.ada,
+        n.acme,
+        n.kept,
+        ValidTime::UNKNOWN,
+        json!({ "share": 5 }),
+    )
+    .await
+}
+
+/// Erases the Episode that names Ada, Ada or `edge`, in a transaction that is
+/// not run again.
+async fn erase(
+    eraser: &gnomon::Caller<'_>,
+    n: &Named,
+    erased: &str,
+    edge: EdgeId,
+) -> Result<(), Error> {
+    let mut tx = eraser.transaction(n.w.tenant).await?;
+    match erased {
+        "episode" => drop(tx.erase_episode(n.named).await?),
+        "node" => drop(tx.erase_node(n.ada).await?),
+        _ => drop(tx.erase_edge(edge).await?),
+    }
+    tx.commit().await
+}
+
 /// An Erasure that holds the counts and has not yet taken a Node's lock makes
 /// a write wait at its count, before the write holds a Node's lock. A write
 /// that checked the count after its Node locks would deadlock with it here.
 #[tokio::test]
 async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
-    for kind in ["summary", "community"] {
+    for (erased, kind) in erasures_and_kinds() {
         let n = named().await;
         let w = &n.w;
-        // The Erasure takes the Episode's lock directly after the counts.
-        let holder = w.hold_lock(n.named.0).await;
+        let edge = owned_by_ada(&n).await;
+        let kind = &format!("{erased}, {kind}");
+        // The Erasure takes this lock after the counts.
+        let holder = w
+            .hold_lock(match erased {
+                "episode" => n.named.0,
+                "node" => n.ada.0,
+                _ => edge.0,
+            })
+            .await;
         let eraser = w.caller();
-        let mut erasing = Box::pin(async {
-            let mut tx = eraser.transaction(w.tenant).await?;
-            tx.erase_episode(n.named).await?;
-            tx.commit().await
-        });
+        let mut erasing = Box::pin(erase(&eraser, &n, erased, edge));
         tokio::select! {
             done = &mut erasing => panic!("{kind}: the Erasure did not wait: {done:?}"),
             () = w.until_waiting(1) => {}
@@ -2320,7 +2431,7 @@ async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
         let read = w.count_of(&Scope::new(SCOPE)).await;
         let mut writing = Box::pin(async {
             let mut tx = writer.transaction(w.tenant).await?;
-            if kind == "summary" {
+            if kind.ends_with("summary") {
                 let new = summary(SCOPE, n.ada, "Ada is a customer.", &[n.kept]);
                 tx.write_summary(&new, read, read).await?;
             } else {
@@ -2346,9 +2457,10 @@ async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
 /// the Erasure reads what to remove, and so is removed with it.
 #[tokio::test]
 async fn an_erasure_waits_for_a_running_write_and_removes_what_it_stored() {
-    for kind in ["summary", "community"] {
+    for (erased, kind) in erasures_and_kinds() {
         let n = named().await;
         let w = &n.w;
+        let edge = owned_by_ada(&n).await;
         let read = w.count_of(&Scope::new(SCOPE)).await;
         let writer = w.caller();
         let mut writing = writer.transaction(w.tenant).await.unwrap();
@@ -2361,16 +2473,19 @@ async fn an_erasure_waits_for_a_running_write_and_removes_what_it_stored() {
         }
 
         let eraser = w.caller();
-        let mut erasing = Box::pin(eraser.erase_episode(w.tenant, n.named));
+        let mut erasing = Box::pin(erase(&eraser, &n, erased, edge));
         tokio::select! {
-            done = &mut erasing => panic!("{kind}: the Erasure did not wait: {done:?}"),
+            done = &mut erasing => {
+                panic!("{erased}, {kind}: the Erasure did not wait: {done:?}")
+            }
             () = w.until_waiting(1) => {}
         }
         writing.commit().await.unwrap();
         erasing.await.unwrap();
 
-        assert_eq!(derived_rows(w).await, 0, "{kind}");
-        assert_eq!(w.count_of(&Scope::new(SCOPE)).await, read + 1, "{kind}");
+        assert_eq!(derived_rows(w).await, 0, "{erased}, {kind}");
+        let advanced = w.count_of(&Scope::new(SCOPE)).await;
+        assert_eq!(advanced, read + 1, "{erased}, {kind}");
     }
 }
 
