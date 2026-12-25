@@ -2408,3 +2408,31 @@ async fn a_group_of_communities_does_not_deadlock_with_an_erasure_of_a_later_mem
     assert_eq!(current_communities(w, n.acme).await.len(), 1);
     assert_eq!(current_communities(w, n.ada).await.len(), 0);
 }
+
+/// The Node's count is checked only for a Node the caller sees, so a write of
+/// any other is refused as invalid whatever count it names, and says nothing
+/// of an Erasure.
+#[tokio::test]
+async fn a_summary_of_a_node_the_caller_cannot_see_is_refused_as_invalid_whatever_its_count() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let theirs = w.episode_in(HR, at(2024, 1, 2), "hr").await;
+    let unseen = w
+        .node_in(HR, "account", theirs, json!({ "plan": "pro" }))
+        .await;
+
+    for (node, what) in [
+        (unseen, "a Node of another Scope"),
+        (NodeId(uuid::Uuid::nil()), "no Node"),
+    ] {
+        let refused = w
+            .caller()
+            .write_summary(w.tenant, &summary(SCOPE, node, "Unseen", &[ep]), 0, 7)
+            .await;
+
+        assert!(
+            matches!(refused, Err(Error::InvalidWrite(_))),
+            "{what}: {refused:?}"
+        );
+    }
+}
