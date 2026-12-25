@@ -819,3 +819,31 @@ async fn erase_episode_waits_for_a_running_sentence_write_and_removes_what_it_st
             .await,
     );
 }
+
+#[tokio::test]
+async fn a_caller_of_two_scopes_reads_and_writes_by_each_scopes_own_count() {
+    let w = World::new().await;
+    let (_, version) = owned(&w).await;
+    let e = w.episode(at(2024, 3, 1), None).await;
+    let lonely = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    w.erase_node(lonely).await;
+    w.erase_scope("billing").await;
+    w.erase_scope("billing").await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+
+    for (scope, count) in [(SCOPE, 1), ("billing", 2)] {
+        let read = both.erasure_count(w.tenant, &Scope::new(scope)).await;
+        assert_eq!(read.unwrap(), count, "{scope}");
+    }
+
+    // The Version is of support, so support's count writes it.
+    assert_count_moved(
+        both.store_sentence(w.tenant, version, "Ada owns Acme", 2)
+            .await,
+    );
+    both.store_sentence(w.tenant, version, "Ada owns Acme", 1)
+        .await
+        .unwrap();
+}
