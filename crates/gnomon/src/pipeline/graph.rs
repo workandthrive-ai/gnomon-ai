@@ -172,7 +172,11 @@ const VALID_TIME_RULES: &str = "For each Edge also give valid_from and valid_to,
     detail the Episode does not state. Give precision unknown and an empty value for a bound the \
     Episode does not state. valid_to is the first moment the Edge no longer holds. State no time \
     the Episode does not state, and do not use the Reference time as a start unless the Episode \
-    says the Edge began then.";
+    says the Edge began then. Exception: when the Episode says a new Edge replaces an earlier \
+    one, with words such as \"moved\", \"switched\", \"no longer\" or \"left\", but gives no date, \
+    the change holds at the Reference time, so give the Reference time as the start of the new \
+    Edge with precision instant. Words such as \"now\" or \"started\" alone do not say an earlier \
+    Edge ended.";
 
 /// A Kind of the Ontology with what the model is told about it.
 pub(super) struct Described {

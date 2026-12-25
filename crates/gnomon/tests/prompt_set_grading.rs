@@ -6,7 +6,8 @@
 mod grade;
 
 use grade::{
-    Bound, ContradictionRecord, Record, RelationRecord, ResolutionRecord, ValidTimeRecord,
+    Bound, ContradictionRecord, Record, RelationRecord, ReplacementRecord, ResolutionRecord,
+    ValidTimeRecord,
 };
 
 fn bound(at: &str, precision: &str) -> Option<Bound> {
@@ -152,6 +153,81 @@ fn a_wrong_repeat_and_a_wrong_split_of_a_relation_are_counted_apart() {
     assert_eq!(s.effects_ok, 2);
 }
 
+const REFERENCE: &str = "2024-06-01T09:00:00Z";
+
+/// A trial in which the older Edge ends and the new one starts at the
+/// Reference time.
+fn replaced() -> ReplacementRecord {
+    ReplacementRecord {
+        id: "c".into(),
+        ends: true,
+        reference_time: REFERENCE.into(),
+        old_to: bound(REFERENCE, "instant"),
+        new_from: bound(REFERENCE, "instant"),
+        old_holds: false,
+        new_holds: true,
+    }
+}
+
+/// A trial in which both Edges stay current.
+fn both_current() -> ReplacementRecord {
+    ReplacementRecord {
+        ends: false,
+        old_to: None,
+        new_from: None,
+        old_holds: true,
+        ..replaced()
+    }
+}
+
+#[test]
+fn a_replacement_passes_only_at_exactly_the_reference_time() {
+    let at_midnight = bound("2024-06-01T00:00:00Z", "day");
+    let records = [
+        replaced(),
+        ReplacementRecord {
+            old_to: at_midnight.clone(),
+            ..replaced()
+        },
+        ReplacementRecord {
+            new_from: at_midnight,
+            ..replaced()
+        },
+        ReplacementRecord {
+            new_from: bound(REFERENCE, "day"),
+            ..replaced()
+        },
+        ReplacementRecord {
+            old_holds: true,
+            ..replaced()
+        },
+        ReplacementRecord {
+            new_holds: false,
+            ..replaced()
+        },
+    ];
+    let s = grade::score_replacement(&records);
+    assert_eq!((s.passed, s.total), (1, 6));
+}
+
+#[test]
+fn a_statement_that_replaces_nothing_passes_only_with_both_edges_current() {
+    let records = [
+        both_current(),
+        ReplacementRecord {
+            old_to: bound(REFERENCE, "instant"),
+            old_holds: false,
+            ..both_current()
+        },
+        ReplacementRecord {
+            new_holds: false,
+            ..both_current()
+        },
+    ];
+    let s = grade::score_replacement(&records);
+    assert_eq!((s.passed, s.total), (1, 3));
+}
+
 #[test]
 fn a_run_passes_only_when_every_threshold_is_met() {
     let t = grade::Thresholds {
@@ -164,12 +240,14 @@ fn a_run_passes_only_when_every_threshold_is_met() {
         relation: 0.8,
         max_wrong_repeat_rate: 0.1,
         relation_effects: 0.8,
+        replacement: 1.0,
     };
     let good = vec![
         Record::ValidTime(vt(None, None, None, None)),
         Record::Resolution(res("a", "n1", "n1")),
         Record::Contradiction(con("a", "unrelated", "unrelated", true)),
         Record::Relation(rel("repeat", "repeat", true)),
+        Record::Replacement(replaced()),
     ];
     let verdict = grade::verdict(&good, &t);
     assert!(verdict.iter().all(|v| v.met), "{verdict:?}");
@@ -190,6 +268,18 @@ fn a_run_passes_only_when_every_threshold_is_met() {
         verdict
             .iter()
             .any(|v| v.name == "wrong_repeat_rate" && !v.met)
+    );
+
+    let mut bad = good.clone();
+    bad.push(Record::Replacement(ReplacementRecord {
+        old_holds: true,
+        ..replaced()
+    }));
+    let verdict = grade::verdict(&bad, &t);
+    assert!(
+        verdict
+            .iter()
+            .any(|v| v.name == "replacement_cases" && !v.met)
     );
 }
 
@@ -215,6 +305,7 @@ fn the_case_files_are_well_formed() {
         .chain(c.resolution.iter().map(|c| c.id.as_str()))
         .chain(c.contradiction.iter().map(|c| c.id.as_str()))
         .chain(c.relation.iter().map(|c| c.id.as_str()))
+        .chain(c.replacement.iter().map(|c| c.id.as_str()))
         .collect();
     let n = ids.len();
     ids.sort();
@@ -244,4 +335,24 @@ fn the_case_files_are_well_formed() {
         let verb = format!(" {} ", case.seeded.verb);
         assert!(!case.text.contains(&verb), "{}", case.id);
     }
+    // One case for each replacement word of ADR-0059 that ends the older
+    // Edge, and "now" alone and a plain statement that end nothing.
+    let ending: Vec<&str> = c
+        .replacement
+        .iter()
+        .filter(|c| c.ends)
+        .map(|c| c.text.as_str())
+        .collect();
+    assert_eq!(ending.len(), 4);
+    for word in ["moved", "switched", "no longer", "left"] {
+        assert!(ending.iter().any(|t| t.contains(word)), "{word}");
+    }
+    let current: Vec<&str> = c
+        .replacement
+        .iter()
+        .filter(|c| !c.ends)
+        .map(|c| c.text.as_str())
+        .collect();
+    assert_eq!(current.len(), 2);
+    assert!(current.iter().any(|t| t.contains(" now")));
 }

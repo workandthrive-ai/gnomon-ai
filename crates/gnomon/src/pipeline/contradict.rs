@@ -15,7 +15,10 @@
 //! The rules for Valid time, with `T` the new Edge's start, `F` the start of
 //! the candidate's Version at the Reference time and `E` its end:
 //!
-//! - A new Edge with an unknown start closes nothing, whatever the label.
+//! - A new Edge with an unknown start closes nothing, whatever the label. A
+//!   change the Episode states no time for is not one of these when it says
+//!   the new Edge replaces an earlier one ("moved", "switched", "no longer",
+//!   "left"): Extraction then gives the Reference time as `T` (ADR-0059).
 //! - `contradicts_and_ended` is an End of validity of the candidate at `T`.
 //!   When `T` is before `F`, the new Edge is the older Edge. The candidate
 //!   keeps its Version, and the new Edge ends at `F` unless it ends sooner.

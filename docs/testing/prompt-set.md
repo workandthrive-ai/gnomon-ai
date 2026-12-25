@@ -2,8 +2,8 @@
 
 The prompt set (#47) measures whether the Pipeline's prompts work, which the recorded tests cannot.
 It runs hand-labelled cases through the real Pipeline against live models on OpenRouter and scores
-four things: Valid-time bounds and precision, Resolution decisions, contradiction labels and whether
-a statement repeats a root Edge. It is
+five things: Valid-time bounds and precision, Resolution decisions, contradiction labels, whether
+a statement repeats a root Edge and whether it replaces one. It is
 on demand and never runs in `cargo test` or in CI.
 
 | File | What it is |
@@ -12,8 +12,8 @@ on demand and never runs in `cargo test` or in CI.
 | `crates/gnomon/tests/prompt_set/grade.rs` | The records, the scores and the thresholds. No model, no database. |
 | `crates/gnomon/tests/prompt_set_grading.rs` | The offline tests of the grading code, and a check that the case files are well formed. They run in `cargo test`. |
 | `crates/gnomon/tests/prompt_set/cases/*.json` | The hand-labelled cases. |
-| `scripts/prompt-set.sh` | Reads the key from a file inside the script's own shell, runs the four sections and the report. |
-| `docs/prompt-set/runs/<date>/` | A recorded run: `valid_time.jsonl`, `resolution.jsonl`, `contradiction.jsonl`, `relation.jsonl`, `calls.jsonl` and `report.md`. The runs so far predate the relation section. |
+| `scripts/prompt-set.sh` | Reads the key from a file inside the script's own shell, runs the five sections and the report. |
+| `docs/prompt-set/runs/<date>/` | A recorded run: `valid_time.jsonl`, `resolution.jsonl`, `contradiction.jsonl`, `relation.jsonl`, `replacement.jsonl`, `calls.jsonl` and `report.md`. The runs before 2026-12-25 predate the last two sections. |
 
 The shape follows prototype 3 (`prototype/llm-formatters`): one run script that appends a record per
 case and skips a case it already holds, one grading step over the records, usage and cost taken from
@@ -58,7 +58,15 @@ All people, companies and cities are made up. The Ontology is three Node Kinds (
   holds the seeded verb, so the model and not the code decides. The cases cover paraphrases, the same
   relation from the other side, endings, other relations between the same two, the same words the
   other way round and a changed relation with a date. Probes check whether the seeded Edge still
-  holds. No run has been recorded for this section.
+  holds.
+
+- Replacement (6 cases, `replacement.json`, #636): a seeded root Edge "Ana works at Acme." with no
+  start, then an Episode at 2024-06-01T09:00Z about Ana and Initech, run with no registered Kinds.
+  Four cases say the job was replaced and give no date, one for each of "moved", "switched", "no
+  longer" and "left". They pass when the Acme Edge ends and the Initech Edge starts at exactly the
+  Reference time, with precision `instant`, and a day later only the Initech Edge holds. "Ana works
+  at Initech now." and "Ana works at Initech." replace nothing. They pass when both Edges hold a day
+  later and the Acme Edge has no end (ADR-0059).
 
 The labels are one author's judgement and need a maintainer's review.
 
@@ -77,13 +85,50 @@ Set with this ticket, before the first run. A section's score is over its cases.
 | Relation decisions (`repeat` or `new`) | at least 0.90 |
 | Wrong repeats, as a share of cases | at most 0.05 |
 | Relation effects (every probe holds as labelled) | at least 0.85 |
+| Replacement cases | 1.00 |
 
-The last three are the relation section's, set with #434 before its first run. A wrong repeat cites a
-new relation on the old Edge and loses what it said, so it has its own tight limit.
+The three relation scores are the relation section's, set with #434 before its first run. A wrong repeat cites a
+new relation on the old Edge and loses what it said, so it has its own tight limit. The replacement
+threshold was set with #636 before its first run. Each of its cases is one rule of ADR-0059, so each
+is to pass.
 
 A wrong merge is a mention that went to an existing Node when the label says new, or to another Node.
 A wrong split is a mention that made a new Node when the label names an existing one. The wrong merge
 is the costly error (ADR-0012), so it has its own tight limit.
+
+## The latest recorded run, 2026-12-25
+
+Recorded for #636, which added the replacement exception to the Edge prompt's Valid time rules
+(ADR-0059) and the replacement section. It is kept in `docs/prompt-set/runs/2026-12-25/`, with the
+same models and embedder as the run of 2026-12-04, one trial for each case. It ran one section at a
+time. Its cost, as OpenRouter reports it, was US$0.65 (374 calls). It is the first recorded run of
+the relation and replacement sections.
+
+| Score | Value | Threshold | Met |
+|---|---|---|---|
+| Valid-time bounds | 1.000 (52 of 52) | 0.90 | yes |
+| Valid-time precisions | 1.000 (52 of 52) | 0.90 | yes |
+| Resolution decisions | 0.880 (22 of 25) | 0.90 | **no** |
+| Wrong merges | 0.000 (0 of 25) | at most 0.05 | yes |
+| Contradiction labels | 0.800 (20 of 25) | 0.85 | **no** |
+| Contradiction effects | 0.920 (23 of 25) | 0.85 | yes |
+| Relation decisions | 1.000 (24 of 24) | 0.90 | yes |
+| Wrong repeats | 0.000 (0 of 24) | at most 0.05 | yes |
+| Relation effects | 1.000 (24 of 24) | 0.85 | yes |
+| Replacement cases | 1.000 (6 of 6) | 1.00 | yes |
+
+All six replacement cases passed. In the four that replace the job, the Acme Edge ended and the
+Initech Edge started at exactly 2024-06-01T09:00Z with precision `instant`. In the "now" case and
+the plain statement, both Edges stayed current.
+
+The two scores that are not met have the same values as on 2026-12-04. The five contradiction misses
+are the same cases (`con-05`, `con-06`, `con-07`, `con-08`, `con-20`). The three wrong splits are
+`res-09`, `res-18` and `res-23`, where on 2026-12-04 they were `res-07`, `res-09` and `res-11`. All
+three reached a judgement call.
+
+A case whose model call fails is still recorded, as a failure, and is skipped on the next run. Check
+`calls.jsonl` and the report before keeping a run. Two earlier attempts on this day were dropped
+because OpenRouter answered 402 (payment required) partway through.
 
 ## The recorded run, 2026-12-03
 

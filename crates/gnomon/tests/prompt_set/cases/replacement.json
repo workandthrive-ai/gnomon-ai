@@ -1,0 +1,80 @@
+[
+ {
+  "id": "rp-01",
+  "reference_time": "2024-06-01T09:00:00Z",
+  "seeded": {
+   "source": "Ana",
+   "verb": "works at",
+   "target": "Acme",
+   "sentence": "Ana works at Acme.",
+   "from": null
+  },
+  "text": "Ana moved from Acme to Initech.",
+  "ends": true
+ },
+ {
+  "id": "rp-02",
+  "reference_time": "2024-06-01T09:00:00Z",
+  "seeded": {
+   "source": "Ana",
+   "verb": "works at",
+   "target": "Acme",
+   "sentence": "Ana works at Acme.",
+   "from": null
+  },
+  "text": "Ana switched from Acme to Initech.",
+  "ends": true
+ },
+ {
+  "id": "rp-03",
+  "reference_time": "2024-06-01T09:00:00Z",
+  "seeded": {
+   "source": "Ana",
+   "verb": "works at",
+   "target": "Acme",
+   "sentence": "Ana works at Acme.",
+   "from": null
+  },
+  "text": "Ana no longer works at Acme. She works at Initech.",
+  "ends": true
+ },
+ {
+  "id": "rp-04",
+  "reference_time": "2024-06-01T09:00:00Z",
+  "seeded": {
+   "source": "Ana",
+   "verb": "works at",
+   "target": "Acme",
+   "sentence": "Ana works at Acme.",
+   "from": null
+  },
+  "text": "Ana left Acme for Initech.",
+  "ends": true
+ },
+ {
+  "id": "rp-05",
+  "reference_time": "2024-06-01T09:00:00Z",
+  "seeded": {
+   "source": "Ana",
+   "verb": "works at",
+   "target": "Acme",
+   "sentence": "Ana works at Acme.",
+   "from": null
+  },
+  "text": "Ana works at Initech now.",
+  "ends": false
+ },
+ {
+  "id": "rp-06",
+  "reference_time": "2024-06-01T09:00:00Z",
+  "seeded": {
+   "source": "Ana",
+   "verb": "works at",
+   "target": "Acme",
+   "sentence": "Ana works at Acme.",
+   "from": null
+  },
+  "text": "Ana works at Initech.",
+  "ends": false
+ }
+]
