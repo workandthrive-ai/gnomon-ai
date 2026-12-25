@@ -1016,6 +1016,13 @@ reason = "Equivalent: the gap failure is read by its Version's ID, unique from g
 [[accepted]]
 function = "gnomon.list_gaps"
 operator = "drop term"
+original = "e.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Edge is read by the Version's edge ID, unique from gnomon.uuid_v7(), and the caller's policy on edge repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.list_gaps"
+operator = "drop term"
 original = "n.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policies on node_name and node repeat the Tenant term (#200)."
@@ -1237,6 +1244,13 @@ operator = "drop term"
 original = "f.scope = v.scope"
 replacement = "true"
 reason = "Equivalent: the gap failure is read by its Version's ID, unique from gnomon.uuid_v7(), and its foreign key carries the Version's Scope."
+
+[[accepted]]
+function = "gnomon.list_episode_gaps"
+operator = "drop term"
+original = "e.tenant_id = v.tenant_id"
+replacement = "true"
+reason = "Equivalent: the Edge is read by the Version's edge ID, unique from gnomon.uuid_v7(), and the caller's policy on edge repeats the Tenant term."
 
 [[accepted]]
 function = "gnomon.list_episode_gaps"

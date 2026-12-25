@@ -13,8 +13,9 @@ mod support;
 use std::collections::HashSet;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, Caller, CommunityId, DerivedCitation, EpisodeId, Gap,
-    GapPage, NewCommunity, NewSummary, NodeId, Precision, Scope, ValidTime, VersionId,
+    AsOf, Bound, BoundSide, BoundStatement, Caller, CommunityId, DerivedCitation, Direction,
+    EpisodeId, Gap, GapPage, NewCommunity, NewEdge, NewSummary, NodeId, Patch, Precision, Scope,
+    Traversal, ValidTime, VersionId,
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
@@ -1272,5 +1273,91 @@ async fn an_episodes_gaps_are_those_of_the_versions_it_cites_and_no_others() {
     assert_eq!(
         refused.sqlstate(),
         Some(tokio_postgres::error::SqlState::INVALID_PARAMETER_VALUE.code())
+    );
+}
+
+#[tokio::test]
+async fn a_different_from_edge_with_no_sentence_is_listed_by_neither_listing() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    let acme = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let joined = async |kind: &str| {
+        w.caller()
+            .create_edge(
+                &NewEdge {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: kind.into(),
+                    source: ada,
+                    target: acme,
+                },
+                &Patch::new(f, ValidTime::UNKNOWN, serde_json::Map::new()),
+            )
+            .await
+            .unwrap()
+            .0
+    };
+    // The oldest of the three Versions, so it would fill a page of one, or a
+    // limit of one, if it were listed and then dropped.
+    let differs = joined("different_from").await;
+    let mut listed = Vec::new();
+    for edge in [joined("same_as").await, joined("owns").await] {
+        let version = w.current_edge_version(edge, at(2024, 6, 1)).await;
+        listed.push(Gap::Sentence { version, edge });
+    }
+
+    for limit in [1, 100] {
+        let page = w
+            .caller()
+            .list_gaps(w.tenant, &Scope::new(SCOPE), None, limit)
+            .await
+            .unwrap();
+        let episode = w
+            .caller()
+            .list_episode_gaps(w.tenant, &Scope::new(SCOPE), f, limit)
+            .await
+            .unwrap();
+        let want = &listed[..listed.len().min(limit as usize)];
+        for got in [page.gaps, episode] {
+            let sentences: Vec<Gap> = got
+                .into_iter()
+                .filter(|g| matches!(g, Gap::Sentence { .. }))
+                .collect();
+            assert_eq!(sentences, want, "limit {limit}");
+        }
+    }
+
+    // A caller still reads and traverses the Edge.
+    let read = w
+        .caller()
+        .read_edge(w.tenant, differs, AsOf::current(at(2024, 6, 1)))
+        .await
+        .unwrap()
+        .expect("the Edge holds");
+    assert_eq!(
+        (read.kind.as_str(), read.sentence),
+        ("different_from", None)
+    );
+    let steps = w
+        .caller()
+        .traverse(
+            w.tenant,
+            ada,
+            AsOf::current(at(2024, 6, 1)),
+            &Traversal {
+                direction: Direction::Both,
+                kinds: vec!["different_from".into()],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        steps.iter().map(|s| s.edge.edge).collect::<Vec<_>>(),
+        vec![differs]
     );
 }

@@ -566,9 +566,15 @@
 -- the rows the caller sees, and names one Scope of the caller's. The kinds,
 -- in the order they are listed:
 --
---   sentence    An Edge Version, open or closed, with no Sentence. A Search
---               at a past known-at instant reaches closed Versions, so they
---               are repaired too.
+--   sentence    An Edge Version, open or closed, with no Sentence, of any
+--               Edge Kind but `different_from`, whose Edges get none
+--               (ADR-0012). A Search at a past known-at instant reaches
+--               closed Versions, so they are repaired too. The Edge is read
+--               by a plain `not exists`, not a fenced lookup, so the planner
+--               reads it after the Sentence. For a page of 200 over 100,000
+--               Edge Versions, 1,000 without a Sentence, that was 399 Edges
+--               by primary key in 47 ms. With `offset 0` inside it, it read
+--               the Edge of every Version walked: 39,911 in 157 ms.
 --   embedding   A text of the Scope with no bits, listed once however many
 --               rows have it, with its hash and the text itself. It is the
 --               text to embed of a search text, open or closed, or a current
@@ -3009,6 +3015,9 @@ create function gnomon.list_gaps(
              and not exists (select from gnomon.gap_failure f
                              where f.tenant_id = v.tenant_id and f.scope = v.scope
                                and f.version_id = v.id)
+             and not exists (select from gnomon.edge e
+                             where e.tenant_id = v.tenant_id and e.id = v.edge_id
+                               and e.kind = 'different_from')
              and (v_after < 1 or v_after = 1 and v.id > v_id)
            order by v.id
            limit p_limit)
@@ -3167,6 +3176,9 @@ create function gnomon.list_episode_gaps(
              and not exists (select from gnomon.gap_failure f
                              where f.tenant_id = v.tenant_id and f.scope = v.scope
                                and f.version_id = v.id)
+             and not exists (select from gnomon.edge e
+                             where e.tenant_id = v.tenant_id and e.id = v.edge_id
+                               and e.kind = 'different_from')
            order by v.id
            limit p_limit)
           union all

@@ -61,7 +61,9 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
 - `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them
   is a missing embedding, which has its text and the hash of that text and no ID. Each kind is
   listed until it is repaired. An Edge Version without a Sentence is listed for that alone, then the
-  Sentence's missing embedding. A Node Version's text and its names and Aliases are listed, as one
+  Sentence's missing embedding. A `different_from` Edge with no Sentence is listed for none by
+  either listing, takes no place on a page or under a limit, and is still read and traversed
+  (ADR-0012). A Node Version's text and its names and Aliases are listed, as one
   gap where they are the same text. A rename lists the new text and not the name it replaced, whose
   embedding may still be stored. A Node with a current Version and no current Summary is listed,
   then the Summary's missing embedding, and a Community's. A closed row keeps its embedding, and one

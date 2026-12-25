@@ -1109,3 +1109,49 @@ async fn it_repairs_a_version_a_consumer_wrote_straight_to_the_store() {
     assert!(hit[0].content.contains("Zelda"));
     assert!(gaps(&w).await.is_empty());
 }
+
+#[tokio::test]
+async fn it_writes_no_sentence_for_a_different_from_edge() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let ada = account(&w, ep, "Ada").await;
+    let adah = account(&w, ep, "Adah").await;
+    let edge = w
+        .caller()
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "different_from".into(),
+                source: ada,
+                target: adah,
+            },
+            &Patch::new(ep, ValidTime::UNKNOWN, values(json!({}))),
+        )
+        .await
+        .unwrap()
+        .0;
+    let rig = Rig::new();
+    let p = rig.pipeline();
+
+    maintain(&p, &w).await;
+
+    assert!(!rig.events().contains(&"sentence"), "{:?}", rig.events());
+    let read = w
+        .caller()
+        .read_edge(w.tenant, edge, AsOf::current(now()))
+        .await
+        .unwrap()
+        .expect("the Edge holds");
+    assert_eq!(read.sentence, None);
+    // The Edge gets no Sentence, so no Summary waits for one.
+    for node in [ada, adah] {
+        let written = w
+            .caller()
+            .read_summaries(w.tenant, node, AsOf::current(now()))
+            .await
+            .unwrap();
+        assert_eq!(written.len(), 1, "{written:?}");
+    }
+    assert!(gaps(&w).await.is_empty());
+}

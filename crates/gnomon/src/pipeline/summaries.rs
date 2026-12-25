@@ -24,7 +24,9 @@
 //!   configured minimum. A Summary that cites an Episode that no longer
 //!   exists, or that is retracted, is stale whatever the count.
 //! - An Edge that holds and has no Sentence yet puts the Node off until the
-//!   Sentence stage has written it, so a Summary never leaves an Edge out.
+//!   Sentence stage has written it, so a Summary never leaves such an Edge
+//!   out. A `different_from` Edge gets no Sentence (ADR-0012), so one without
+//!   is left out, and nothing waits for it.
 //!
 //! Writing a Summary has no stage record, because no Episode owns it, so the
 //! refresh returns the usage of its model calls instead.
@@ -41,8 +43,9 @@ use super::usage::Metered;
 use super::{Pipeline, Timing};
 use crate::model::{Call, ChatRequest, ModelError};
 use crate::{
-    AsOf, Caller, DerivedCitation, EdgeVersion, EpisodeId, Error, Gap, GapCursor, NewSummary,
-    NodeId, NodeVersion, Scope, StageUsage, Summary, SummaryId, TenantId, Traversal, VersionId,
+    AsOf, Caller, DIFFERENT_FROM_KIND, DerivedCitation, EdgeVersion, EpisodeId, Error, Gap,
+    GapCursor, NewSummary, NodeId, NodeVersion, Scope, StageUsage, Summary, SummaryId, TenantId,
+    Traversal, VersionId,
 };
 
 /// The most Edges whose Sentences one Summary is written from. The most
@@ -333,6 +336,7 @@ async fn summary_inputs(
         .into_iter()
         .map(|s| s.edge)
         .filter(|e| e.scope == *scope)
+        .filter(|e| e.kind != DIFFERENT_FROM_KIND || e.sentence.is_some())
         .collect();
     edges.sort_by_key(|e| e.id.0);
     edges.dedup_by_key(|e| e.id);

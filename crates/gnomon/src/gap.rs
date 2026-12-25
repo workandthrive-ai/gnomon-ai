@@ -2,8 +2,9 @@
 //!
 //! For one Scope, the Store lists what the Pipeline has still to write: the
 //! Edge Versions without a Sentence, the texts without an embedding, and the
-//! Nodes and Communities without a current Summary. A Sentence is held per
-//! Edge Version, so a Refinement or an Erasure that recomputes an Edge
+//! Nodes and Communities without a current Summary. A `different_from` Edge
+//! gets no Sentence, so it is listed for none (ADR-0012). A Sentence is held
+//! per Edge Version, so a Refinement or an Erasure that recomputes an Edge
 //! Version leaves that Version with no Sentence, and it is listed again. A
 //! text whose embedding the Scope already has is attached to it when the
 //! text is written, so a repeated text is not a gap.

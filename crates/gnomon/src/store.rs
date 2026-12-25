@@ -1324,7 +1324,7 @@ impl Caller<'_> {
     }
 
     /// The gaps of the Versions `episode` cites in `scope`: the Edge Versions
-    /// with no Sentence, then the texts of those Versions that have no
+    /// with no Sentence, but those of `different_from` Edges, then the texts of those Versions that have no
     /// embedding, at most `limit` of each kind. The Pipeline's Sentence and
     /// embeddings stages repair these, so a backlog elsewhere in the Scope
     /// costs an `add_episode` call nothing. An Edge stated with no property
