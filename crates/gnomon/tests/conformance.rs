@@ -389,6 +389,19 @@ async fn a_step_with_the_span_of_another_surface_fails() {
     check_step(&[("search", "http")]).await;
 }
 
+/// Under `cargo test` the tests of a binary share the capture, so a step
+/// counts only the spans of its own thread.
+#[tokio::test]
+async fn a_span_of_another_thread_is_not_the_step_s() {
+    Capture::install();
+    std::thread::spawn(|| {
+        tracing::info_span!(target: "gnomon::operation", "a call", operation = "search");
+    })
+    .join()
+    .unwrap();
+    check_step(&[("search", "rust")]).await;
+}
+
 /// The capture takes what the server's filter takes: a dependency's event is
 /// checked once its target is let in, and is not captured before.
 #[test]
