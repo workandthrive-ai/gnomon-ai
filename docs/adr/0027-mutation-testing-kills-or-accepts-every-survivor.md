@@ -10,13 +10,17 @@ The suite is checked by mutation testing: a tool changes the code in one small w
 
 The crates `gnomon`, `gnomon-server` and `gnomon-model` are mutated, with the SQL in `crates/gnomon/migrations`. The bindings `gnomon-node` and `gnomon-python` are not, because their code mostly converts types and the conformance suite runs the same cases through every surface. `gnomon-conformance` is test tooling and is not mutated.
 
+## When a ticket runs it
+
+A ticket runs mutation testing on its changes only when it changes `crates/gnomon/src/auth`, `crates/gnomon/src/transaction/mod.rs`, `0005_erasure.sql` or `0006_grants.sql`. The `[[evidence]]` rule in `.claude/factory.toml` holds the list. In these files a missed bug can leak across a Tenant or Scope, or keep data that a caller erased. Everywhere else a ticket keeps only its named mutation, and no module sweep is owed. Until 26 December 2026 the rule covered all of `gnomon` and `gnomon-server`. From 16 to 26 December, tests and the reference model grew by about 29,900 lines and product code by about 4,000. The cost is that some weak tests outside these files go unnoticed.
+
 ## A survivor is killed or accepted
 
-A module's mutation sweep is done when no survivor is left unaddressed. The score is reported and never gated on. A score target would treat a missed security check like a missed `Debug` impl, and it invites tests written to raise the number.
+This applies to a run that is made, whether a ticket's, a labelled pull request's or a sweep's. A module's mutation sweep is done when no survivor is left unaddressed. The score is reported and never gated on. A score target would treat a missed security check like a missed `Debug` impl, and it invites tests written to raise the number.
 
 An accepted Rust survivor is an `exclude_re` entry in `.cargo/mutants.toml`, written precisely to its function and operator, with a comment giving the reason. `#[mutants::skip]`, with a reason, is used only on a function whose every mutant is equivalent. An accepted SQL survivor is an entry in `.cargo/sql-mutants.toml` that names the function, the operator and the exact text being mutated, never a line number, with the reason. When code changes so that an entry no longer matches, the mutant comes back and is looked at again, rather than staying hidden.
 
-A survivor is never filed as an issue. It is killed or accepted in the change that found it. A defect it points to is filed only under the rule in `docs/agents/orchestration.md` (*Follow-ups*), which asks that a consumer's call can reach it.
+A survivor is never filed as an issue. It is killed or accepted in the change that found it. A defect it points to is filed only under the rule in `docs/agents/orchestration.md` (*Follow-ups*), which asks for a run through public Operations that shows it.
 
 A mutant is accepted only when no test can tell it apart from the original: an equivalent mutant, such as dropping a Tenant predicate that row-level security repeats, or a comparison that differs only at an exact instant of the clock. A survivor that guards a security property is killed even when that needs a seam, such as control of the clock.
 
@@ -40,9 +44,9 @@ Since #226 the script writes each mutant into a copy of the files, which the tes
 
 Module sweeps run on the developer's machine, worked ticket by ticket by worker agents, with `TMPDIR` under `target/`. `cargo-mutants` builds a copy of the tree for each parallel job, and those copies filled the user's quota in `/tmp` during the pilot.
 
-CI runs `cargo mutants --in-diff` on each pull request as a fifth job, choosing tests from the committed map. It is advisory. It runs as a matrix of shards (#607), and each shard reports its survivors in its own job summary. It becomes a required check when two things are true: every module sweep is done, and over 15 pull requests the job's 95th percentile time stayed under 20 minutes with no timeout. Before the sweeps are done, a required job would make a pull request that touches a module not yet swept clean up survivors it did not create.
+CI runs `cargo mutants --in-diff` on a pull request that has the `mutants` label, choosing tests from the committed map. It is advisory. It runs as a matrix of shards (#607), and each shard reports its survivors in its own job summary. It is not planned to become a required check, because it runs only on request. It ran on every pull request until 26 December 2026.
 
-The ticket brief keeps its named mutation (`docs/agents/orchestration.md`). The named mutation shows that the ticket's test kills the bug the ticket described, which no tool can infer, and `--in-diff` shows that the rest of the diff is covered. A ticket's closing comment reports both.
+The ticket brief keeps its named mutation (`docs/agents/orchestration.md`). The named mutation shows that the ticket's test kills the bug the ticket described, which no tool can infer, and `--in-diff` shows that the rest of the diff is covered. A ticket's closing comment reports the first, and the second when the ticket changes one of the files above.
 
 ## Considered options
 

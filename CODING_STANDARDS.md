@@ -2,6 +2,16 @@
 
 Code review applies these rules. A rule that a formatter, a lint or a test can check belongs in that check, not here.
 
+## What counts as a review finding
+
+Report a finding only when you can give all three:
+
+- the exact line,
+- the call, state and wrong result a consumer would see, or the written rule it breaks,
+- why no existing check, type or caller already prevents it.
+
+Leave out code smells unless the ticket's own change made the code harder to alter. Leave out problems that were there before the change, except a Tenant, Scope or Erasure leak. A review with no findings is a good result. Do not look for something to report.
+
 ## SQL read functions
 
 Under row-level security the planner can misjudge row counts, so a join's plan can change with the query or after `analyze` (ADR-0010).

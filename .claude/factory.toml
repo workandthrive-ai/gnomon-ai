@@ -79,7 +79,12 @@ push = true
 
 # A worker's issue comment lists what the mutation run left alive, or says none.
 [[evidence]]
-when_changed = ["crates/gnomon/**", "crates/gnomon-server/**"]
+when_changed = [
+  "crates/gnomon/src/auth/**",
+  "crates/gnomon/src/transaction/mod.rs",
+  "crates/gnomon/migrations/0005_erasure.sql",
+  "crates/gnomon/migrations/0006_grants.sql",
+]
 comment_must_include = "Mutant-survivors:"
 
 # Lanes 3 and 4 use fixed port blocks, so one worktree at a time runs each.
