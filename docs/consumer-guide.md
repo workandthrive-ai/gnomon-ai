@@ -36,7 +36,7 @@ Beyond the calls, the bindings and the server differ in what they trust and what
 
 ## The HTTP clients
 
-Each client is generated from the server's OpenAPI document, and neither is published yet. Both release under gnomon's version number, so one version names one API.
+Each client is generated from the server's OpenAPI document. Both release under gnomon's version number, so one version names one API.
 
 Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.
 

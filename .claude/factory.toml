@@ -38,6 +38,15 @@ commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-pyt
 changed = ["crates/gnomon-node/**", "crates/gnomon-conformance/**"]
 commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-node.sh"]
 
+# The HTTP clients (ADR-0040): their code is generated from the server's OpenAPI document by way of
+# the bindings' type generators, and their tests compare their methods with the bindings'.
+[[gate.when]]
+changed = ["clients/**", "crates/gnomon-server/openapi.json", "scripts/generate-ts-client.js", "scripts/generate-py-client.py", "scripts/test-ts-client.sh", "scripts/test-py-client.sh", "crates/gnomon-node/index.js", "crates/gnomon-node/scripts/api-types.js", "crates/gnomon-python/python/gnomon/_gnomon.pyi", "crates/gnomon-python/scripts/api_types.py"]
+commands = [
+  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-ts-client.sh",
+  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-py-client.sh",
+]
+
 [[gate.when]]
 changed = ["Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml", "scripts/notices/**", "THIRD-PARTY-NOTICES"]
 commands = ["scripts/notices/generate.sh --check"]

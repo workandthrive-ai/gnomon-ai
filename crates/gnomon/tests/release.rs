@@ -1,6 +1,7 @@
 //! What every release artifact shares (#69): one version number across the
-//! crates, the wheel, the npm packages and the server binary, and the range of
-//! `gnomon.schema_version` the release accepts. No database is needed.
+//! crates, the wheel, the npm packages, the HTTP clients and the server
+//! binary, and the range of `gnomon.schema_version` the release accepts. No
+//! database is needed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,69 @@ fn the_npm_package_has_the_crate_version() {
     assert_eq!(package["version"], gnomon::VERSION);
 }
 
+/// The two HTTP clients release under gnomon's version number (ADR-0041). Each
+/// writes it in its manifest, its lockfile and a generated constant, which is
+/// generated from the OpenAPI document. Mutation: change the version in any one.
+#[test]
+fn both_http_clients_have_the_crate_version() {
+    let json = |file: &str| -> serde_json::Value { serde_json::from_str(&read(file)).unwrap() };
+    let package = json("clients/typescript/package.json");
+    assert_eq!(package["version"], gnomon::VERSION, "package.json");
+    let lock = json("clients/typescript/package-lock.json");
+    assert_eq!(lock["version"], gnomon::VERSION, "package-lock.json");
+    assert_eq!(
+        lock["packages"][""]["version"],
+        gnomon::VERSION,
+        "package-lock.json's root package"
+    );
+    let document = json("crates/gnomon-server/openapi.json");
+    assert_eq!(document["info"]["version"], gnomon::VERSION, "openapi.json");
+
+    let pyproject: toml::Table = read("clients/python/pyproject.toml").parse().unwrap();
+    assert_eq!(
+        pyproject["project"]["version"].as_str(),
+        Some(gnomon::VERSION),
+        "pyproject.toml"
+    );
+    let lock: toml::Table = read("clients/python/uv.lock").parse().unwrap();
+    let locked = lock["package"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"].as_str() == Some("gnomon-ai-client"))
+        .expect("uv.lock lists the client");
+    assert_eq!(
+        locked["version"].as_str(),
+        Some(python_version(gnomon::VERSION).as_str()),
+        "uv.lock"
+    );
+
+    for (file, line) in [
+        (
+            "clients/typescript/src/methods.ts",
+            format!("export const version = '{}'", gnomon::VERSION),
+        ),
+        (
+            "clients/python/src/gnomon_client/methods.py",
+            format!("VERSION = \"{}\"", gnomon::VERSION),
+        ),
+    ] {
+        assert!(
+            read(file).lines().any(|l| l == line),
+            "{file} lacks `{line}`"
+        );
+    }
+}
+
+/// A version as Python writes it, and as uv.lock holds it: `0.2.0-rc.1` is
+/// `0.2.0rc1`.
+fn python_version(version: &str) -> String {
+    version
+        .replace("-alpha.", "a")
+        .replace("-beta.", "b")
+        .replace("-rc.", "rc")
+}
+
 #[test]
 fn the_accepted_schema_versions_end_at_the_last_migration_file() {
     assert_eq!(*ACCEPTED_SCHEMA_VERSIONS.end(), SCHEMA_VERSION);
@@ -66,14 +130,16 @@ fn the_accepted_schema_versions_end_at_the_last_migration_file() {
 
 // Apache-2.0 asks that every copy carry the licence text, and the licences of
 // the crates compiled in ask for their notices, so each artifact ships the
-// root LICENSE and THIRD-PARTY-NOTICES (docs/releasing.md). The wheel takes
+// root LICENSE, and THIRD-PARTY-NOTICES where it compiles crates in
+// (docs/releasing.md). The binding's wheel takes
 // them from copies beside pyproject.toml, since maturin includes only licence
 // files in the project's directory. scripts/notices/generate.sh --check, in
 // the lint job, keeps THIRD-PARTY-NOTICES in step with Cargo.lock.
 // scripts/pack-npm.sh, scripts/smoke/image.sh and scripts/smoke/run.sh check
-// the built npm tarballs, image and wheel.
+// the built npm tarballs, image and wheel, and scripts/smoke/clients.sh the
+// HTTP clients' packages.
 
-/// The files every artifact ships beside the code.
+/// The files an artifact with compiled code ships beside it.
 const SHIPPED: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
 
 #[test]
@@ -98,6 +164,26 @@ fn the_wheel_ships_the_root_licence_and_notices() {
             "crates/gnomon-python/{file} differs from the root {file}"
         );
     }
+}
+
+/// The HTTP clients compile no Rust crate in and hold no Leiden code, so they
+/// ship LICENSE and no notices. Each holds a copy of it beside its manifest:
+/// npm adds that file to a package by itself, and the wheel takes the files
+/// pyproject.toml names. Mutations: change a copy, or drop `license-files`.
+#[test]
+fn both_http_clients_ship_the_root_licence() {
+    for client in ["clients/typescript", "clients/python"] {
+        assert_eq!(
+            read(&format!("{client}/LICENSE")),
+            read("LICENSE"),
+            "{client}/LICENSE differs from the root LICENSE"
+        );
+    }
+    let pyproject: toml::Table = read("clients/python/pyproject.toml").parse().unwrap();
+    assert_eq!(
+        pyproject["project"]["license-files"],
+        toml::Value::from(vec!["LICENSE"])
+    );
 }
 
 #[test]
@@ -288,6 +374,15 @@ fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
     );
     let node = floor("crates/gnomon-node/package.json", "\"node\": \">=");
     let node_major = node.split('.').next().unwrap();
+    // The HTTP clients support what the bindings do (ADR-0041).
+    assert_eq!(
+        floor("clients/python/pyproject.toml", "requires-python = \">="),
+        python
+    );
+    assert_eq!(
+        floor("clients/typescript/package.json", "\"node\": \">="),
+        node
+    );
     for (file, text) in [
         (
             ".github/workflows/packages.yml",
@@ -464,7 +559,7 @@ fn the_release_publishes_every_wheel_and_npm_package_that_was_built() {
         (
             &release,
             "npm",
-            ["needs: [tag, packages]", "for tarball in npm/*.tgz; do"],
+            ["needs: [tag, packages]", "for tarball in ./npm/*.tgz; do"],
         ),
     ] {
         let commands = commands(&job(workflow, name));
@@ -472,6 +567,120 @@ fn the_release_publishes_every_wheel_and_npm_package_that_was_built() {
             assert!(
                 commands.iter().any(|c| c == line),
                 "the {name} job lacks `{line}`"
+            );
+        }
+    }
+}
+
+/// packages.yml packs both HTTP clients, then installs what it packed on the
+/// oldest Node and Python they support, and a pull request that changes a
+/// client runs it (ADR-0041). Mutations: drop the pack or the smoke step, or
+/// `clients/**` from the paths.
+#[test]
+fn packages_builds_and_installs_both_http_clients() {
+    let packages = read(".github/workflows/packages.yml");
+    let clients = commands(&job(&packages, "clients"));
+    let at = |line: &str| {
+        clients
+            .iter()
+            .position(|c| c.ends_with(line))
+            .unwrap_or_else(|| panic!("the clients job does not end a line with `{line}`"))
+    };
+    let pack = at("run: scripts/pack-clients.sh dist");
+    let install = at("scripts/smoke/clients.sh dist \"$VERSION\"");
+    let upload = at("name: client-npm");
+    assert!(pack < install && install < upload, "{clients:?}");
+    assert!(
+        clients[install].starts_with("mise exec node@24.0.0 -- env SMOKE_PYTHON="),
+        "{}",
+        clients[install]
+    );
+    let paths = commands(&packages);
+    for path in ["- clients/**", "- scripts/pack-clients.sh"] {
+        assert!(paths.iter().any(|c| c == path), "paths lack `{path}`");
+    }
+}
+
+/// Each registry takes the clients from a job of its own, so a failure there is
+/// re-run without publishing the bindings again. PyPI holds one pending
+/// publisher for a given repository, workflow and environment, so
+/// gnomon-ai-client publishes from another environment than gnomon-ai. The
+/// clients' artifacts are named so that no job of the bindings takes them.
+/// Mutations: give pypi-client the `pypi` environment, name the client wheel
+/// `wheel-client`, or drop a client job from github-release's needs.
+#[test]
+fn the_release_publishes_both_http_clients() {
+    let packages = read(".github/workflows/packages.yml");
+    let release = read(".github/workflows/release.yml");
+    let has = |workflow: &str, name: &str, lines: &[&str]| {
+        let commands = commands(&job(workflow, name));
+        for line in lines {
+            assert!(
+                commands.iter().any(|c| c == line),
+                "the {name} job lacks `{line}`"
+            );
+        }
+    };
+    has(
+        &packages,
+        "clients",
+        &[
+            "name: client-npm",
+            "path: dist/npm/*.tgz",
+            "name: client-wheel",
+            "path: dist/wheels/*.whl",
+        ],
+    );
+    has(
+        &release,
+        "pypi-client",
+        &[
+            "needs: [tag, packages]",
+            "name: pypi-client",
+            "id-token: write",
+            "name: client-wheel",
+            "packages-dir: dist",
+        ],
+    );
+    has(
+        &release,
+        "npm-client",
+        &[
+            "needs: [tag, packages]",
+            "name: npm",
+            "id-token: write",
+            "name: client-npm",
+            "npm publish --provenance --access public --tag \"$tag\" \"./npm/gnomon-ai-client-$VERSION.tgz\"",
+        ],
+    );
+    has(&release, "pypi", &["name: pypi"]);
+    has(
+        &release,
+        "github-release",
+        &["needs: [tag, pypi, pypi-client, npm, npm-client, image]"],
+    );
+}
+
+/// npm reads `npm/name.tgz` as the GitHub repository `name.tgz` of the owner
+/// `npm`, and a path that starts with `./` as the file. The main package's path
+/// is also what the loop over the others skips, so both are written one way.
+/// Mutation: drop a `./` from a tarball path in release.yml.
+#[test]
+fn the_release_hands_npm_publish_each_tarball_as_a_file() {
+    let release = read(".github/workflows/release.yml");
+    let npm = commands(&job(&release, "npm"));
+    for line in [
+        "main=\"./npm/gnomon-ai-$VERSION.tgz\"",
+        "for tarball in ./npm/*.tgz; do",
+    ] {
+        assert!(npm.iter().any(|c| c == line), "the npm job lacks `{line}`");
+    }
+    for command in commands(&release) {
+        if command.starts_with("npm publish ") {
+            let spec = command.split_whitespace().last().unwrap().trim_matches('"');
+            assert!(
+                spec == "$tarball" || spec == "$main" || spec.starts_with("./"),
+                "npm would not read {spec} as a file: {command}"
             );
         }
     }

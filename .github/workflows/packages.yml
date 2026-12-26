@@ -5,7 +5,10 @@
 # - the Node addon for the same five targets, packed as one npm package per
 #   platform plus the main package;
 # - the static musl server binary for Linux x64 and arm64, and a container
-#   image from it.
+#   image from it;
+# - the two HTTP clients, gnomon-ai-client for npm and PyPI. They hold no
+#   compiled code, so one build serves every platform, and one job installs
+#   both (ADR-0041).
 #
 # The smoke tests install each artifact as a user would, the glibc ones inside
 # Amazon Linux 2023 and the musl ones inside Alpine, each on an x64 and an arm64
@@ -30,12 +33,14 @@ on:
       - mise.toml
       - mise.lock
       - .mise/**
+      - clients/**
       - crates/gnomon-node/**
       - crates/gnomon-python/**
       - crates/gnomon-server/Dockerfile
       - crates/gnomon-server/Cargo.toml
       - scripts/build-linux.sh
       - scripts/build-macos.sh
+      - scripts/pack-clients.sh
       - scripts/pack-npm.sh
       - scripts/smoke/**
   workflow_dispatch:
@@ -47,7 +52,7 @@ permissions:
 env:
   MISE_VERSION: "2026.12.7"
   MISE_LOCKED: "1" # a tool mise.lock does not hold fails the install
-  # The oldest Python the wheel supports, which the smoke tests install into.
+  # The oldest Python the wheels support, which the smoke tests install into.
   SMOKE_PYTHON_VERSION: "3.12"
   # The oldest macOS the Apple silicon builds load on. It is the first release
   # for Apple silicon.
@@ -160,6 +165,39 @@ jobs:
         with:
           name: npm
           path: npm/*.tgz
+          if-no-files-found: error
+
+  clients:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MISE_ENABLE_TOOLS: node,python,uv
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          cache: false
+      - run: scripts/pack-clients.sh dist
+      # The oldest Node and Python the clients support.
+      - name: Install both clients
+        run: |
+          mise exec node@24.0.0 -- \
+            env SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" scripts/smoke/clients.sh dist "$VERSION"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-npm
+          path: dist/npm/*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-wheel
+          path: dist/wheels/*.whl
           if-no-files-found: error
 
   server:

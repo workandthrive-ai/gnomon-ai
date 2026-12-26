@@ -9,6 +9,7 @@ description = "The HTTP client of gnomon serve, a bi-temporal knowledge graph fo
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = ["httpx>=0.28,<1"]
 
 [project.urls]
