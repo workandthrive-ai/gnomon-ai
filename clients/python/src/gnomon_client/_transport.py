@@ -43,8 +43,7 @@ class _Options(TypedDict):
     trust_env: bool
 
 
-def _plain_loopback(base_url: str) -> bool:
-    url = httpx.URL(base_url)
+def _plain_loopback(url: httpx.URL) -> bool:
     if url.scheme != "http":
         return False
     if url.host == "localhost":
@@ -57,6 +56,11 @@ def _plain_loopback(base_url: str) -> bool:
 
 def _options(base_url: str, timeout: float | None) -> _Options:
     """What both of httpx's clients are made with."""
+    url = httpx.URL(base_url)
+    # httpx would send them as the authorization header, in place of the token,
+    # and log them with the URL.
+    if url.userinfo:
+        raise ValueError("base_url holds a user name or a password, which would replace the token")
     return {
         "timeout": timeout,
         # One client serves every user, so it keeps no cookie: one that a proxy
@@ -64,7 +68,7 @@ def _options(base_url: str, timeout: float | None) -> _Options:
         "cookies": CookieJar(DefaultCookiePolicy(allowed_domains=[])),
         # Over plain http a proxy reads the token, so a call to this host goes
         # to none (ADR-0053). Any other call follows the environment.
-        "trust_env": not _plain_loopback(base_url),
+        "trust_env": not _plain_loopback(url),
     }
 
 
@@ -148,7 +152,7 @@ class Client:
 
     def __init__(self, base_url: str, *, timeout: float | None = None) -> None:
         """`base_url` is the server's URL, such as `http://127.0.0.1:8080`,
-        with any path prefix. `timeout` is in seconds, for each wait on the
+        with any path prefix and no user name or password. `timeout` is in seconds, for each wait on the
         network: connecting, writing and reading. None, the default, waits
         without limit, as a call that runs a model can take minutes."""
         self._base = base_url.rstrip("/")

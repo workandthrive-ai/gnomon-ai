@@ -170,6 +170,16 @@ def test_one_client_serves_one_event_loop_after_another() -> None:
     assert len(requests) == 2
 
 
+# httpx would send the URL's credentials as the authorization header, in place
+# of the token, and log them with the URL.
+@pytest.mark.parametrize("credentials", ["user:pa55", "user", ":pa55"])
+def test_a_base_url_with_credentials_is_refused_without_repeating_them(credentials: str) -> None:
+    message = "base_url holds a user name or a password, which would replace the token"
+    with pytest.raises(ValueError, match=message) as raised:
+        Client(f"https://{credentials}@gnomon.test")
+    assert str(raised.value) == message
+
+
 # A proxy can set a session cookie. One Client serves every user, so a cookie
 # kept from one user's reply would go with the next user's call.
 def test_a_cookie_from_one_reply_is_not_sent_with_another_call() -> None:

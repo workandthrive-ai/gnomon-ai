@@ -28,7 +28,7 @@ A refused call raises the subclass of `GnomonError` for its code, such as `Forbi
 
 A gateway's 502, 503 or 504 with no problem details is `UnavailableError`, and its 429 is `RateLimitedError`. Any other refusal with no problem details raises a `RuntimeError` that names the status. The client follows no redirect, so a redirect is such an error. A call that gets no reply raises what `httpx` raises, a subclass of `httpx.TransportError`.
 
-A token that is empty or that a header cannot carry raises a `TypeError` before anything is sent. The error does not repeat the token.
+A token that is empty or that a header cannot carry raises a `TypeError` before anything is sent. The error does not repeat the token. A base URL with a user name or a password raises a `ValueError`, because `httpx` would send those in place of the token.
 
 ## Deadlines, retries and connections
 
