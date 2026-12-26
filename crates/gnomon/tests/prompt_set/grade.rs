@@ -73,6 +73,39 @@ pub struct RelationRecord {
     pub effect_ok: bool,
 }
 
+/// What the Store holds after a second statement about the seeded root Edge,
+/// the older one (ADR-0059).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementRecord {
+    pub id: String,
+    /// Whether the statement replaces the older Edge, and so ends it.
+    pub ends: bool,
+    pub reference_time: String,
+    /// The end of the older Edge and the start of the new one.
+    pub old_to: Option<Bound>,
+    pub new_from: Option<Bound>,
+    /// Whether each Edge holds after the Reference time. `new_holds` is false
+    /// when the Episode wrote no new Edge.
+    pub old_holds: bool,
+    pub new_holds: bool,
+}
+
+impl ReplacementRecord {
+    fn passes(&self) -> bool {
+        if !self.new_holds || self.old_holds == self.ends {
+            return false;
+        }
+        if !self.ends {
+            return self.old_to.is_none();
+        }
+        let at_reference = Some(Bound {
+            at: self.reference_time.clone(),
+            precision: "instant".into(),
+        });
+        self.old_to == at_reference && self.new_from == at_reference
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "section", rename_all = "snake_case")]
 pub enum Record {
@@ -80,6 +113,7 @@ pub enum Record {
     Resolution(ResolutionRecord),
     Contradiction(ContradictionRecord),
     Relation(RelationRecord),
+    Replacement(ReplacementRecord),
 }
 
 impl Record {
@@ -89,6 +123,7 @@ impl Record {
             Record::Resolution(r) => &r.id,
             Record::Contradiction(r) => &r.id,
             Record::Relation(r) => &r.id,
+            Record::Replacement(r) => &r.id,
         }
     }
 }
@@ -214,6 +249,19 @@ pub fn score_relation(records: &[RelationRecord]) -> RelationScore {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReplacementScore {
+    pub total: usize,
+    pub passed: usize,
+}
+
+pub fn score_replacement(records: &[ReplacementRecord]) -> ReplacementScore {
+    ReplacementScore {
+        total: records.len(),
+        passed: records.iter().filter(|r| r.passes()).count(),
+    }
+}
+
 /// The least rate each score may have, and the most wrong merges.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Thresholds {
@@ -226,9 +274,11 @@ pub struct Thresholds {
     pub relation: f64,
     pub max_wrong_repeat_rate: f64,
     pub relation_effects: f64,
+    pub replacement: f64,
 }
 
-/// The thresholds #47 sets, and those of the relation section (#434).
+/// The thresholds #47 sets, and those of the relation section (#434) and of
+/// the replacement section (#636), where every case is to pass.
 pub const THRESHOLDS: Thresholds = Thresholds {
     bounds: 0.90,
     precisions: 0.90,
@@ -239,6 +289,7 @@ pub const THRESHOLDS: Thresholds = Thresholds {
     relation: 0.90,
     max_wrong_repeat_rate: 0.05,
     relation_effects: 0.85,
+    replacement: 1.0,
 };
 
 #[derive(Debug, PartialEq)]
@@ -284,6 +335,13 @@ pub fn verdict(records: &[Record], t: &Thresholds) -> Vec<Verdict> {
         .iter()
         .filter_map(|r| match r {
             Record::Relation(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let rep: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Replacement(r) => Some(r.clone()),
             _ => None,
         })
         .collect();
@@ -370,6 +428,14 @@ pub fn verdict(records: &[Record], t: &Thresholds) -> Vec<Verdict> {
         t.relation_effects,
         true,
         rel.len(),
+    );
+    let p = score_replacement(&rep);
+    push(
+        "replacement_cases",
+        rate(p.passed, p.total),
+        t.replacement,
+        true,
+        rep.len(),
     );
     out
 }
@@ -461,11 +527,23 @@ pub struct RelationCase {
     pub probes: Vec<Probe>,
 }
 
+/// `text` states something about the source of the seeded Edge, whose Edge to
+/// another target it writes. `ends` says whether it replaces the seeded Edge.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReplacementCase {
+    pub id: String,
+    pub reference_time: String,
+    pub seeded: SeededRootEdge,
+    pub text: String,
+    pub ends: bool,
+}
+
 pub struct Cases {
     pub valid_time: Vec<ValidTimeCase>,
     pub resolution: Vec<ResolutionCase>,
     pub contradiction: Vec<ContradictionCase>,
     pub relation: Vec<RelationCase>,
+    pub replacement: Vec<ReplacementCase>,
 }
 
 fn read<T: for<'de> Deserialize<'de>>(file: &str) -> Vec<T> {
@@ -483,5 +561,6 @@ pub fn load_cases() -> Cases {
         resolution: read("resolution.json"),
         contradiction: read("contradiction.json"),
         relation: read("relation.json"),
+        replacement: read("replacement.json"),
     }
 }
