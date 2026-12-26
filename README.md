@@ -19,7 +19,7 @@ The data model is in place, and so is the packaging of the Python package, the n
 
 ## Using gnomon
 
-An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings.
+An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings. A TypeScript application that calls the server over HTTP can use the client in [`clients/typescript`](clients/typescript), `gnomon-ai-client`. Upgrade the server before the client: the server refuses a request field it does not know.
 
 ## Installing the schema
 

@@ -34,6 +34,22 @@ Beyond the calls, the bindings and the server differ in what they trust and what
   - It ends a call of an Operation with no bound of its own after `server.request_deadline_seconds`, 60 by default, with `unavailable`, and rolls back what the call had not committed.
 - A server that takes traffic from outside its host sits behind a TLS-terminating proxy that you run. The proxy owns TLS and the limits per client (README, Running the server).
 
+## The TypeScript HTTP client
+
+`gnomon-ai-client`, in [`clients/typescript`](../clients/typescript/README.md), calls the HTTP API from TypeScript or JavaScript. It is not published yet. Its types and methods are generated from the server's OpenAPI document, and its methods have the names of the npm package's: `addEpisode`, `search`, `context`, `runQueue` and the rest.
+
+```ts
+import { Client } from 'gnomon-ai-client'
+
+const client = new Client({ baseUrl: 'https://gnomon.internal.example' })
+const caller = client.asUser(accessToken)
+const found = await caller.context({ query: 'billing', max_tokens: 500 }, { signal: AbortSignal.timeout(3000) })
+```
+
+The client releases under gnomon's version number, so one version names one API.
+
+Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.
+
 ## Where each interface runs
 
 The bindings are native modules. They load where the host runs a normal Python or Node process on a platform the packages are built for:
