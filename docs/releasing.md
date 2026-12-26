@@ -29,7 +29,7 @@ tests every artifact, and publishes only when all of it passes:
 
 | Artifact | Targets | Where it goes |
 |---|---|---|
-| abi3 wheel | manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64 | PyPI, trusted publishing |
+| abi3 wheel | manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64, and macOS 11 or later on arm64 | PyPI, trusted publishing |
 | npm packages | `gnomon-ai` and one `gnomon-ai-<platform>` per target above | npm, trusted publishing with provenance |
 | server binary | static musl, Linux x86_64 and aarch64 | GitHub release, with `SHA256SUMS`, `LICENSE` and `THIRD-PARTY-NOTICES` |
 | container image | linux/amd64 and linux/arm64 | `ghcr.io/<owner>/gnomon:<version>` and `:latest` |
@@ -61,6 +61,12 @@ database (`scripts/smoke/`). The glibc Linux artifacts run inside Amazon Linux 2
 ones inside Alpine, each on an x64 and an arm64 runner. The container image serves `GET /readyz` on
 `0.0.0.0:8080`, its default listen address.
 
+The macOS wheel and npm package run the same `scripts/smoke/run.sh` on an Apple silicon runner
+(ADR-0041). GitHub's Apple silicon runners cannot run Docker, so that job installs PostgreSQL 18 and
+pgvector with Homebrew, and `scripts/smoke/database.sh` runs the server from the directory in
+`SMOKE_POSTGRES_BINDIR`. PostgreSQL 18 is one of the versions Homebrew builds pgvector for. The
+server binary is Linux only, so the job sets `SMOKE_PARTS="python node"`.
+
 To build and smoke test the Linux artifacts on your machine, with Docker:
 
 ```sh
@@ -70,6 +76,13 @@ scripts/build-linux.sh node musl       # dist/gnomon.linux-<arch>-musl.node
 url=$(scripts/smoke/database.sh start)
 scripts/smoke/server.sh dist/gnomon-0.0.0-x86_64-unknown-linux-musl 0.0.0 "$url"
 scripts/smoke/database.sh stop
+```
+
+On a Mac with Apple silicon, the Node addon and the wheel build without Docker:
+
+```sh
+scripts/build-macos.sh                 # dist/gnomon.darwin-arm64.node
+(cd crates/gnomon-python && uvx maturin build --release --locked --out ../../dist/wheels)
 ```
 
 `packages.yml` also runs on a pull request that changes what it builds, and on demand.
@@ -92,7 +105,7 @@ These settings live outside the repository, so no pull request can make them:
   `gnomon-ai`: owner `workandthrive-ai`, repository `gnomon-ai`, workflow `release.yml`,
   environment `pypi`.
 - **npm**: a trusted publisher can only be added to a package that exists. Create `gnomon-ai` and the
-  six `gnomon-ai-<platform>` packages (`npm stage publish`, or one publish by hand), then add a
+  five `gnomon-ai-<platform>` packages (`npm stage publish`, or one publish by hand), then add a
   trusted publisher to each: workflow `release.yml`, environment `npm`, with `npm publish` allowed.
   Then disallow tokens in each package's settings.
 - **GitHub environments**: create `pypi` and `npm`, limited to tags matching `v*`, with required

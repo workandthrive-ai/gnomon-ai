@@ -2,6 +2,7 @@
 //! crates, the wheel, the npm packages and the server binary, and the range of
 //! `gnomon.schema_version` the release accepts. No database is needed.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use gnomon::migrations::{ACCEPTED_SCHEMA_VERSIONS, MIGRATIONS, SCHEMA_VERSION};
@@ -303,9 +304,93 @@ fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
         ),
         ("scripts/test-python.sh", format!("--python {python} ")),
         ("mise.toml", format!("tools = {{ node = \"{node}\" }}")),
+        (
+            ".github/workflows/packages.yml",
+            format!("mise exec node@{node} -- "),
+        ),
     ] {
         assert!(read(file).contains(&text), "{file} lacks `{text}`");
     }
+}
+
+/// The targets the two bindings are released for (ADR-0016, ADR-0040). Each is
+/// built as a wheel and as an npm platform package, and its crates' licences are
+/// in THIRD-PARTY-NOTICES. Mutations: drop a target from package.json, the
+/// wheels matrix or scripts/notices/about.toml.
+#[test]
+fn both_bindings_are_released_for_the_same_targets_apple_silicon_included() {
+    let targets = [
+        ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
+        ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
+        ("x86_64-unknown-linux-musl", "linux-x64-musl"),
+        ("aarch64-unknown-linux-musl", "linux-arm64-musl"),
+        ("aarch64-apple-darwin", "darwin-arm64"),
+    ];
+    let expected: BTreeSet<&str> = targets.iter().map(|(t, _)| *t).collect();
+
+    let package: serde_json::Value =
+        serde_json::from_str(&read("crates/gnomon-node/package.json")).unwrap();
+    let npm: BTreeSet<&str> = package["napi"]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert_eq!(npm, expected, "package.json's napi targets");
+
+    let about: toml::Table = read("scripts/notices/about.toml").parse().unwrap();
+    let noticed: BTreeSet<&str> = about["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert_eq!(noticed, expected, "the targets of scripts/notices/about.toml");
+
+    let packages = read(".github/workflows/packages.yml");
+    let wheels = job(&packages, "wheels");
+    let wheels = matrix_values(&wheels, "target");
+    assert_eq!(wheels, expected, "the wheels matrix");
+    let addons = job(&packages, "node-addons");
+    let addons = matrix_values(&addons, "platform");
+    let platforms = targets.iter().map(|(_, p)| *p).collect();
+    assert_eq!(addons, platforms, "the node-addons matrix");
+}
+
+/// Apple silicon runners cannot run Docker, so the macOS smoke job installs
+/// Postgres and pgvector with Homebrew, then runs the Linux jobs' smoke test on
+/// the wheel and the npm packages (ADR-0041). The server binary is Linux only
+/// (ADR-0016). Mutations: drop the job's install, database or smoke step, or
+/// its SMOKE_PARTS.
+#[test]
+fn the_macos_smoke_job_runs_the_smoke_test_against_homebrews_postgres() {
+    let smoke = job(&read(".github/workflows/packages.yml"), "smoke-macos");
+    let commands = commands(&smoke);
+    for line in [
+        "runs-on: macos-26",
+        "needs: [version, wheels, npm]",
+        "SMOKE_PARTS: python node",
+        "run: brew install --quiet postgresql@18 pgvector",
+    ] {
+        assert!(commands.iter().any(|c| c == line), "smoke-macos lacks `{line}`");
+    }
+    for part in ["scripts/smoke/database.sh start", "scripts/smoke/run.sh dist "] {
+        assert!(
+            commands.iter().any(|c| c.contains(part)),
+            "smoke-macos does not run {part}"
+        );
+    }
+}
+
+/// The values a job's `matrix.include` rows, each written on one line, give
+/// `key`.
+fn matrix_values<'a>(job: &'a str, key: &str) -> BTreeSet<&'a str> {
+    let key = format!("{key}: ");
+    job.lines()
+        .filter_map(|l| l.trim().strip_prefix("- {"))
+        .flat_map(|row| row.trim_end_matches('}').split(','))
+        .filter_map(|field| field.trim().strip_prefix(&key))
+        .collect()
 }
 
 /// The trimmed lines of the first step that has a line starting with `start`,

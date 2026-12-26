@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the built artifacts on this machine, as a user would, and smoke
 # tests each (#69). CI runs it on each target: inside Amazon Linux 2023 for
-# the glibc artifacts and inside Alpine for the musl ones.
+# the glibc artifacts, inside Alpine for the musl ones, and on an Apple silicon
+# runner for the macOS ones, which have no server (ADR-0016).
 #
 #   scripts/smoke/run.sh <dist> <version> [<database url>]
 #
@@ -52,7 +53,7 @@ PY
       platform=$(node -e '
         const { platform, arch } = process
         const libc = process.report.getReport().header.glibcVersionRuntime ? "gnu" : "musl"
-        console.log(`${platform}-${arch}-${libc}`)')
+        console.log(platform === "linux" ? `${platform}-${arch}-${libc}` : `${platform}-${arch}`)')
       mkdir -p "$work/app"
       (cd "$work/app" && npm init -y >/dev/null &&
         npm install --offline --no-audit --no-fund --ignore-scripts \
