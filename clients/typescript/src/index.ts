@@ -51,15 +51,31 @@ export interface ClientOptions {
 // The statuses a gateway answers with when it cannot reach the server.
 const GATEWAY = new Set([502, 503, 504])
 
+// The body of an error the server wrote, or null for a reply that something in
+// front of it wrote. A gateway's own JSON can have a `code` too, so the media
+// type decides. A failure to read the body, an abort among them, is thrown.
+async function problemOf(response: Response): Promise<{ code?: unknown; detail?: unknown } | null> {
+  if (!response.headers.get('content-type')?.startsWith('application/problem+json')) {
+    await response.body?.cancel()
+    return null
+  }
+  const text = await response.text()
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
 // The error of a reply that is not a success.
 async function failure(response: Response): Promise<Error> {
   const { status } = response
   const header = response.headers.get('retry-after')
   const retryAfter = header !== null && /^\d+$/.test(header) ? Number(header) : undefined
-  const problem = (await response.json().catch(() => null)) as { code?: unknown; detail?: unknown } | null
+  const problem = await problemOf(response)
   // A code from a newer server than this client passes through as it is.
-  if (typeof problem?.code === 'string') {
-    return new GnomonError(problem.code as ErrorCode, String(problem.detail), status, retryAfter)
+  if (typeof problem?.code === 'string' && typeof problem.detail === 'string') {
+    return new GnomonError(problem.code as ErrorCode, problem.detail, status, retryAfter)
   }
   const message = `gnomon answered HTTP ${status} with no problem details`
   if (GATEWAY.has(status)) return new GnomonError('unavailable', message, status, retryAfter)

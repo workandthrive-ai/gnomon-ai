@@ -8,7 +8,8 @@ import { test } from 'node:test'
 import { Caller, Client, GnomonError, OPERATIONS, version } from 'gnomon-ai-client'
 
 // Runs `body` with a server that records each request and answers with
-// `reply(request)`: { status, headers, body }.
+// `reply(request)`: { status, headers, body, open }. With `open` the reply
+// never ends.
 async function withStub(reply, body) {
   const requests = []
   const server = http.createServer((req, res) => {
@@ -20,7 +21,8 @@ async function withStub(reply, body) {
       const answer = reply(request)
       if (!answer) return
       res.writeHead(answer.status ?? 200, answer.headers)
-      res.end(answer.body ?? '{}')
+      res.write(answer.body ?? '{}')
+      if (!answer.open) res.end()
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -114,7 +116,7 @@ test('a redirect is an error and is not followed', async () => {
 test('a problem carries its Retry-After', async () => {
   const problem = JSON.stringify({ code: 'rate_limited', detail: 'too many calls', status: 429 })
   await withStub(
-    () => ({ status: 429, headers: { 'retry-after': '1' }, body: problem }),
+    () => ({ status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '1' }, body: problem }),
     async (url) => {
       await assert.rejects(new Client({ baseUrl: url }).asUser('t').search({}), (error) => {
         assert.ok(error instanceof GnomonError)
@@ -144,6 +146,23 @@ test('a gateway error with no problem details is unavailable', async () => {
   }
 })
 
+test("a gateway's own JSON error is not read as problem details", async () => {
+  await withStub(
+    () => ({
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+      body: '{"code":"ECONNREFUSED","message":"no upstream"}',
+    }),
+    async (url) => {
+      await assert.rejects(new Client({ baseUrl: url }).asUser('t').search({}), {
+        name: 'GnomonError',
+        code: 'unavailable',
+        message: 'gnomon answered HTTP 502 with no problem details',
+      })
+    },
+  )
+})
+
 test('any other error with no problem details states its status', async () => {
   await withStub(
     () => ({ status: 404, body: 'not found' }),
@@ -164,6 +183,16 @@ test('a signal ends the wait for a reply', async () => {
       await assert.rejects(caller.context({ query: 'Jo' }, { signal: AbortSignal.timeout(50) }), {
         name: 'TimeoutError',
       })
+    },
+  )
+})
+
+test('a signal ends the wait for the body of an error', async () => {
+  await withStub(
+    () => ({ status: 503, headers: { 'content-type': 'application/problem+json' }, body: '{', open: true }),
+    async (url) => {
+      const caller = new Client({ baseUrl: url }).asUser('t')
+      await assert.rejects(caller.search({}, { signal: AbortSignal.timeout(200) }), { name: 'TimeoutError' })
     },
   )
 })
