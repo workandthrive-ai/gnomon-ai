@@ -13,7 +13,8 @@
 //! request is valid, and their requests are not.
 //!
 //! Every test here also holds what gnomon emitted while it ran to the
-//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`).
+//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`), and the cases
+//! also count one Operation span for each step that calls an Operation.
 //!
 //! A runner for another surface implements `gnomon_conformance::Surface`
 //! the same way and replays the same files; see `docs/testing/conformance.md`.
@@ -44,7 +45,7 @@ use opentelemetry::{InstrumentationScope, KeyValue};
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::TestDb;
-use telemetry::{Capture, Emitted, Kind};
+use telemetry::{Capture, Emitted, Kind, OneSpanEach};
 
 /// The conformance suite's scripted model.
 struct Scripted;
@@ -177,7 +178,7 @@ async fn every_case_passes_on_the_rust_api() {
     for (file, case) in cases {
         let db = TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = Rust::with_database(&db).await;
+        let surface = OneSpanEach(Rust::with_database(&db).await);
         let tenant = support::tenant();
         match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => assert_eq!(
@@ -208,7 +209,7 @@ async fn every_token_case_passes_on_the_rust_api() {
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
-        let surface = Rust::without_database().await;
+        let surface = OneSpanEach(Rust::without_database().await);
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");
@@ -334,6 +335,58 @@ fn check_metric(record: impl FnOnce(&Meter)) {
     let capture = Capture::new();
     record(&capture.meters().meter("gnomon"));
     capture.assert_only_allowed("a test emitter");
+}
+
+// The tests below prove the count of Operation spans fails on a step that
+// emits none, two or another Surface's.
+
+/// A Surface that emits the spans of `emits`, by name and `surface`, and
+/// answers that the call ran on the Rust API.
+struct Emits(&'static [(&'static str, &'static str)]);
+
+impl Surface for Emits {
+    fn call(&self, _: &Caller, _: &str, _: Value) -> impl Future<Output = Reply> {
+        for &(operation, surface) in self.0 {
+            tracing::info_span!(target: "gnomon::operation", "a call", operation, surface);
+        }
+        std::future::ready(Outcome::Ok(json!({})).on(SurfaceName::Rust))
+    }
+}
+
+/// Runs one `search` step on a Surface that emits `spans`.
+async fn check_step(spans: &'static [(&'static str, &'static str)]) {
+    Capture::install();
+    let caller = Caller {
+        tenant: String::new(),
+        scopes: Vec::new(),
+        token: None,
+    };
+    OneSpanEach(Emits(spans))
+        .call(&caller, "search", json!({}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_step_with_its_one_span_passes() {
+    check_step(&[("search", "rust")]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_with_no_span_fails() {
+    check_step(&[]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_with_two_spans_fails() {
+    check_step(&[("search", "rust"), ("search", "rust")]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_with_the_span_of_another_surface_fails() {
+    check_step(&[("search", "http")]).await;
 }
 
 /// The capture takes what the server's filter takes: a dependency's event is

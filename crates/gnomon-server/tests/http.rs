@@ -9,7 +9,8 @@
 //! runner follows.
 //!
 //! The runners also hold what gnomon emitted to the Telemetry allowlist of
-//! ADR-0051 (`support/telemetry.rs`).
+//! ADR-0051 (`support/telemetry.rs`), and count one Operation span
+//! for each step that calls an Operation.
 
 #![allow(clippy::unwrap_used)]
 
@@ -35,7 +36,7 @@ use gnomon_server::{Components, Identity, Permit, RateLimiter, Verdict, VerdictF
 use running::Running;
 use serde_json::{Value, json};
 use support::TestDb;
-use telemetry::Capture;
+use telemetry::{Capture, OneSpanEach};
 
 /// A URL with no database behind it, for calls that never reach one.
 const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/none";
@@ -93,7 +94,8 @@ async fn every_case_passes_over_http() {
     for (file, case) in cases {
         let db = TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = Http(Running::start(&db.login_url(), Components::all()).await);
+        let server = Running::start(&db.login_url(), Components::all()).await;
+        let surface = OneSpanEach(Http(server));
         let tenant = support::tenant();
         match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => assert_eq!(
@@ -140,7 +142,7 @@ async fn every_token_case_passes_over_http() {
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
-        let surface = Http(Running::without_database().await);
+        let surface = OneSpanEach(Http(Running::without_database().await));
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");

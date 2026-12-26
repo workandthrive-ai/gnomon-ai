@@ -68,6 +68,15 @@ sees what it emits. In the two runners' test files, each test that starts a serv
 `crates/gnomon/tests/conformance.rs` show that a Scope name, Episode text and a token each fail the
 capture.
 
+The same three runners also count Operation spans, step by step, by wrapping their Surface in
+`OneSpanEach` from the same file (#668). Each Surface that the [surface report](#the-surface-report)
+names for a step must have opened one span of the step's Operation, under its own name, so a
+`context` step over MCP has two spans and a `rotate_keys` step none. A step that expects
+`unauthenticated` or `tenant_mismatch` is refused before any Operation runs, so it has none either.
+Every other refused call has its span. The count reads each span's `operation` and `surface`, and
+spans are filed by the thread that opened them, so the server must run on the test's own runtime
+thread. The bindings' runners have no capture and count nothing.
+
 Some of the server's events come from no case, so other tests check them:
 
 - `crates/gnomon-server/tests/log_fields.rs`: a failed connection, and the panic hook.
@@ -79,7 +88,7 @@ The listener's failure to accept a connection has no test. It logs `error_kind`,
 connection does.
 
 A test binary declares the module with `#[path]`, and its crate needs `tracing`, `opentelemetry`
-with `metrics`, and `opentelemetry_sdk` with `metrics` and `testing`.
+with `metrics`, `opentelemetry_sdk` with `metrics` and `testing`, and `gnomon-conformance`.
 
 ## Tenant isolation under concurrency
 

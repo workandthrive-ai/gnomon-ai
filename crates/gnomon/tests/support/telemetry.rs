@@ -7,9 +7,13 @@
 //! in the test process among them. It keeps everything from then on, so a
 //! check covers every test that ran before it in the same binary.
 //!
+//! A conformance runner wraps its Surface in [`OneSpanEach`], which also
+//! fails a step whose Operation calls did not emit one span each.
+//!
 //! This module is not part of `support`: a test binary declares it with
 //! `#[path]`, and its crate then needs `tracing`, `opentelemetry` with
-//! `metrics`, and `opentelemetry_sdk` with `metrics` and `testing`.
+//! `metrics`, `opentelemetry_sdk` with `metrics` and `testing`, and
+//! `gnomon-conformance`.
 
 #![allow(dead_code)] // Each test binary uses a different part.
 #![allow(clippy::unwrap_used)]
@@ -17,11 +21,15 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
 use gnomon::telemetry::{DEPENDENCY_TARGETS, admits};
+use gnomon_conformance::{Caller, Outcome, Reply, Surface};
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+use serde_json::Value;
+use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
@@ -128,6 +136,26 @@ impl Emitted {
     }
 }
 
+/// What a step is counted by: the `operation` and `surface` of an Operation
+/// span (ADR-0051).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OperationSpan {
+    operation: String,
+    surface: String,
+}
+
+impl Visit for OperationSpan {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "operation" => value.clone_into(&mut self.operation),
+            "surface" => value.clone_into(&mut self.surface),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+}
+
 /// The events and spans, as the subscriber that collects them. A clone
 /// collects into the same place.
 #[derive(Clone)]
@@ -136,6 +164,10 @@ pub struct Traces {
     dependencies: &'static [(&'static str, Level)],
     emitted: Arc<Mutex<BTreeSet<Emitted>>>,
     spans: Arc<AtomicU64>,
+    /// The Operation spans not yet taken, each with the thread that opened
+    /// it. A `#[tokio::test]` runs its calls, and a server in the test
+    /// process, on its own thread, so a test reads no other test's.
+    operations: Arc<Mutex<Vec<(ThreadId, OperationSpan)>>>,
 }
 
 impl Traces {
@@ -159,6 +191,12 @@ impl Subscriber for Traces {
     }
     fn new_span(&self, span: &Attributes<'_>) -> Id {
         self.keep(Kind::Span, span.metadata());
+        if span.metadata().target() == "gnomon::operation" {
+            let mut operation = OperationSpan::default();
+            span.record(&mut operation);
+            let opened = (std::thread::current().id(), operation);
+            self.operations.lock().unwrap().push(opened);
+        }
         Id::from_u64(1 + self.spans.fetch_add(1, Ordering::Relaxed))
     }
     fn record(&self, _: &Id, _: &Record<'_>) {}
@@ -193,6 +231,7 @@ impl Capture {
                 dependencies,
                 emitted: Arc::default(),
                 spans: Arc::default(),
+                operations: Arc::default(),
             },
             meters: SdkMeterProvider::builder()
                 .with_periodic_exporter(metrics.clone())
@@ -220,6 +259,16 @@ impl Capture {
 
     pub fn meters(&self) -> &SdkMeterProvider {
         &self.meters
+    }
+
+    /// The Operation spans this thread opened since it last took them.
+    fn take_operation_spans(&self) -> Vec<OperationSpan> {
+        let thread = std::thread::current().id();
+        let mut operations = self.traces.operations.lock().unwrap();
+        operations
+            .extract_if(.., |(opened_on, _)| *opened_on == thread)
+            .map(|(_, span)| span)
+            .collect()
     }
 
     /// Everything captured so far.
@@ -263,6 +312,41 @@ impl Capture {
             outside.is_empty(),
             "{context}: gnomon emitted what ADR-0051's list does not name: {outside:#?}"
         );
+    }
+}
+
+/// The codes of a refusal that comes before any Operation runs: the token's,
+/// and that of a Tenant the token does not carry (ADR-0018). Such a call has
+/// no span.
+const REFUSED_BEFORE_THE_OPERATION: [&str; 2] = ["unauthenticated", "tenant_mismatch"];
+
+/// A conformance runner's Surface, failing a step unless each Surface that
+/// ran it emitted one span of its Operation. A step the runner answered
+/// itself, and a call refused before the Operation, emit none. Spans are
+/// read after each step, so a late one fails the step after.
+pub struct OneSpanEach<S>(pub S);
+
+impl<S: Surface> Surface for OneSpanEach<S> {
+    async fn call(&self, caller: &Caller, operation: &str, input: Value) -> Reply {
+        let capture = Capture::install();
+        let reply = self.0.call(caller, operation, input).await;
+        let refused = matches!(&reply.outcome, Outcome::Error(code)
+            if REFUSED_BEFORE_THE_OPERATION.contains(&code.as_str()));
+        let surfaces = reply.ran.surfaces.iter().filter(|_| !refused);
+        let expected: Vec<OperationSpan> = surfaces
+            .map(|surface| OperationSpan {
+                operation: operation.to_owned(),
+                surface: surface.to_string().to_lowercase(),
+            })
+            .collect();
+        assert_eq!(
+            capture.take_operation_spans(),
+            expected,
+            "the Operation spans of a `{operation}` step {}, which gave {:?}",
+            reply.ran,
+            reply.outcome
+        );
+        reply
     }
 }
 
