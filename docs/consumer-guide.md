@@ -380,7 +380,7 @@ Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for o
 | Span | Covers |
 |---|---|
 | `store.<method>`, such as `store.search` or `store.write_node` | A single Store call: the wait for a connection, its statements and COMMIT. A call that runs again after a conflict has one span for each run, so the reruns show |
-| `store.transaction` | A Store transaction that makes several calls, from the wait for a connection until it ends. The Pipeline reads and writes a stage's work in these. It is `ok` when it committed or was rolled back with no call failed, and `rolled_back` when a call in it failed or it was dropped without either. The calls in it have no span of their own, apart from Search |
+| `store.transaction` | A Store transaction that its holder starts and ends, whether it makes one call or several, from the wait for a connection until it ends. The Pipeline reads and writes a stage's work in these. It is `ok` when it committed or was rolled back with no call failed, and `rolled_back` when a call in it failed or it was dropped between two statements, even at the request deadline. One dropped while a statement was unanswered is `cancelled`, or `unavailable` at the deadline. The calls in it have no span of their own, apart from Search |
 | `store.search`, under `store.transaction` | A Search inside a transaction, as `context` runs it |
 | `pipeline.context` | A request for Context |
 | `pipeline.embed_query` | The embedding of the query, with the embedder's attempt beneath it |
