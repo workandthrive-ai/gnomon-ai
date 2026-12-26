@@ -101,7 +101,8 @@ pub fn init(otlp: Option<&OtlpConfig>) -> Result<Telemetry, String> {
             let provider = exporter(config)?;
             // The layer adds `code.*`, `thread.*`, `target`, `busy_ns` and
             // `idle_ns` to each span unless it is told not to, and ADR-0051's
-            // list names none of them.
+            // list names none of them. `Reported` drops what it adds to
+            // events.
             let traces = tracing_opentelemetry::layer()
                 .with_location(false)
                 .with_threads(false)
@@ -140,8 +141,9 @@ fn exporter(config: &OtlpConfig) -> Result<opentelemetry_sdk::trace::SdkTracerPr
         .build())
 }
 
-/// An exporter whose failures gnomon logs itself (ADR-0051). The error's text
-/// is the library's and is left out.
+/// The exporter as ADR-0051 has it. It sends the attributes gnomon set and not
+/// those the layer adds to each event, and gnomon logs its failures. The
+/// error's text is the library's and is left out.
 #[cfg(feature = "otlp")]
 #[derive(Debug)]
 struct Reported<E>(E);
@@ -152,8 +154,15 @@ impl<E: opentelemetry_sdk::trace::SpanExporter> opentelemetry_sdk::trace::SpanEx
 {
     async fn export(
         &self,
-        batch: Vec<opentelemetry_sdk::trace::SpanData>,
+        mut batch: Vec<opentelemetry_sdk::trace::SpanData>,
     ) -> opentelemetry_sdk::error::OTelSdkResult {
+        // The layer gives every event a `level` and a `target` and has no
+        // setting against it. ADR-0051's list names neither.
+        for event in batch.iter_mut().flat_map(|span| &mut span.events.events) {
+            event
+                .attributes
+                .retain(|a| !matches!(a.key.as_str(), "level" | "target"));
+        }
         let result = self.0.export(batch).await;
         if result.is_err() {
             tracing::warn!("the traces could not be exported");

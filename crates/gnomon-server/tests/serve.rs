@@ -16,6 +16,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "otlp")]
+use gnomon_conformance::endpoint::ScriptedEndpoint;
 use issuer::TestIssuer;
 use serde_json::{Value, json};
 use support::TestDb;
@@ -539,8 +541,7 @@ async fn collected(collector: tokio::net::TcpListener) -> (String, String) {
 }
 
 /// With the feature and `server.otlp`, the span of a call reaches the
-/// collector by the time the server has stopped, with none of the attributes
-/// the exporter's layer adds by default: ADR-0051's list does not name them.
+/// collector by the time the server has stopped.
 #[cfg(feature = "otlp")]
 #[tokio::test]
 async fn with_the_otlp_feature_it_exports_the_span_of_a_call() {
@@ -579,18 +580,109 @@ async fn with_the_otlp_feature_it_exports_the_span_of_a_call() {
     for name in ["kind_schemas", "surface", "outcome", "duration", "tenant"] {
         assert!(spans.contains(name), "{name} is missing from {spans:?}");
     }
-    for name in [
-        "code.file.path",
-        "code.module.name",
-        "code.line.number",
-        "thread.id",
-        "thread.name",
-        "target",
-        "busy_ns",
-        "idle_ns",
-    ] {
-        assert!(!spans.contains(name), "{name} was exported: {spans:?}");
+}
+
+/// Every attribute of an exported span and of its events is a field ADR-0051
+/// lists. The capture of `telemetry.rs` sees what gnomon emits; this sees what
+/// the exporter's layer adds to it.
+#[cfg(feature = "otlp")]
+#[tokio::test]
+async fn every_attribute_of_an_exported_span_and_its_events_is_listed() {
+    let model = ScriptedEndpoint::start().unwrap();
+    let (endpoint, exported) = collector().await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    let config = config(&issuer).replace("http://127.0.0.1:1/v1", &model.base_url());
+    let with_otlp = format!("{config}\n[server.otlp]\nendpoint = \"{endpoint}\"\n");
+    std::fs::write(&file, with_otlp).unwrap();
+    let db = TestDb::migrated().await;
+    // With no worker the call runs its stages itself, in its span.
+    let (mut child, base) = start(&file, &db.login_url(), &["--no-worker"]).await;
+    let tenant = db.default_tenant().await.to_string();
+    let token = issuer.token("valid", &tenant, &["support".to_owned()]);
+    let episode = json!({
+        "scope": "support", "content": "[Jo] left.", "reference_time": "2026-01-01T00:00:00Z"
+    });
+    let (status, body) = post(&base, "add_episode", &token, &episode).await;
+    assert_eq!(status, 200, "{body}");
+
+    let pid = child.id().unwrap().to_string();
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The paths are the field numbers of OTLP's `trace.proto`: resource spans,
+    // scope spans, spans, and then the span's name, its attributes' keys, its
+    // events' names and their attributes' keys. Two exports in a row read as
+    // one, since protobuf joins repeated fields.
+    let exported = exported.lock().unwrap().clone();
+    let read = |path: &[u64]| -> std::collections::BTreeSet<String> {
+        let found = protobuf_at(&exported, path).into_iter();
+        found
+            .map(|v| String::from_utf8(v.to_vec()).unwrap())
+            .collect()
+    };
+    assert!(read(&[1, 2, 2, 5]).contains("add_episode"));
+    assert!(read(&[1, 2, 2, 11, 2]).contains("stage usage"));
+    let (span, event) = (read(&[1, 2, 2, 9, 1]), read(&[1, 2, 2, 11, 3, 1]));
+    assert!(span.contains("outcome"), "{span:?}");
+    assert!(event.contains("input_tokens"), "{event:?}");
+    let unlisted: Vec<_> = span
+        .union(&event)
+        .filter(|name| !telemetry::FIELDS.contains(&name.as_str()))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "exported and not listed: {unlisted:?}, of the span's {span:?} and its events' {event:?}"
+    );
+}
+
+/// The values at `path`, a field number for each level of nesting, in a
+/// protobuf message. It reads fields with a length: strings and messages.
+#[cfg(feature = "otlp")]
+fn protobuf_at<'a>(message: &'a [u8], path: &[u64]) -> Vec<&'a [u8]> {
+    fn varint(rest: &mut &[u8]) -> u64 {
+        let mut value = 0;
+        for shift in (0..).step_by(7) {
+            let byte = rest[0];
+            *rest = &rest[1..];
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        value
     }
+    let Some((&wanted, deeper)) = path.split_first() else {
+        return vec![message];
+    };
+    let mut found = Vec::new();
+    let mut rest = message;
+    while !rest.is_empty() {
+        let key = varint(&mut rest);
+        let length = match key & 7 {
+            0 => {
+                varint(&mut rest);
+                continue;
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut rest)).unwrap(),
+            5 => 4,
+            other => panic!("wire type {other}"),
+        };
+        let (value, after) = rest.split_at(length);
+        rest = after;
+        if key & 7 == 2 && key >> 3 == wanted {
+            found.extend(protobuf_at(value, deeper));
+        }
+    }
+    found
 }
 
 /// The line of a failed call names its Operation. The event is the gate's, and
