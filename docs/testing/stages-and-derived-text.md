@@ -83,7 +83,9 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
 - `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them
   is a missing embedding, which has its text and the hash of that text and no ID. Each kind is
   listed until it is repaired. An Edge Version without a Sentence is listed for that alone, then the
-  Sentence's missing embedding. A Node Version's text and its names and Aliases are listed, as one
+  Sentence's missing embedding. A `different_from` Edge with no Sentence is listed for none by
+  either listing, takes no place on a page or under a limit, and is still read and traversed
+  (ADR-0012). A Node Version's text and its names and Aliases are listed, as one
   gap where they are the same text. A rename lists the new text and not the name it replaced, whose
   embedding may still be stored. A Node with a current Version and no current Summary is listed,
   then the Summary's missing embedding, and a Community's. A closed row keeps its embedding, and one
@@ -108,4 +110,12 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   lookup. `list_episode_gaps`, the listing the Sentence and embeddings stages read, names only the
   Edge Versions without a Sentence and the missing embeddings of the Versions one Episode cites,
   never those of another Episode, with the limit applied to each kind, and it refuses a Scope and
-  a limit as `list_gaps` does.
+  a limit as `list_gaps` does. An Edge of the worker's Scope with its source or target in a Scope
+  the worker does not see is listed to it for no Sentence by either listing, and a
+  `gnomon_worker` whose claims hold both Scopes is listed it and repairs it. Such a gap, older than
+  one the worker can see, takes no place on a page of one or under a limit of one. A plan test loads
+  1,000 Edge Versions with a Sentence beside one without, and each listing looks up one Edge, by
+  its key, with nested loops on and off. Another loads 1,000 with none,
+  and each listing, asked for 10 gaps, looks up at most 10 Edges. A third loads 1,000 with a
+  Sentence beside two without, one of them of a `different_from` Edge, and each listing looks up two
+  Edges at most. With every Sentence deleted, a page of 10 there looks up at most 11 Edges.

@@ -290,7 +290,10 @@ impl ModelClient for Chat {
                             .filter_map(Value::as_str)
                             .any(|name| account_of(name) == account)
                     })?;
-                    Some(json!({ "mention": m["mention"], "decision": "same", "candidate": same }))
+                    Some(json!({
+                        "mention": m["mention"], "decision": "same", "candidate": same,
+                        "confusable": []
+                    }))
                 })
                 .collect();
             json!({ "judgements": judgements })

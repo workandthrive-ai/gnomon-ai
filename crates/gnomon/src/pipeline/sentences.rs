@@ -1,5 +1,6 @@
 //! The Sentence stage: one Sentence for each Edge Version that has none
-//! (ADR-0013).
+//! (ADR-0013). A `different_from` Edge gets none (ADR-0012): the gap listings
+//! the stage reads name no Version of one.
 //!
 //! The stage runs after the graph write has committed. It reads each Version
 //! as the Store holds it, with the names of its endpoints and the Edge Kind's

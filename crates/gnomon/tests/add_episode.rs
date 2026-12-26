@@ -228,6 +228,14 @@ async fn a_new_episode_becomes_nodes_an_edge_and_a_result_that_lists_them() {
             .contains("- owns: An account owns a company")
     );
     assert!(!edges.instructions.contains("manages"));
+    // A replacement with no date starts the new Edge at the Reference time (ADR-0059).
+    assert!(edges.instructions.contains(
+        "Exception: when the Episode says a new Edge replaces an earlier one, with words such \
+         as \"moved\", \"switched\", \"no longer\" or \"left\", but gives no date, the change \
+         holds at the Reference time, so give the Reference time as the start of the new Edge \
+         with precision instant. Words such as \"now\" or \"started\" alone do not say an \
+         earlier Edge ended."
+    ));
     assert!(edges.instructions.ends_with("Prefer legal names."));
 }
 

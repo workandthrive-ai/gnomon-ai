@@ -2,8 +2,9 @@
 //!
 //! For one Scope, the Store lists what the Pipeline has still to write: the
 //! Edge Versions without a Sentence, the texts without an embedding, and the
-//! Nodes and Communities without a current Summary. A Sentence is held per
-//! Edge Version, so a Refinement or an Erasure that recomputes an Edge
+//! Nodes and Communities without a current Summary. A `different_from` Edge
+//! gets no Sentence, so it is listed for none (ADR-0012). A Sentence is held
+//! per Edge Version, so a Refinement or an Erasure that recomputes an Edge
 //! Version leaves that Version with no Sentence, and it is listed again. A
 //! text whose embedding the Scope already has is attached to it when the
 //! text is written, so a repeated text is not a gap.
@@ -25,7 +26,10 @@ use crate::{CommunityId, EdgeId, NodeId, VersionId};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Gap {
-    /// An Edge Version, open or closed, with no Sentence.
+    /// An Edge Version, open or closed, with no Sentence, of an Edge of any
+    /// Edge Kind but `different_from` (ADR-0012) whose two Nodes the caller
+    /// sees. A caller who does not see both cannot read the Version to state
+    /// what it says, so neither listing gives it (ADR-0057).
     Sentence {
         /// The Edge Version's ID.
         version: VersionId,

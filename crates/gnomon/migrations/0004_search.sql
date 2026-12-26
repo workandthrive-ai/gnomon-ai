@@ -573,9 +573,10 @@
 -- the rows the caller sees, and names one Scope of the caller's. The kinds,
 -- in the order they are listed:
 --
---   sentence    An Edge Version, open or closed, with no Sentence. A Search
---               at a past known-at instant reaches closed Versions, so they
---               are repaired too.
+--   sentence    An Edge Version, open or closed, with no Sentence, of any
+--               Edge Kind but `different_from`, whose Edges get none
+--               (ADR-0012). A Search at a past known-at instant reaches
+--               closed Versions, so they are repaired too.
 --   embedding   A text of the Scope with no bits, listed once however many
 --               rows have it, with its hash and the text itself. It is the
 --               text to embed of a search text, open or closed, or a current
@@ -2967,6 +2968,17 @@ create function gnomon.store_sentence(
 -- at most `p_limit`. A null token starts at the first gap. A missing
 -- embedding has the hash of the text to embed, `text_hash`, and that text,
 -- `embed_text`, and no ID. Every other kind has an ID and neither of those.
+--
+-- A `sentence` gap of a `different_from` Edge is never listed, since no
+-- Sentence is written for one (ADR-0012). Any other is listed only to a
+-- caller who sees both Nodes of the Edge, the rule Edge reads follow
+-- (ADR-0057): `gnomon.read_edge_version` gives any other caller no Version to
+-- write a Sentence from. The Edge Kind and the Nodes are looked up before the
+-- limit, so a gap left out takes no place on a page. They are looked up only
+-- for the Versions with no Sentence, and only until the page is full. Without
+-- the `offset 0` of the Edge's subquery, the planner may join every Edge of
+-- the Scope. Without the inner `order by`, a page looks up the Edge of every
+-- Version with no Sentence. `gnomon.list_episode_gaps` does the same.
 create function gnomon.list_gaps(
   p_tenant_id uuid,
   p_scope text,
@@ -3016,17 +3028,30 @@ create function gnomon.list_gaps(
       with page as materialized (
         select g.*
         from (
-          (select 1 as ord, v.id, ''::text as hash, v.edge_id
-           from gnomon.version v
-           where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
-             and not exists (select from gnomon.sentence s
-                             where s.tenant_id = v.tenant_id and s.scope = v.scope
-                               and s.version_id = v.id)
-             and not exists (select from gnomon.gap_failure f
-                             where f.tenant_id = v.tenant_id and f.scope = v.scope
-                               and f.version_id = v.id)
-             and (v_after < 1 or v_after = 1 and v.id > v_id)
-           order by v.id
+          (select 1 as ord, u.id, ''::text as hash, u.edge_id
+           from (
+             select v.tenant_id, v.id, v.edge_id
+             from gnomon.version v
+             where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
+               and not exists (select from gnomon.sentence s
+                               where s.tenant_id = v.tenant_id and s.scope = v.scope
+                                 and s.version_id = v.id)
+               and not exists (select from gnomon.gap_failure f
+                               where f.tenant_id = v.tenant_id and f.scope = v.scope
+                                 and f.version_id = v.id)
+               and (v_after < 1 or v_after = 1 and v.id > v_id)
+             order by v.id
+             offset 0
+           ) u
+           cross join lateral (
+             select from gnomon.edge e
+             where e.tenant_id = u.tenant_id and e.id = u.edge_id
+               and e.kind <> 'different_from'
+               and gnomon.sees_node(e.tenant_id, e.source_id)
+               and gnomon.sees_node(e.tenant_id, e.target_id)
+             offset 0
+           ) seen
+           order by u.id
            limit p_limit)
           union all
           (select 2, null, m.text_hash, null
@@ -3132,7 +3157,8 @@ create function gnomon.list_gaps(
 -- Episode, and an Edge stated with no property value cites its Episode under
 -- `holds`. The result holds at most `p_limit` gaps of each kind, in the order
 -- of `gnomon.list_gaps` (`sentence`, then `embedding`), and names a gap as it
--- does. An embedding gap is a text of a Version of the Episode, or a current
+-- does, a `sentence` gap only to a caller who sees both Nodes of its Edge.
+-- An embedding gap is a text of a Version of the Episode, or a current
 -- name or Alias of one, with no bits. A Summary or a Community is never the
 -- Episode's. The listing is an invoker under RLS and names one Scope of the
 -- caller's.
@@ -3173,17 +3199,30 @@ create function gnomon.list_episode_gaps(
       page as materialized (
         select g.*
         from (
-          (select 1 as ord, v.id, ''::text as hash, v.edge_id
-           from gnomon.version v
-           where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
-             and v.id in (select version_id from cited)
-             and not exists (select from gnomon.sentence s
-                             where s.tenant_id = v.tenant_id and s.scope = v.scope
-                               and s.version_id = v.id)
-             and not exists (select from gnomon.gap_failure f
-                             where f.tenant_id = v.tenant_id and f.scope = v.scope
-                               and f.version_id = v.id)
-           order by v.id
+          (select 1 as ord, u.id, ''::text as hash, u.edge_id
+           from (
+             select v.tenant_id, v.id, v.edge_id
+             from gnomon.version v
+             where v.tenant_id = p_tenant_id and v.scope = p_scope and v.edge_id is not null
+               and v.id in (select version_id from cited)
+               and not exists (select from gnomon.sentence s
+                               where s.tenant_id = v.tenant_id and s.scope = v.scope
+                                 and s.version_id = v.id)
+               and not exists (select from gnomon.gap_failure f
+                               where f.tenant_id = v.tenant_id and f.scope = v.scope
+                                 and f.version_id = v.id)
+             order by v.id
+             offset 0
+           ) u
+           cross join lateral (
+             select from gnomon.edge e
+             where e.tenant_id = u.tenant_id and e.id = u.edge_id
+               and e.kind <> 'different_from'
+               and gnomon.sees_node(e.tenant_id, e.source_id)
+               and gnomon.sees_node(e.tenant_id, e.target_id)
+             offset 0
+           ) seen
+           order by u.id
            limit p_limit)
           union all
           (select 2, null, m.text_hash, null
