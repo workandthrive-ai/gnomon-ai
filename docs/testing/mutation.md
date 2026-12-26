@@ -166,7 +166,8 @@ cargo mutants --in-place --file crates/gnomon-server/src/telemetry.rs \
 ```
 
 `with_the_otlp_feature_it_exports_the_span_of_a_call` kills `Telemetry::shutdown with ()` and
-`exporter -> ... with Ok(Default::default())` this way (#211). CI does not yet run that test (#229).
+`exporter -> ... with Ok(Default::default())` this way (#211). CI's `test-pg17` job runs that
+test (ADR-0020), but the sweep builds without the feature unless it is named.
 
 ### Build copies or one in-place build
 
