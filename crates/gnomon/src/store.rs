@@ -16,6 +16,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
 use crate::api::{Surface, ran_in};
+use crate::auth::{DEFAULT_TENANT_CLAIM, claimed_tenant};
 use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{
@@ -195,7 +196,7 @@ impl Store {
         Caller {
             store: self,
             role,
-            claimed: tenant_of(&claims),
+            claimed: claimed_tenant(&claims, DEFAULT_TENANT_CLAIM).map(TenantId),
             claims: Value::Object(claims).to_string(),
             surface: Surface::default(),
             cut_off: None,
@@ -269,12 +270,6 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
         .ok_or(Error::InvalidEmbeddingDimension(dimension))
 }
 
-/// The Tenant `claims` bind at `app_metadata.tenant_id`.
-fn tenant_of(claims: &Map<String, Value>) -> Option<TenantId> {
-    let tenant = claims.get("app_metadata")?.get("tenant_id")?;
-    tenant.as_str()?.parse().ok().map(TenantId)
-}
-
 fn is_missing_schema(e: &Error) -> bool {
     matches!(
         e.sqlstate(),
@@ -342,11 +337,12 @@ impl Caller<'_> {
         self
     }
 
-    /// The same caller, whose claims bind `tenant`, or no Tenant for `None`.
-    /// A server that verified the claims says so, since its issuer may hold
-    /// the Tenant at another claim than the one
-    /// [`claimed_tenant`](Self::claimed_tenant) reads. It gives the caller
-    /// no access: the database reads the claims themselves.
+    /// The same caller, whose claims bind `tenant`, or no Tenant for `None`:
+    /// what [`claimed_tenant`](Self::claimed_tenant) then returns, for a
+    /// deployment that holds the Tenant at another claim. Pass one read from
+    /// the verified claims, as the server does. It gives the caller no
+    /// access, because the database checks each call's Tenant against the
+    /// claims themselves.
     #[must_use]
     pub fn with_claimed_tenant(mut self, tenant: Option<TenantId>) -> Self {
         self.claimed = tenant;
@@ -361,14 +357,16 @@ impl Caller<'_> {
         self.cut_off
     }
 
-    /// The Tenant this caller's claims bind at `app_metadata.tenant_id`,
-    /// where the reference `gnomon.tenant_id()` reads it and where
-    /// [`Store::as_worker`] writes it, or `None` when they bind none there.
-    /// `gnomon::api::call` fills a left-out Tenant with it, and the span of
-    /// an Operation call that ends before the database runs it names it. A
-    /// deployment whose `gnomon.tenant_id()` reads another claim gets `None`
-    /// unless [`with_claimed_tenant`](Self::with_claimed_tenant) says which
-    /// Tenant that is, and its calls name their Tenant.
+    /// The Tenant this caller's claims bind, or `None` when they bind none.
+    /// `gnomon::api::call` fills a left-out Tenant with it, and it is the
+    /// Tenant on the span of an Operation call that ends before the database
+    /// runs it.
+    ///
+    /// It is read at `app_metadata.tenant_id`, where the reference
+    /// `gnomon.tenant_id()` reads it and where [`Store::as_worker`] writes
+    /// it. In a deployment whose `gnomon.tenant_id()` reads another claim,
+    /// it is `None` and calls name their Tenant, unless
+    /// [`with_claimed_tenant`](Self::with_claimed_tenant) gave it.
     pub fn claimed_tenant(&self) -> Option<TenantId> {
         self.claimed
     }

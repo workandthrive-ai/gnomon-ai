@@ -198,7 +198,9 @@ async fn a_call_the_database_did_not_run_has_the_tenant_at_the_issuer_s_claim() 
     spans::take();
     let mut issuer = issuer::TestIssuer::start().await;
     issuer.entry["tenant_claim"] = "org.tenant".into();
-    let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
+    let mut entries = issuer.entries();
+    entries[1]["tenant_claim"] = "org.tenant".into();
+    let issuers: Vec<IssuerConfig> = serde_json::from_value(entries).unwrap();
     let verifier = Verifier::with_env(&issuers, |_| None).unwrap();
     let options = ConnectOptions::default().tls(Tls::plaintext());
     let store = Store::connect(NO_DATABASE, &options).await.unwrap();
@@ -216,6 +218,15 @@ async fn a_call_the_database_did_not_run_has_the_tenant_at_the_issuer_s_claim() 
 
     let tenant = support::tenant().to_string();
     let elsewhere = "0192e5a0-0000-7000-8000-0000000000bb";
+
+    // A queue route, whose worker token must hold a Tenant there.
+    let mut claims = issuer::worker_claims(elsewhere, "support");
+    claims["org"] = json!({ "tenant": tenant });
+    let worker = issuer.worker.sign_with(&issuer.worker.header(), &claims);
+    let reply = server.post("count_due", Some(&worker), "{}").await;
+    assert_eq!(reply.body["code"], "unavailable", "{}", reply.body);
+    assert_one("count_due", "http", &tenant, "unavailable");
+
     for bound in [Some(tenant.as_str()), None] {
         // `app_metadata.tenant_id` is only another claim to this issuer.
         let token = |audience: &str| {

@@ -210,7 +210,8 @@ async fn a_call_the_database_did_not_run_has_the_tenant_of_its_claims() {
                 assert_eq!(span.value("tenant"), bound, "{span:?}");
                 assert_eq!(span.value("surface"), Some(surface.as_str()), "{span:?}");
 
-                call_the_function(&pipeline, &caller, operation, &request).await;
+                let outcome = call_the_function(&pipeline, &caller, operation, &request).await;
+                assert_eq!(outcome, "unavailable", "{operation}");
                 let span = spans::one(operation);
                 assert_eq!(span.value("tenant"), bound, "{span:?}");
             }

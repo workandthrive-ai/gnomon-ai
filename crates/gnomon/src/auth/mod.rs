@@ -7,8 +7,9 @@
 //! unchanged, and the deployment's `gnomon.tenant_id()` and
 //! `gnomon.allowed_scopes()` resolve the Tenant and the Scopes from them
 //! (ADR-0005). The one claim it reads itself is the Tenant at the issuer's
-//! `tenant_claim` path, and only to compare it with a Tenant that the call
-//! names ([`Verified::check_tenant`]).
+//! `tenant_claim` path: to compare it with a Tenant that the call names
+//! ([`Verified::check_tenant`]), to fill one the call leaves out
+//! ([`Verified::call_tenant`]), and for the span of the call (ADR-0051).
 //!
 //! # What a token must be
 //!
@@ -246,7 +247,7 @@ impl Verified {
 }
 
 /// The UUID at the dotted `path` of `claims`, if there is one.
-fn claimed_tenant(claims: &Map<String, Value>, path: &str) -> Option<Uuid> {
+pub(crate) fn claimed_tenant(claims: &Map<String, Value>, path: &str) -> Option<Uuid> {
     let mut at = None;
     for (i, key) in path.split('.').enumerate() {
         at = if i == 0 {
