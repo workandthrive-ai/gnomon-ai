@@ -109,12 +109,13 @@ fn both_http_clients_have_the_crate_version() {
 }
 
 /// A version as Python writes it, and as uv.lock holds it: `0.2.0-rc.1` is
-/// `0.2.0rc1`.
+/// `0.2.0rc1`, and so is `0.2.0-rc1`.
 fn python_version(version: &str) -> String {
-    version
-        .replace("-alpha.", "a")
-        .replace("-beta.", "b")
-        .replace("-rc.", "rc")
+    let Some((release, pre)) = version.split_once('-') else {
+        return version.to_string();
+    };
+    let pre = pre.replace("alpha", "a").replace("beta", "b");
+    format!("{release}{}", pre.replace('.', ""))
 }
 
 #[test]

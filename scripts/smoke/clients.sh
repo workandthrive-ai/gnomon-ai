@@ -31,10 +31,13 @@ venv_python="$work/venv/bin/python"
 import importlib.metadata, pathlib, sys
 
 import gnomon_client
+from pip._vendor.packaging.version import Version
 
 version, licence = sys.argv[1], pathlib.Path(sys.argv[2])
 assert gnomon_client.__version__ == version, (gnomon_client.__version__, version)
 package = importlib.metadata.distribution("gnomon-ai-client")
+# The version PyPI files the wheel under. Python writes 0.2.0-rc.1 as 0.2.0rc1.
+assert Version(package.version) == Version(version), (package.version, version)
 assert package.metadata["Requires-Python"] == ">=3.12", package.metadata["Requires-Python"]
 found = [f for f in package.files or [] if f.name == "LICENSE" and ".dist-info" in str(f)]
 if not found or pathlib.Path(found[0].locate()).read_text() != licence.read_text():
