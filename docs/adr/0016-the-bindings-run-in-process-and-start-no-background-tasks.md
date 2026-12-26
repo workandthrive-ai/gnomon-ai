@@ -39,7 +39,7 @@ Property values cross the bindings as plain JSON (a Python dict or a JS object),
 
 ## Packaging
 
-The crate, the wheels, the npm packages and the server binary release together under one version number. Each release embeds the range of `gnomon.schema_version` it accepts, and the core refuses to run outside it (ADR-0006). CI builds on a version tag and publishes through PyPI trusted publishing and npm provenance, so no registry token is stored.
+The crate, the wheels, the npm packages, the server binary and the HTTP clients (ADR-0041) release together under one version number. Each release embeds the range of `gnomon.schema_version` it accepts, and the core refuses to run outside it (ADR-0006). CI builds on a version tag and publishes through PyPI trusted publishing and npm provenance, so no registry token is stored.
 
 - Python: abi3 wheels with `abi3-py312` as the floor (the first stable ABI that lets a Rust class extend `Exception`, which the exceptions above need), for manylinux_2_28 and musllinux on x86_64 and arm64, and for macOS on arm64 (ADR-0040).
 - Node: one package per platform in `optionalDependencies`, for the same targets.

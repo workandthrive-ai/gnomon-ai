@@ -115,4 +115,5 @@ budget.
 
 A new version is chosen in `mise.toml`, followed by `mise install && mise lock`. A new Supabase CLI
 version also changes the copies that `crates/gnomon/tests/release.rs` checks. `release.yml`'s
-npm publish job is the one job that sets up its own Node.
+`npm` and `npm-client` jobs are the only ones that set up their own Node, and `release.rs` checks its
+version too.

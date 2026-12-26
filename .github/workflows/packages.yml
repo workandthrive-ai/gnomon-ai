@@ -12,8 +12,9 @@
 #
 # The smoke tests install each artifact as a user would, the glibc ones inside
 # Amazon Linux 2023 and the musl ones inside Alpine, each on an x64 and an arm64
-# runner, and the macOS ones on an Apple silicon runner, and call run_queue
-# against a migrated database.
+# runner, and the macOS ones on an Apple silicon runner. The wheels, the npm
+# packages and the server binary call run_queue against a migrated database, the
+# image answers GET /readyz on one, and the HTTP clients call no server.
 #
 # release.yml calls this workflow on a version tag and publishes only when
 # every job here passes. It runs on its own on a pull request that changes
