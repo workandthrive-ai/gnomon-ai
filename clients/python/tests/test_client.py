@@ -292,6 +292,16 @@ def test_a_gateway_error_with_no_problem_details(status: int, code: str) -> None
             Client(url).as_user("t").search_sync()
 
 
+# The body is not the server's, so the client does not wait for it.
+def test_a_gateway_error_does_not_depend_on_its_body() -> None:
+    with stub(lambda _: Reply(502, body="<html>", open=True)) as (url, _):
+        caller = Client(url, timeout=0.5).as_user("t")
+        with pytest.raises(gnomon_client.UnavailableError, match="HTTP 502 with no problem details"):
+            caller.search_sync()
+        with pytest.raises(gnomon_client.UnavailableError, match="HTTP 502 with no problem details"):
+            asyncio.run(caller.search())
+
+
 def test_a_gateways_own_json_error_is_not_read_as_problem_details() -> None:
     reply = Reply(502, {"content-type": "application/json"}, '{"code":"ECONNREFUSED","detail":"no upstream"}')
     with stub(lambda _: reply) as (url, _):

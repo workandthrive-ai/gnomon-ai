@@ -72,11 +72,17 @@ def _options(base_url: str, timeout: float | None) -> _Options:
     }
 
 
+def _is_the_servers(response: httpx.Response) -> bool:
+    """Whether the server wrote the reply, and not something in front of it. A
+    gateway's own JSON error can have a `code` too, so the media type decides.
+    The body of any other error is not read, as it may be cut short."""
+    return response.is_success or response.headers.get("content-type", "").startswith("application/problem+json")
+
+
 def _problem(response: httpx.Response) -> tuple[str, str] | None:
     """The code and detail of an error the server wrote, or None for a reply
-    that something in front of it wrote. A gateway's own JSON can have a `code`
-    too, so the media type decides."""
-    if not response.headers.get("content-type", "").startswith("application/problem+json"):
+    that something in front of it wrote."""
+    if not _is_the_servers(response):
         return None
     try:
         problem = json.loads(response.content)
@@ -133,7 +139,12 @@ class Caller(Methods):
             token = await token
         headers = {"authorization": _bearer(token)}
         client = self._client._async()
-        return _result(await client.post(self._client._url(operation), headers=headers, json=dict(request or {})))
+        async with client.stream(
+            "POST", self._client._url(operation), headers=headers, json=dict(request or {})
+        ) as response:
+            if _is_the_servers(response):
+                await response.aread()
+        return _result(response)
 
     def call_sync(self, operation: str, request: Mapping[str, object] | None = None) -> Json:
         """The sync form of `call`."""
@@ -144,7 +155,12 @@ class Caller(Methods):
             raise TypeError("only an async call can await the token")
         headers = {"authorization": _bearer(token)}
         client = self._client._sync()
-        return _result(client.post(self._client._url(operation), headers=headers, json=dict(request or {})))
+        with client.stream(
+            "POST", self._client._url(operation), headers=headers, json=dict(request or {})
+        ) as response:
+            if _is_the_servers(response):
+                response.read()
+        return _result(response)
 
 
 class Client:
