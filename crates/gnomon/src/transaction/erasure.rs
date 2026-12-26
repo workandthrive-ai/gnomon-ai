@@ -6,8 +6,8 @@
 //! caller holds. An Erasure that fails, one whose transaction is rolled back
 //! or dropped, and one whose COMMIT fails or is not answered emit none. An
 //! unanswered COMMIT, of a lost connection or a dropped call, may have
-//! committed all the same. The span of the Operation call holds the error
-//! code of a call that failed.
+//! committed all the same. The span of an Operation call holds the error code
+//! of one that failed. A Store call outside an Operation has no span.
 //!
 //! The event has the target `gnomon::erasure`, the level `info`, the message
 //! `an Erasure committed`, and these fields:

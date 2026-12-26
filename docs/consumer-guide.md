@@ -359,7 +359,9 @@ Each of the four Erasures emits one event, `an Erasure committed`, so that you c
 - `duration` is in seconds, from the start of the Erasure's call until COMMIT was answered. In a Store transaction that you hold, it counts what the transaction did after the Erasure too.
 - It names no actor. Your application logs who ran the Erasure.
 
-The event is emitted after COMMIT is answered. A Rust caller that holds a Store transaction gets one for each Erasure in it when `commit` succeeds. An Erasure that fails, is rolled back or is dropped emits none, and the Operation's span holds the error code of a call that failed. Nor does one whose COMMIT got no answer, because the connection was lost (`unavailable`) or the call was dropped while it waited, though that Erasure may have committed. Raw SQL that calls an Erasure emits nothing.
+The event is emitted after COMMIT is answered. A Rust caller that holds a Store transaction gets one for each Erasure in it when `commit` succeeds. An Erasure that fails, is rolled back or is dropped emits none. Nor does one whose COMMIT got no answer, because the connection was lost (`unavailable`) or the call was dropped while it waited, though that Erasure may have committed. Raw SQL that calls an Erasure emits nothing.
+
+An Operation call that failed has its error code on its span. A Store call or a Store transaction in your own Rust code has no Operation span, so log the error it returns.
 
 ### Metrics and Prometheus
 
