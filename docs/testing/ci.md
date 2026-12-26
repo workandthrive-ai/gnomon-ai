@@ -14,7 +14,7 @@ it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restor
 | `test-clients` | `mise run test:client-typescript` (`scripts/test-ts-client.sh`) on Node 24.0.0, then `mise run test:client-python` (`scripts/test-py-client.sh`) on Python 3.12, both on `pgvector/pgvector:pg17`: each fails when its checked-in client differs from what the OpenAPI document generates, then checks its types and runs its tests against `gnomon serve` |
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check` and ESLint on the Node package's tests, which check only that a test expecting a failure says which one (ADR-0027), the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
-| `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`, in 4 shards; advisory, see below |
+| `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`, in 4 shards; only with the `mutants` label; advisory, see below |
 
 The names `test-pg17`, `test-supabase`, `lint`, `test-python` and `test-node` are the required status
 checks of the ruleset on `main`. A change to one of them changes the ruleset too. `test-clients`,
@@ -27,9 +27,10 @@ fails when the job loses either setting or the check.
 ## The mutants job
 
 `mutants` runs `cargo mutants --in-diff` on the lines a pull request changes, through
-`scripts/mutants.py` and the committed coverage map ([Mutation testing](mutation.md)). It does not
-run on `merge_group` or `workflow_dispatch`: the pull request run has already reported on the lines.
-SQL is not mutated by this job.
+`scripts/mutants.py` and the committed coverage map ([Mutation testing](mutation.md)). It runs
+only on a pull request that has the `mutants` label (ADR-0027), and never on `merge_group` or
+`workflow_dispatch`. Adding the label starts no run: push, or close and reopen the pull request.
+Re-running an old run does not see the label. SQL is not mutated by this job.
 
 The job is a matrix of 4 shards, `mutants (0)` to `mutants (3)`, so that a large diff finishes inside
 the time limit (#607). `--shard k/4` gives each shard a quarter of the diff's mutants, so the four
@@ -74,12 +75,8 @@ Supabase CLI, uv and the database image. mise installs
 cargo-nextest and cargo-mutants, each checked against the SHA-256 that `mise.lock` records. A new
 cargo-mutants version also changes [Mutation testing](mutation.md).
 
-ADR-0027 says when it becomes a required check: every module sweep is done, and over 15 pull requests
-the job's 95th percentile time stayed under 20 minutes with no timeout. The job's time is that of its
-slowest shard, and a timeout in any shard counts. Adding it to the ruleset is the owner's step. The
-ruleset cannot require the shard names: on a merge group GitHub skips the job without expanding its
-matrix, so no check has those names and the merge queue would wait for them. Require one more job
-instead, which needs `mutants` and fails when a shard did.
+The job is not a required check, and is not planned to become one, because it runs only on request
+(ADR-0027).
 
 ## Releases and tools
 
