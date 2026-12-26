@@ -252,7 +252,9 @@ jobs:
           path: dist/server
       - name: Start the database
         id: db
-        run: echo "url=$(scripts/smoke/database.sh start)" >> "$GITHUB_OUTPUT"
+        run: |
+          url=$(scripts/smoke/database.sh start)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
       # Amazon Linux 2023 has glibc 2.34, and packages Node 24, the oldest the
       # npm package supports. The musl artifacts run on Alpine, whose 3.23 is
       # the first release whose nodejs package is Node 24.

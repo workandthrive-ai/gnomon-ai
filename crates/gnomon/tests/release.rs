@@ -391,6 +391,92 @@ fn the_macos_smoke_job_runs_the_smoke_test_against_homebrews_postgres() {
     }
 }
 
+/// A smoke test with no database URL loads an artifact and does not call
+/// run_queue, so each job passes on the URL that database.sh printed, and a
+/// database that does not start fails its step. `echo "url=$(...)"` would hide
+/// that failure. Mutations: drop `"$URL"` or the URL variable from a smoke
+/// step, or start a database inside an `echo`.
+#[test]
+fn every_smoke_job_calls_run_queue_on_the_database_it_started() {
+    let packages = read(".github/workflows/packages.yml");
+    for line in commands(&packages) {
+        if line.contains("scripts/smoke/database.sh start") {
+            assert_eq!(line, "url=$(scripts/smoke/database.sh start)");
+        }
+    }
+    for (name, tests) in [("smoke-linux", 2), ("smoke-macos", 1)] {
+        let commands = commands(&job(&packages, name));
+        let count = |found: &dyn Fn(&str) -> bool| commands.iter().filter(|c| found(c)).count();
+        let runs = |c: &str| c.contains("scripts/smoke/run.sh dist ");
+        assert_eq!(count(&runs), tests, "{name}'s smoke tests");
+        assert_eq!(
+            count(&|c| runs(c) && c.ends_with("\"$VERSION\" \"$URL\"")),
+            tests,
+            "a smoke test in {name} is given no database"
+        );
+        assert_eq!(
+            count(&|c| c == "URL: ${{ steps.db.outputs.url }}"),
+            tests,
+            "a smoke test in {name} takes its URL from elsewhere"
+        );
+        assert_eq!(
+            count(&|c| c == "echo \"url=$url\" >> \"$GITHUB_OUTPUT\""),
+            1,
+            "{name} does not hand on the database's URL"
+        );
+    }
+}
+
+/// An empty URL is a database that did not start, not a request to skip
+/// run_queue. Mutation: drop the check from scripts/smoke/run.sh.
+#[test]
+fn the_smoke_test_refuses_an_empty_database_url() {
+    let run = std::process::Command::new("bash")
+        .current_dir(repo())
+        .args(["scripts/smoke/run.sh", "scripts/smoke", "0.0.0", ""])
+        .env("SMOKE_PARTS", "none")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("the database URL is empty"), "{stderr}");
+}
+
+/// release.yml names no platform: it publishes every wheel and every npm
+/// tarball that packages.yml uploads, once all of its jobs pass. Mutations:
+/// narrow the `wheel-*` pattern, the tarball glob or an artifact's name.
+#[test]
+fn the_release_publishes_every_wheel_and_npm_package_that_was_built() {
+    let packages = read(".github/workflows/packages.yml");
+    let release = read(".github/workflows/release.yml");
+    for (workflow, name, lines) in [
+        (
+            &packages,
+            "wheels",
+            ["name: wheel-${{ matrix.name }}", "path: dist/*.whl"],
+        ),
+        (&packages, "npm", ["name: npm", "path: npm/*.tgz"]),
+        (
+            &release,
+            "pypi",
+            ["needs: [tag, packages]", "pattern: wheel-*"],
+        ),
+        (
+            &release,
+            "npm",
+            ["needs: [tag, packages]", "for tarball in npm/*.tgz; do"],
+        ),
+    ] {
+        let commands = commands(&job(workflow, name));
+        for line in lines {
+            assert!(
+                commands.iter().any(|c| c == line),
+                "the {name} job lacks `{line}`"
+            );
+        }
+    }
+}
+
 /// The values a job's `matrix.include` rows, each written on one line, give
 /// `key`.
 fn matrix_values<'a>(job: &'a str, key: &str) -> BTreeSet<&'a str> {

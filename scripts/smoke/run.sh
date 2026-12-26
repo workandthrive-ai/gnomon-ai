@@ -10,8 +10,9 @@
 # wheel comes from <dist>/wheels only (pip picks the one whose tags fit this
 # platform), and the npm packages install from their tarballs with no network
 # and no build step. Without a database each artifact is loaded and its
-# version checked; with one, each calls run_queue. The wheel must hold the
-# root LICENSE and THIRD-PARTY-NOTICES.
+# version checked; with one, each calls run_queue. An empty URL is refused,
+# since it means that the database did not start. The wheel must hold the root
+# LICENSE and THIRD-PARTY-NOTICES.
 #
 #   SMOKE_PYTHON   the interpreter to install the wheel into (default python3)
 #   SMOKE_PARTS    which artifacts to test (default "python node server")
@@ -20,6 +21,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 dist=$(cd "${1:?the dist directory}" && pwd)
 version=${2:?the expected version}
 database_url=${3:-}
+if [ $# -ge 3 ] && [ -z "$database_url" ]; then
+  echo "the database URL is empty: leave it out to skip run_queue" >&2
+  exit 2
+fi
 python=${SMOKE_PYTHON:-python3}
 parts=${SMOKE_PARTS:-python node server}
 work=$(mktemp -d)
