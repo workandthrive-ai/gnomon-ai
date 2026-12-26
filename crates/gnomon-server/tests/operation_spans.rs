@@ -136,6 +136,8 @@ async fn a_call_the_gate_refuses_emits_no_span() {
     let client = connect(&server, &tenant).await;
     let refused = call(&client, "search", json!({ "tenant": other, "text": "Jo" })).await;
     assert_eq!(refused.is_error, Some(true), "{refused:?}");
+    let problem = refused.structured_content.as_ref().expect("a problem");
+    assert_eq!(problem["code"], "tenant_mismatch", "{refused:?}");
 
     let spans = spans::take();
     assert!(spans.is_empty(), "{spans:#?}");

@@ -151,13 +151,14 @@ async fn every_operation_emits_one_span_by_name_and_by_its_function() {
     for operation in api::OPERATIONS {
         let answered = api::call(&pipeline, &caller, operation, request(operation)).await;
         let error = answered.expect_err("there is no database");
+        assert_eq!(
+            error.code(),
+            ErrorCode::Unavailable,
+            "{operation}: {error:?}"
+        );
         let span = spans::one(operation);
         assert_eq!(span.value("surface"), Some("rust"), "{span:?}");
-        assert_eq!(
-            span.value("outcome"),
-            Some(error.code().as_str()),
-            "{span:?}"
-        );
+        assert_eq!(span.value("outcome"), Some("unavailable"), "{span:?}");
         assert_eq!(span.value("tenant"), Some(tenant.as_str()), "{span:?}");
         assert!(span.value("duration").is_some(), "{span:?}");
         assert_eq!(span.target, "gnomon::operation");
@@ -209,9 +210,8 @@ async fn a_call_that_names_no_tenant_has_the_one_it_ran_in() {
 
     // A call that ends before it reaches the database names none.
     let request = json!({ "target": { "type": "episode", "id": tenant }, "known_at": "no time" });
-    api::call(&pipeline(), &caller, api::GET_AS_OF, request)
-        .await
-        .unwrap_err();
+    let answered = api::call(&pipeline(), &caller, api::GET_AS_OF, request).await;
+    assert_eq!(answered.unwrap_err().code(), ErrorCode::InvalidRequest);
     let span = spans::one("get_as_of");
     assert_eq!(span.value("tenant"), None, "{span:?}");
 }
@@ -307,9 +307,8 @@ async fn the_span_names_the_surface_the_caller_is_on() {
         (Surface::Node, "node"),
     ] {
         let caller = store.as_user(claims(None)).on_surface(surface);
-        api::call(&pipeline, &caller, api::KIND_SCHEMAS, json!({}))
-            .await
-            .unwrap_err();
+        let answered = api::call(&pipeline, &caller, api::KIND_SCHEMAS, json!({})).await;
+        assert_eq!(answered.unwrap_err().code(), ErrorCode::Unavailable);
         let span = spans::one("kind_schemas");
         assert_eq!(span.value("surface"), Some(name), "{span:?}");
     }
