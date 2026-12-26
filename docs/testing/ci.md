@@ -7,8 +7,8 @@ it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restor
 
 | Job | Runs |
 |---|---|
-| `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17` |
-| `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
+| `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17`, then `cargo nextest run -p gnomon-server --features otlp`, for the tests behind the feature that is off by default (#229) |
+| `test-supabase` | The workspace run on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`), without the `otlp` run |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
 | `test-node` | `mise run test:node` (`scripts/test-node.sh`) on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check` and ESLint on the Node package's tests, which check only that a test expecting a failure says which one (ADR-0027), the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
