@@ -79,30 +79,33 @@ A worker on a ticket that changes a measured path gets this section in its brief
 ## The issue comment
 
 - Apply the ticket's named mutation, and report its failing run.
-- Add a line starting `Mutant-survivors:` that lists what the mutation run left alive in the lines
-  the branch changed, or says `none`. Take it from the summaries of all the shards of the `mutants`
-  job on the PR or, with no PR, from the same run on your machine (`docs/testing/mutation.md`, *The
-  lines a change touches*, with the review base in place of `origin/main`).
+- Only when the branch changes a file that the `[[evidence]]` rule in `.claude/factory.toml` names
+  (auth, the transaction's Tenant and Scope settings, Erasure or grants), add a line starting
+  `Mutant-survivors:` that lists what the mutation run left alive in what the branch changed, or says
+  `none`. For Rust, run it on your machine (`docs/testing/mutation.md`, *The lines a change touches*,
+  with the review base in place of `origin/main`), or take it from all the shards of the `mutants` job
+  when the PR has the `mutants` label. For SQL, run `scripts/sql-mutants.py` on each function the
+  branch changed. Any other ticket runs no mutation beyond its named one.
 - Where a spec leaves a value open (an attempt limit, a timeout, a page size, a name), pick one,
   record it with the code that uses it, and list it in the comment and in the PR body.
 
 ## Follow-ups
 
-The closing comment is the record of out-of-scope findings. Beyond the `has-followups` label, the
-coordinator files a finding as its own issue, with the `needs-triage` label, only when it:
+The closing comment, with the `has-followups` label, is the record of out-of-scope findings. The
+coordinator files a finding as its own issue, with the `needs-triage` label, only when both are true:
 
-1. breaks correctness, Tenant or Scope isolation, or Erasure,
-2. misses a performance budget,
-3. needs a SQL change before the first tagged release (ADR-0006),
-4. blocks a spec ticket, or
-5. makes a test or CI fail for a reason unrelated to the change under test.
+1. A test or script that calls public Operations was run and shows it. The issue includes the command
+   and its output.
+2. It leaks across a Tenant or Scope, loses or keeps data against the caller's instruction, blocks a
+   ticket in the current milestone, or makes CI fail for a reason unrelated to the change under test.
 
-A finding that comes from a mutation survivor, a generated sequence or a reading of code that was
-not run needs one more thing before it is filed: the issue names the Operations a consumer calls to
-reach it. A finding that cannot name them is not filed. A defect that only a generator's sequence or
-a mutant reaches, and that no call from a consumer can, stays in the closing comment.
+A ticket files at most one such issue. If there are more, the coordinator picks the worst and lists
+the rest in the closing comment. A schema change is filed only when a later migration file could not
+make it (ADR-0029).
 
-The issue says which of these it meets, and the report links it. Every other finding stays in the
+Nobody sweeps closing comments for new issues. A finding comes back when a consumer hits it.
+
+The issue says which reason in 2 it meets, and the report links it. Every other finding stays in the
 closing comment, and the report says so.
 
 At each merge, the coordinator asks the human to triage the new issues, including whether each joins

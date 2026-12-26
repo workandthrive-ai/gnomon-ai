@@ -24,6 +24,7 @@ targets = [
   "aarch64-unknown-linux-gnu",
   "x86_64-unknown-linux-musl",
   "aarch64-unknown-linux-musl",
+  "aarch64-apple-darwin",
 ]
 
 # Dev-dependencies are not in any artifact.

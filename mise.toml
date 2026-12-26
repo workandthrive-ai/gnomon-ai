@@ -3,7 +3,8 @@
 #   mise trust && mise bootstrap
 #
 # The machine brings mise, git, curl, a C compiler and Docker (the database
-# suites start their own Postgres containers). The targets are Linux.
+# suites start their own Postgres containers). The targets are Linux, and the
+# bindings also build for macOS on Apple silicon (ADR-0016).
 #
 # Rust is not listed here. mise reads rust-toolchain.toml, which CI and the
 # release builds read too.
@@ -17,7 +18,8 @@ min_version = "2026.12.0"
 idiomatic_version_file_enable_tools = ["rust"]
 # mise.lock records each tool's exact version, URL and checksum.
 lockfile = true
-lockfile_platforms = ["linux-x64", "linux-arm64"]
+# macos-arm64 is for the macOS smoke test in packages.yml.
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
 
 [tools]
 # The current LTS, for development. The test:node task below runs on the oldest
@@ -64,6 +66,8 @@ description = "Install the project's dependencies"
 run = [
   "cargo fetch --locked",
   "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
+  "npm ci --prefix clients/typescript --ignore-scripts --no-audit --no-fund",
+  "uv sync --locked --project clients/python",
 ]
 
 [tasks.lint]
@@ -101,3 +105,14 @@ description = "Build the Node addon and test it"
 # crates/gnomon-node/package.json), as in the test-node job.
 tools = { node = "24.0.0" }
 run = "scripts/test-node.sh"
+
+[tasks."test:client-typescript"]
+description = "Build the TypeScript HTTP client and test it against gnomon serve"
+# The oldest Node the npm package supports (engines in
+# clients/typescript/package.json), as in the test-clients job.
+tools = { node = "24.0.0" }
+run = "scripts/test-ts-client.sh"
+
+[tasks."test:client-python"]
+description = "Test the Python HTTP client against gnomon serve"
+run = "scripts/test-py-client.sh"

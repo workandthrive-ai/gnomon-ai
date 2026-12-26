@@ -221,10 +221,11 @@ and it confirms each kill on the unmutated files ([SQL mutants](#sql-mutants)).
 
 ## The lines a change touches
 
-CI's `mutants` job ([What CI runs](ci.md)) mutates only the lines a pull request changes. To run the
-same on a branch, give the runner its diff against the base. `git diff` must write the `a/` and `b/`
-prefixes: a configuration such as `diff.mnemonicPrefix` writes others, which `cargo-mutants` reads
-as a diff that changes nothing, so the runner refuses them.
+CI's `mutants` job ([What CI runs](ci.md)) mutates only the lines a pull request changes, and runs
+only when the pull request has the `mutants` label. To run the same on a branch, give the runner its
+diff against the base. `git diff` must write the `a/` and `b/` prefixes: a configuration such as
+`diff.mnemonicPrefix` writes others, which `cargo-mutants` reads as a diff that changes nothing, so
+the runner refuses them.
 
 ```sh
 git -c core.quotePath=false diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ origin/main...HEAD > target/branch.diff
@@ -459,6 +460,6 @@ released file never changes.
 
 ## In a ticket
 
-A ticket's closing comment reports the named mutation's failing run (`docs/agents/orchestration.md`)
-and the survivors in the lines the branch changed, as the shards of the `mutants` job list them. A
-sweep also reports its summary before and after.
+A ticket's closing comment reports the named mutation's failing run (`docs/agents/orchestration.md`).
+A ticket that changes auth, `transaction/mod.rs`, `0005_erasure.sql` or `0006_grants.sql` also reports
+the survivors in what the branch changed (ADR-0027). A sweep also reports its summary before and after.

@@ -19,7 +19,7 @@ Lane 3 exists apart from lane 2 because the two test different things. The bare 
 
 ## What CI runs, and when
 
-GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Its seven jobs run in parallel:
+GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Its eight jobs run in parallel:
 
 | Job | Runs | Required |
 |---|---|---|
@@ -28,6 +28,7 @@ GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each mer
 | `lint` | The migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check`, ESLint on the Node package's tests, the tests of the release notes script, the freeze check, the coverage map, the mutation runner and the SQL mutation script, `cargo deny check bans licenses sources`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `scripts/notices/generate.sh --check` for `THIRD-PARTY-NOTICES` | Yes |
 | `test-python` | `scripts/test-python.sh`, the Python binding's tests | Yes |
 | `test-node` | `mise run test:node`, the Node binding's tests | Yes |
+| `test-clients` | `mise run test:client-typescript` and `mise run test:client-python`, the HTTP clients' tests | No |
 | `mutants` | `scripts/mutants.py`, mutation testing of the lines a pull request changes (ADR-0027), on pull request runs only | No |
 | `advisories` | `cargo deny check advisories` | No |
 
@@ -47,9 +48,9 @@ Every job that tests against a database, `mutants` included, gets its image with
 
 Some versions are stated again where `mise.toml` cannot be read, and `crates/gnomon/tests/release.rs` fails when a copy drifts. The harness and its lane scripts name the Supabase CLI, each workflow names the mise it installs with, and the tests of the oldest supported Python and Node name the floors that the package manifests declare.
 
-The Rust toolchain stays outside mise: rustup is on the runner already and reads `rust-toolchain.toml`. `release.yml`'s npm publish job also sets up its own Node, because it runs only on a version tag, where a pull request cannot test a change to it.
+The Rust toolchain stays outside mise: rustup is on the runner already and reads `rust-toolchain.toml`. `release.yml`'s two npm publishing jobs, `npm` and `npm-client`, also set up their own Node, because they run only on a version tag, where a pull request cannot test a change to it.
 
-The repository is public, so no workflow uses a stored secret, pull request runs are triggered by `pull_request` and never `pull_request_target`, and every third-party action is pinned to a full commit SHA. The workflow tokens only read the repository, except in six jobs. The report job of the weekly `advisories.yml` can write issues. Each `analyze` job of `codeql.yml` can write security events, to upload its results. In `release.yml`, which runs only on a `v*` tag, `pypi` and `npm` have `id-token: write` for trusted publishing, `image` has `packages: write`, and `github-release` has `contents: write`. Of these six jobs, only `pypi`, `image` and the `analyze` jobs run third-party actions. Lanes 3 and 4 run on demand.
+The repository is public, so no workflow uses a stored secret, pull request runs are triggered by `pull_request` and never `pull_request_target`, and every third-party action is pinned to a full commit SHA. The workflow tokens only read the repository, except in eight jobs. The report job of the weekly `advisories.yml` can write issues. Each `analyze` job of `codeql.yml` can write security events, to upload its results. In `release.yml`, which runs only on a `v*` tag, `pypi`, `pypi-client`, `npm` and `npm-client` have `id-token: write` for trusted publishing, `image` has `packages: write`, and `github-release` has `contents: write`. Of these eight jobs, only `pypi`, `pypi-client`, `image` and the `analyze` jobs run third-party actions. Lanes 3 and 4 run on demand.
 
 Only the performance suite asserts a time budget, and CI does not run it, because it needs a quiet machine. CI builds it through Clippy's `--all-features`. The time limits in `.config/nextest.toml` stop a hung test and are not budgets.
 
