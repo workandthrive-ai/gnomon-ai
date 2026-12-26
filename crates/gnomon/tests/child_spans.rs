@@ -229,7 +229,7 @@ async fn a_single_call_has_one_span_named_for_it_with_how_it_ended() {
     // A Scope the caller cannot write.
     let billing = Scope::new("billing");
     let refused = caller.reset_gap_failures(tenant, &billing, None).await;
-    let refused = refused.unwrap_err().code().as_str();
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::InvalidWrite);
 
     let spans = spans::take();
     assert_eq!(
@@ -241,7 +241,10 @@ async fn a_single_call_has_one_span_named_for_it_with_how_it_ended() {
         "{spans:#?}"
     );
     assert_eq!(outcomes(&spans, "store.erasure_count"), ["ok"]);
-    assert_eq!(outcomes(&spans, "store.reset_gap_failures"), [refused]);
+    assert_eq!(
+        outcomes(&spans, "store.reset_gap_failures"),
+        ["invalid_write"]
+    );
     for span in &spans {
         assert_eq!(span.target, "gnomon::store");
         assert!(span.seconds() > 0.0, "{span:?}");
@@ -309,13 +312,15 @@ async fn a_transaction_says_whether_it_ended_well() {
     // A call in it failed, whichever way it then ends.
     let billing = Scope::new("billing");
     let mut tx = caller.transaction(None).await.unwrap();
-    tx.reset_gap_failures(&billing, None).await.unwrap_err();
+    let refused = tx.reset_gap_failures(&billing, None).await;
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::InvalidWrite);
     let error = tx.commit().await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::RolledBack);
     assert_eq!(outcome(), "rolled_back");
 
     let mut tx = caller.transaction(None).await.unwrap();
-    tx.reset_gap_failures(&billing, None).await.unwrap_err();
+    let refused = tx.reset_gap_failures(&billing, None).await;
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::InvalidWrite);
     tx.rollback().await.unwrap();
     assert_eq!(outcome(), "rolled_back");
     drop(db);
@@ -464,9 +469,9 @@ async fn a_maintain_run_that_is_refused_has_the_code_of_the_refusal() {
 
     let answered = api::call(&pipeline(), &user(&store, &tenant), api::MAINTAIN, request).await;
 
-    let refused = answered.unwrap_err().code().as_str();
+    assert_eq!(answered.unwrap_err().code(), ErrorCode::InvalidWrite);
     let spans = spans::take();
-    assert_eq!(outcomes(&spans, "pipeline.maintain"), [refused]);
+    assert_eq!(outcomes(&spans, "pipeline.maintain"), ["invalid_write"]);
 }
 
 #[tokio::test]
