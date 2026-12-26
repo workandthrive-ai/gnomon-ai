@@ -90,6 +90,27 @@ test('a token that cannot be sent is refused without repeating it', async () => 
   )
 })
 
+// The server redirects nothing. Following a proxy's redirect would send the
+// request body to another host, or turn an Erasure into a GET whose reply
+// reads as success.
+test('a redirect is an error and is not followed', async () => {
+  for (const status of [301, 302, 307, 308]) {
+    await withStub(
+      () => ({ status, headers: { location: '/elsewhere' } }),
+      async (url, requests) => {
+        await assert.rejects(new Client({ baseUrl: url }).asUser('t').eraseScope({ scope: 'support' }), {
+          name: 'Error',
+          message: `gnomon answered HTTP ${status} with no problem details`,
+        })
+        assert.deepEqual(
+          requests.map((request) => request.url),
+          ['/v1/erase_scope'],
+        )
+      },
+    )
+  }
+})
+
 test('a problem carries its Retry-After', async () => {
   const problem = JSON.stringify({ code: 'rate_limited', detail: 'too many calls', status: 429 })
   await withStub(

@@ -97,6 +97,9 @@ export class Caller extends Methods {
       method: 'POST',
       headers: { authorization: bearer(token), 'content-type': 'application/json' },
       body: JSON.stringify(request),
+      // The server redirects nothing. A redirect followed could send the body
+      // to another host, or read as the success of a call that never ran.
+      redirect: 'manual',
       signal: options.signal,
     })
     if (!response.ok) throw await failure(response)
