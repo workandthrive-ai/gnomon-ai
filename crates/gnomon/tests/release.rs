@@ -333,6 +333,16 @@ fn every_copy_of_a_tool_version_matches_mise_toml() {
         );
     }
 
+    // The npm publishing jobs check out no repository, so they cannot read
+    // mise.toml. They publish with the npm that this Node brings.
+    let release = read(".github/workflows/release.yml");
+    let nodes: Vec<&str> = release
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("node-version: "))
+        .collect();
+    let node = format!("\"{}\"", pin("node"));
+    assert_eq!(nodes, [node.as_str(), node.as_str()], "release.yml's Node");
+
     // One tool through two backends, for the two architectures.
     assert_eq!(
         tool("github:sourcefrog/cargo-mutants")["version"],
@@ -679,6 +689,39 @@ fn the_release_publishes_both_http_clients() {
     );
 }
 
+/// A job that may publish installs nothing from a package registry, so no
+/// package there can use its rights. npm comes with the pinned Node. Mutation:
+/// add `npm install -g npm` to a publishing job.
+#[test]
+fn no_publishing_job_installs_from_a_registry() {
+    let release = read(".github/workflows/release.yml");
+    let publishing = publishing_jobs(&release);
+    assert_eq!(
+        publishing,
+        [
+            "pypi",
+            "pypi-client",
+            "npm",
+            "npm-client",
+            "image",
+            "github-release"
+        ]
+    );
+    for name in publishing {
+        for command in commands(&job(&release, name)) {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            for word in [
+                "install", "i", "ci", "add", "exec", "npx", "pip", "pipx", "uv", "uvx",
+            ] {
+                assert!(
+                    !words.contains(&word),
+                    "the {name} job installs code: {command}"
+                );
+            }
+        }
+    }
+}
+
 /// npm reads `npm/name.tgz` as the GitHub repository `name.tgz` of the owner
 /// `npm`, and a path that starts with `./` as the file. The main package's path
 /// is also what the loop over the others skips, so both are written one way.
@@ -731,6 +774,29 @@ fn step<'a>(lines: &[&'a str], start: &str) -> Vec<&'a str> {
         .copied()
         .take_while(|l| !l.starts_with("- "));
     std::iter::once(lines[first]).chain(rest).collect()
+}
+
+/// The names of a workflow's jobs, in order.
+fn jobs(workflow: &str) -> Vec<&str> {
+    workflow
+        .lines()
+        .skip_while(|l| *l != "jobs:")
+        .filter_map(|l| l.strip_prefix("  ")?.strip_suffix(':'))
+        .filter(|name| !name.starts_with([' ', '#']))
+        .collect()
+}
+
+/// The jobs that hold a right to publish: a registry's OIDC token, or write
+/// access to the repository or its container packages.
+fn publishing_jobs(workflow: &str) -> Vec<&str> {
+    jobs(workflow)
+        .into_iter()
+        .filter(|name| {
+            commands(&job(workflow, name))
+                .iter()
+                .any(|c| c.ends_with(": write"))
+        })
+        .collect()
 }
 
 /// One job of a workflow: its key's line and every line indented under it.
