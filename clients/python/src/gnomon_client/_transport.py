@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from typing import TypeAlias, cast
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from typing import TypeAlias, TypedDict, cast
 from urllib.parse import quote
 
 import httpx
@@ -33,6 +35,37 @@ def _bearer(token: object) -> str:
     if not re.fullmatch(r"[\x21-\x7e]+", trimmed):
         raise TypeError("the token is not a bearer token: it is empty or holds a character a token cannot have")
     return f"Bearer {trimmed}"
+
+
+class _Options(TypedDict):
+    timeout: float | None
+    cookies: CookieJar
+    trust_env: bool
+
+
+def _plain_loopback(base_url: str) -> bool:
+    url = httpx.URL(base_url)
+    if url.scheme != "http":
+        return False
+    if url.host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(url.host).is_loopback
+    except ValueError:
+        return False
+
+
+def _options(base_url: str, timeout: float | None) -> _Options:
+    """What both of httpx's clients are made with."""
+    return {
+        "timeout": timeout,
+        # One client serves every user, so it keeps no cookie: one that a proxy
+        # set in a reply to one user would go with the next user's call.
+        "cookies": CookieJar(DefaultCookiePolicy(allowed_domains=[])),
+        # Over plain http a proxy reads the token, so a call to this host goes
+        # to none (ADR-0053). Any other call follows the environment.
+        "trust_env": not _plain_loopback(base_url),
+    }
 
 
 def _problem(response: httpx.Response) -> tuple[str, str] | None:
@@ -119,7 +152,7 @@ class Client:
         network: connecting, writing and reading. None, the default, waits
         without limit, as a call that runs a model can take minutes."""
         self._base = base_url.rstrip("/")
-        self._timeout = timeout
+        self._options = _options(self._base, timeout)
         self._blocking: httpx.Client | None = None
         # An httpx.AsyncClient's connections belong to the event loop that
         # opened them, so each loop has its own.
@@ -151,7 +184,7 @@ class Client:
 
     def _sync(self) -> httpx.Client:
         if self._blocking is None:
-            self._blocking = httpx.Client(timeout=self._timeout)
+            self._blocking = httpx.Client(**self._options)
         return self._blocking
 
     def _async(self) -> httpx.AsyncClient:
@@ -162,5 +195,5 @@ class Client:
             # that has closed is dropped here.
             for closed in [other for other in list(self._loops) if other.is_closed()]:
                 self._loops.pop(closed, None)
-            client = self._loops[loop] = httpx.AsyncClient(timeout=self._timeout)
+            client = self._loops[loop] = httpx.AsyncClient(**self._options)
         return client

@@ -43,7 +43,7 @@ A sync call cannot be cancelled. `Client(url, timeout=30)` limits each wait on t
 
 `client.close()` closes the connections of the sync calls, and `await client.aclose()` those of the running event loop.
 
-`httpx` reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment.
+The client keeps no cookie, because one `Client` serves every user. `httpx` reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment, except for a plain `http` URL on a loopback host, which goes to no proxy, so the token does not leave the machine unencrypted.
 
 ## Versions
 

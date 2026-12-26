@@ -170,6 +170,51 @@ def test_one_client_serves_one_event_loop_after_another() -> None:
     assert len(requests) == 2
 
 
+# A proxy can set a session cookie. One Client serves every user, so a cookie
+# kept from one user's reply would go with the next user's call.
+def test_a_cookie_from_one_reply_is_not_sent_with_another_call() -> None:
+    async def both(client: Client) -> None:
+        await client.as_user("a").search()
+        await client.as_user("b").search()
+
+    with stub(lambda _: Reply(headers={"set-cookie": "session=a; Path=/"})) as (url, requests):
+        client = Client(url)
+        client.as_user("a").search_sync()
+        client.as_user("b").search_sync()
+        asyncio.run(both(client))
+
+    assert len(requests) == 4
+    assert not any("cookie" in request.headers for request in requests)
+
+
+def proxy_from_the_environment(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", url)
+    monkeypatch.setenv("http_proxy", url)
+
+
+# Over plain http a proxy reads the token, and a request for this host has no
+# reason to leave it (ADR-0053).
+def test_a_plain_http_call_to_loopback_goes_to_no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    with stub(lambda _: Reply()) as (url, requests), stub(lambda _: Reply()) as (proxy, proxied):
+        proxy_from_the_environment(monkeypatch, proxy)
+        for base in (url, url.replace("127.0.0.1", "localhost")):
+            caller = Client(base).as_user("t")
+            caller.search_sync()
+            asyncio.run(caller.search())
+    assert (len(requests), proxied) == (4, [])
+
+
+def test_a_call_to_another_host_uses_the_environments_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    with stub(lambda _: Reply()) as (proxy, proxied):
+        proxy_from_the_environment(monkeypatch, proxy)
+        caller = Client("http://gnomon.test").as_user("t")
+        caller.search_sync()
+        asyncio.run(caller.search())
+    assert [request.path for request in proxied] == ["http://gnomon.test/v1/search"] * 2
+
+
 # A library that refuses a header can repeat it in its error, and applications
 # log errors.
 @pytest.mark.parametrize("token", ["sec\nret", "secr\u20act", "sec ret", "", None])
