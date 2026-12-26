@@ -46,12 +46,38 @@ fn the_wheel_takes_the_crate_version() {
     );
 }
 
+/// The Node package writes the version in its manifest, its lockfile and
+/// native.js, where napi-rs writes it into the check of each platform package.
+/// scripts/test-node.sh fails when native.js differs from a fresh build.
+/// Mutation: change the version in any one.
 #[test]
 fn the_npm_package_has_the_crate_version() {
+    let json = |file: &str| -> serde_json::Value { serde_json::from_str(&read(file)).unwrap() };
     // `napi create-npm-dirs` copies it into each platform package.
-    let package: serde_json::Value =
-        serde_json::from_str(&read("crates/gnomon-node/package.json")).unwrap();
-    assert_eq!(package["version"], gnomon::VERSION);
+    let package = json("crates/gnomon-node/package.json");
+    assert_eq!(package["version"], gnomon::VERSION, "package.json");
+    let lock = json("crates/gnomon-node/package-lock.json");
+    assert_eq!(lock["version"], gnomon::VERSION, "package-lock.json");
+    assert_eq!(
+        lock["packages"][""]["version"],
+        gnomon::VERSION,
+        "package-lock.json's root package"
+    );
+
+    let native = read("crates/gnomon-node/native.js");
+    let mut checks = 0;
+    for line in native.lines() {
+        let expected = if line.contains("bindingPackageVersion !== ") {
+            format!("bindingPackageVersion !== '{}'", gnomon::VERSION)
+        } else if line.contains("package version mismatch") {
+            format!("expected {} but got", gnomon::VERSION)
+        } else {
+            continue;
+        };
+        checks += 1;
+        assert!(line.contains(&expected), "native.js: {line}");
+    }
+    assert!(checks > 0, "native.js checks no version");
 }
 
 /// The two HTTP clients release under gnomon's version number (ADR-0041). Each

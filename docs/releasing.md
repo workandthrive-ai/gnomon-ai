@@ -3,8 +3,8 @@
 A release is one version number shared by the Rust crates, the `gnomon-ai` wheels, the `gnomon-ai`
 npm packages, the `gnomon` server binary, its container image and the two HTTP clients, both named
 `gnomon-ai-client`. The workspace sets it in `Cargo.toml`, and `crates/gnomon/tests/release.rs` fails
-when `crates/gnomon-node/package.json` or `crates/gnomon-python/pyproject.toml` disagrees, or when a
-client's manifest, lockfile or generated code does.
+when `crates/gnomon-python/pyproject.toml` sets another, or when the manifest, lockfile or generated
+code of the Node package or of a client disagrees.
 
 Every artifact carries the root `LICENSE`, and every artifact with compiled code carries
 `THIRD-PARTY-NOTICES` too. The second holds the licences of the Rust crates compiled into the
@@ -68,10 +68,10 @@ name the new files. #270 tracks rolling deploys.
 
 ## Smoke tests
 
-`packages.yml` installs each built artifact on its target and calls `run_queue` against a migrated
-database (`scripts/smoke/`). The glibc Linux artifacts run inside Amazon Linux 2023 and the musl
-ones inside Alpine, each on an x64 and an arm64 runner. The container image serves `GET /readyz` on
-`0.0.0.0:8080`, its default listen address.
+`packages.yml` installs each built artifact on its target (`scripts/smoke/`). The wheels, the npm
+packages and the server binary call `run_queue` against a migrated database. The glibc Linux
+artifacts run inside Amazon Linux 2023 and the musl ones inside Alpine, each on an x64 and an arm64
+runner. The container image serves `GET /readyz` on `0.0.0.0:8080`, its default listen address.
 
 The macOS wheel and npm package run the same `scripts/smoke/run.sh` on an Apple silicon runner
 (ADR-0041). GitHub's Apple silicon runners cannot run Docker, so that job installs PostgreSQL 18 and
