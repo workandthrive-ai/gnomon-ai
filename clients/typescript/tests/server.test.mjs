@@ -123,7 +123,7 @@ test('an Episode that was added is found by search and context', async () => {
   assert.match(context.text, /Jo/)
 })
 
-test('a refused call throws the server’s stable code and detail', async () => {
+test("a refused call throws the server's stable code and detail", async () => {
   const caller = client.asUser(userToken())
   const first = { ...episode, content: 'First.', episode_id: crypto.randomUUID() }
   await caller.addEpisode(first)

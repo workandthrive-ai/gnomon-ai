@@ -25,8 +25,8 @@ export class GnomonError extends Error {
   /** The seconds the reply's `Retry-After` asked for, if it had one. */
   readonly retryAfter?: number
   /**
-   * The message again. The server logs the full text of an error and does not
-   * send it, and the binding's error has this field.
+   * The message again. The binding's error has this field for the full text of
+   * an error, which the server does not send.
    */
   declare readonly private_detail: string
 

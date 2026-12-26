@@ -44,4 +44,4 @@ The server may still finish the call.
 
 ## Versions
 
-The client releases under gnomon's version number, so one version names one API. Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. A newer server takes an older client's requests.
+The client releases under gnomon's version number, so one version names one API. Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.

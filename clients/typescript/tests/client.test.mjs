@@ -34,7 +34,7 @@ async function withStub(reply, body) {
   }
 }
 
-test('the method names are the Node binding’s', () => {
+test("the method names are the Node binding's", () => {
   const source = fs.readFileSync(new URL('../../../crates/gnomon-node/index.js', import.meta.url), 'utf8')
   const table = source.match(/const OPERATIONS = Object\.freeze\(\{([\s\S]*?)\}\)/)[1]
   const binding = Object.fromEntries([...table.matchAll(/(\w+): '(\w+)'/g)].map((m) => [m[1], m[2]]))
@@ -47,6 +47,13 @@ test('the method names are the Node binding’s', () => {
 test('the package states its release', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(version, manifest.version)
+})
+
+test('the mise task runs on the oldest Node the package supports', () => {
+  const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8')
+  const floor = JSON.parse(read('../package.json')).engines.node.replace('>=', '')
+  const task = read('../../../mise.toml').split('[tasks."test:client-typescript"]')[1].split('\n[')[0]
+  assert.ok(task.includes(`tools = { node = "${floor}" }`), task)
 })
 
 test('a method posts its request to the route under the base URL', async () => {

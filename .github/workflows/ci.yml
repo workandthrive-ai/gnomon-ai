@@ -132,10 +132,10 @@ jobs:
       # The task runs on Node 24.0.0, the oldest the npm package supports.
       - run: mise run test:node
 
-  # The HTTP clients (ADR-0040), a step for each. scripts/test-ts-client.sh
-  # fails when the checked-in TypeScript client differs from what the OpenAPI
-  # document generates, then builds it and runs its tests against `gnomon
-  # serve` and the test database, on the oldest Node the package supports.
+  # The TypeScript HTTP client (ADR-0040). scripts/test-ts-client.sh fails when
+  # the checked-in client differs from what the OpenAPI document generates, then
+  # builds it and runs its tests against `gnomon serve` and the test database,
+  # on the oldest Node the package supports.
   test-clients:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
