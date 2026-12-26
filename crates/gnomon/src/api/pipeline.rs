@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::span::{operation_span, traced};
 use super::{ApiError, parse_time};
 use crate::pipeline::{
     CommunityOutcome, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop,
@@ -345,19 +346,23 @@ pub async fn maintain(
     caller: &Caller<'_>,
     request: &MaintainRequest,
 ) -> Result<MaintainResponse, ApiError> {
-    let valid_at = match &request.valid_at {
-        Some(t) => parse_time("valid_at", t)?,
-        None => Timestamp::now(),
-    };
-    let deadline = maintain_deadline(request)?;
-    let scope = Scope::new(request.scope.clone());
-    let run = pipeline.maintain(caller, request.tenant.map(TenantId), &scope, valid_at);
-    // Each repair commits on its own, so a run cut off here keeps what it
-    // wrote. The model call in flight is dropped.
-    match tokio::time::timeout(deadline, run).await {
-        Ok(report) => Ok(maintain_view(report?)),
-        Err(_) => Err(ApiError::DeadlinePassed(deadline)),
-    }
+    let span = operation_span!(MAINTAIN, caller);
+    traced(span, caller, request.tenant, async {
+        let valid_at = match &request.valid_at {
+            Some(t) => parse_time("valid_at", t)?,
+            None => Timestamp::now(),
+        };
+        let deadline = maintain_deadline(request)?;
+        let scope = Scope::new(request.scope.clone());
+        let run = pipeline.maintain(caller, request.tenant.map(TenantId), &scope, valid_at);
+        // Each repair commits on its own, so a run cut off here keeps what it
+        // wrote. The model call in flight is dropped.
+        match tokio::time::timeout(deadline, run).await {
+            Ok(report) => Ok(maintain_view(report?)),
+            Err(_) => Err(ApiError::DeadlinePassed(deadline)),
+        }
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -505,11 +510,15 @@ pub async fn run_queue(
     caller: &Caller<'_>,
     request: &RunQueueRequest,
 ) -> Result<RunQueueResponse, ApiError> {
-    let (deadline, max_stages) = queue_bounds(request)?;
-    let report = pipeline
-        .run_queue(caller, request.tenant.map(TenantId), deadline, max_stages)
-        .await?;
-    Ok(queue_view(report))
+    let span = operation_span!(RUN_QUEUE, caller);
+    traced(span, caller, request.tenant, async {
+        let (deadline, max_stages) = queue_bounds(request)?;
+        let report = pipeline
+            .run_queue(caller, request.tenant.map(TenantId), deadline, max_stages)
+            .await?;
+        Ok(queue_view(report))
+    })
+    .await
 }
 
 /// Asks how much queued work is due in the caller's writable Scopes.
@@ -531,9 +540,13 @@ pub async fn count_due(
     caller: &Caller<'_>,
     request: &CountDueRequest,
 ) -> Result<DueView, ApiError> {
-    Ok(due_view(
-        caller.count_due(request.tenant.map(TenantId)).await?,
-    ))
+    let span = operation_span!(COUNT_DUE, caller);
+    traced(span, caller, request.tenant, async {
+        Ok(due_view(
+            caller.count_due(request.tenant.map(TenantId)).await?,
+        ))
+    })
+    .await
 }
 
 #[cfg(test)]

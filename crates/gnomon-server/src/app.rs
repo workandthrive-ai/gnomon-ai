@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use futures_util::FutureExt;
-use gnomon::api::{self, ApiError, DeadlineClass, ErrorCode, Operation};
+use gnomon::api::{self, ApiError, DeadlineClass, ErrorCode, Operation, Surface};
 use gnomon::auth::{AuthError, Route, Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
@@ -207,32 +207,41 @@ impl App {
         body: Body,
     ) -> Result<H::Output, Problem> {
         let operation = handler.operation();
-        let call = self.pass(route, token, handler, body);
-        match operation.deadline {
-            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
+        // When the deadline falls, or `None` for a call with none.
+        let cut_off = match operation.deadline {
+            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => None,
             // `Bounded`. `DeadlineClass` is non-exhaustive, and a class this
-            // gate does not name is bounded too.
-            _ => match tokio::time::timeout(self.request_deadline, call).await {
-                Ok(done) => done,
-                Err(_) => {
-                    tracing::warn!(
-                        operation = operation.name,
-                        deadline = ?self.request_deadline,
-                        "a call ended at the request deadline"
-                    );
-                    Err(deadline_passed(self.request_deadline))
-                }
-            },
+            // gate does not name is bounded too. A deadline past the clock's
+            // end never falls.
+            _ => tokio::time::Instant::now().checked_add(self.request_deadline),
+        };
+        let call = self.pass(route, token, handler, body, cut_off);
+        let Some(at) = cut_off else {
+            return call.await;
+        };
+        match tokio::time::timeout_at(at, call).await {
+            Ok(done) => done,
+            Err(_) => {
+                tracing::warn!(
+                    operation = operation.name,
+                    deadline = ?self.request_deadline,
+                    "a call ended at the request deadline"
+                );
+                Err(deadline_passed(self.request_deadline))
+            }
         }
     }
 
-    /// The steps of the gate, with no deadline of the request's.
+    /// The steps of the gate, with no deadline of the request's. `cut_off`
+    /// is when [`invoke`](Self::invoke) drops them, which the span of the
+    /// call is told (ADR-0051).
     async fn pass<H: Handler>(
         &self,
         route: Route,
         token: Token<'_>,
         handler: &H,
         body: Body,
+        cut_off: Option<tokio::time::Instant>,
     ) -> Result<H::Output, Problem> {
         let operation = handler.operation();
         let name = operation.name;
@@ -263,6 +272,15 @@ impl App {
             // logged, as a token not for its route is.
             _ => return Err(refusal(AuthError::NotForRoute, route, Some(name))),
         };
+        // The Surface the Operation's span names. `gnomon mcp` over standard
+        // input and output takes the MCP route too.
+        let mut caller = caller.on_surface(match route {
+            Route::Mcp => Surface::Mcp,
+            _ => Surface::Http,
+        });
+        if let Some(at) = cut_off {
+            caller = caller.cut_off_at(at.into_std());
+        }
         // A panic in the call ends this call and no other. MCP runs a tool
         // in a task of rmcp's own, where no layer of the router sees a
         // panic and the request would never be answered.

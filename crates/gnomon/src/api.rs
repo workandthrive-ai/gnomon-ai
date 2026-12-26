@@ -16,13 +16,26 @@
 //! [`GET_AS_OF`], the Store operations of [`store`] and the Pipeline
 //! operations of [`pipeline`]. A new operation adds a name, a request, a
 //! response and an entry of [`REGISTRY`].
+//!
+//! Every call of an Operation emits one span (ADR-0051), whether it comes
+//! through [`call`], [`Operation::run`] or the Operation's function here. The
+//! span is named for the Operation, its target is `gnomon::operation`, and it
+//! holds `operation`; `surface`, the [`Surface`] that served the call;
+//! `tenant`, the Tenant ID, unset when the call ended before it named or
+//! reached one; `outcome`, `ok`, the error's code, or `cancelled` for a call
+//! dropped before it answered; and `duration`, in seconds. A call a server's
+//! gate refuses before it runs the Operation emits none. A host process that
+//! installs a `tracing` subscriber reads them; gnomon installs none here.
 
 mod operations;
 mod pipeline;
+mod span;
 mod store;
 
 pub use operations::*;
 pub use pipeline::*;
+pub use span::Surface;
+pub(crate) use span::ran_in;
 pub use store::*;
 
 use jiff::Timestamp;
@@ -30,6 +43,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use self::span::{operation_span, traced};
 use crate::auth::AuthError;
 use crate::pipeline::{AddEpisode, ContextRow, Format, Pipeline, PipelineError, StageReport};
 use crate::{Caller, EdgeId, Episode, EpisodeId, Error, NodeId, Scope, TenantId};
@@ -692,29 +706,33 @@ pub async fn add_episode(
     caller: &Caller<'_>,
     request: &AddEpisodeRequest,
 ) -> Result<AddEpisodeResponse, ApiError> {
-    let mut call = AddEpisode::new(
-        Scope::new(request.scope.clone()),
-        request.content.clone(),
-        parse_time("reference_time", &request.reference_time)?,
-    );
-    call.tenant = request.tenant.map(TenantId);
-    call.id = request.episode_id.map(EpisodeId);
-    call.authority = request.authority;
-    call.wait = request.wait;
-    call.background = request.background.iter().copied().map(EpisodeId).collect();
-    let result = pipeline.add_episode(caller, call).await?;
-    Ok(AddEpisodeResponse {
-        episode_id: result.episode.0,
-        complete: result.is_complete(),
-        stages: result
-            .stages
-            .iter()
-            .map(|s| StageView {
-                stage: s.stage.clone(),
-                status: stage_state(&s.report),
-            })
-            .collect(),
+    let span = operation_span!(ADD_EPISODE, caller);
+    traced(span, caller, request.tenant, async {
+        let mut call = AddEpisode::new(
+            Scope::new(request.scope.clone()),
+            request.content.clone(),
+            parse_time("reference_time", &request.reference_time)?,
+        );
+        call.tenant = request.tenant.map(TenantId);
+        call.id = request.episode_id.map(EpisodeId);
+        call.authority = request.authority;
+        call.wait = request.wait;
+        call.background = request.background.iter().copied().map(EpisodeId).collect();
+        let result = pipeline.add_episode(caller, call).await?;
+        Ok(AddEpisodeResponse {
+            episode_id: result.episode.0,
+            complete: result.is_complete(),
+            stages: result
+                .stages
+                .iter()
+                .map(|s| StageView {
+                    stage: s.stage.clone(),
+                    status: stage_state(&s.report),
+                })
+                .collect(),
+        })
     })
+    .await
 }
 
 /// Reads as of what gnomon believed at `request.known_at`.
@@ -722,36 +740,40 @@ pub async fn get_as_of(
     caller: &Caller<'_>,
     request: &GetAsOfRequest,
 ) -> Result<GetAsOfResponse, ApiError> {
-    let tenant = request.tenant.map(TenantId);
-    let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
-    let mut response = GetAsOfResponse {
-        episode: None,
-        node: None,
-        edge: None,
-    };
-    match request.target {
-        AsOfTarget::Episode { id } => {
-            let known_at = as_of.known_at;
-            response.episode = caller
-                .read_episode(tenant, EpisodeId(id))
-                .await?
-                .filter(|e| known_at.is_none_or(|k| e.recorded_at <= k))
-                .map(|e| episode_view(e, known_at));
+    let span = operation_span!(GET_AS_OF, caller);
+    traced(span, caller, request.tenant, async {
+        let tenant = request.tenant.map(TenantId);
+        let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
+        let mut response = GetAsOfResponse {
+            episode: None,
+            node: None,
+            edge: None,
+        };
+        match request.target {
+            AsOfTarget::Episode { id } => {
+                let known_at = as_of.known_at;
+                response.episode = caller
+                    .read_episode(tenant, EpisodeId(id))
+                    .await?
+                    .filter(|e| known_at.is_none_or(|k| e.recorded_at <= k))
+                    .map(|e| episode_view(e, known_at));
+            }
+            AsOfTarget::Node { id } => {
+                response.node = caller
+                    .read_node(tenant, NodeId(id), as_of)
+                    .await?
+                    .map(store::node_version_view);
+            }
+            AsOfTarget::Edge { id } => {
+                response.edge = caller
+                    .read_edge(tenant, EdgeId(id), as_of)
+                    .await?
+                    .map(store::edge_version_view);
+            }
         }
-        AsOfTarget::Node { id } => {
-            response.node = caller
-                .read_node(tenant, NodeId(id), as_of)
-                .await?
-                .map(store::node_version_view);
-        }
-        AsOfTarget::Edge { id } => {
-            response.edge = caller
-                .read_edge(tenant, EdgeId(id), as_of)
-                .await?
-                .map(store::edge_version_view);
-        }
-    }
-    Ok(response)
+        Ok(response)
+    })
+    .await
 }
 
 /// Context for `request.query`, read as `caller`.
@@ -760,22 +782,27 @@ pub async fn context(
     caller: &Caller<'_>,
     request: &ContextRequest,
 ) -> Result<ContextResponse, ApiError> {
-    let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
-    let mut call = crate::pipeline::ContextRequest::new(request.query.clone(), request.max_tokens);
-    call.tenant = request.tenant.map(TenantId);
-    call.valid_at = Some(as_of.valid_at);
-    call.known_at = as_of.known_at;
-    call.limit = request.limit;
-    call.center_nodes = request.center_nodes.iter().copied().map(NodeId).collect();
-    call.include_citations = request.include_citations;
-    call.format = request.format.map(Format::from);
-    let context = pipeline.context(caller, call).await?;
-    Ok(ContextResponse {
-        rows: context.rows,
-        text: context.text,
-        embedded: context.embedded,
-        reranked: context.reranked,
+    let span = operation_span!(CONTEXT, caller);
+    traced(span, caller, request.tenant, async {
+        let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
+        let mut call =
+            crate::pipeline::ContextRequest::new(request.query.clone(), request.max_tokens);
+        call.tenant = request.tenant.map(TenantId);
+        call.valid_at = Some(as_of.valid_at);
+        call.known_at = as_of.known_at;
+        call.limit = request.limit;
+        call.center_nodes = request.center_nodes.iter().copied().map(NodeId).collect();
+        call.include_citations = request.include_citations;
+        call.format = request.format.map(Format::from);
+        let context = pipeline.context(caller, call).await?;
+        Ok(ContextResponse {
+            rows: context.rows,
+            text: context.text,
+            embedded: context.embedded,
+            reranked: context.reranked,
+        })
     })
+    .await
 }
 
 /// Puts `tenant` in a request body that leaves its Tenant out: one with no

@@ -451,6 +451,22 @@ impl Tools {
                 && worker.tenant.is_none_or(|t| Some(t) == tenant))
     }
 
+    /// Whether an `add_episode` with these arguments runs its stages before
+    /// it returns. The tool takes no `wait` of its own (ADR-0019): a
+    /// model-driven client does not wait on stages a worker will run, and
+    /// with no worker the call runs them.
+    fn waits(&self, arguments: &Value) -> Result<bool, ApiError> {
+        if arguments.get("wait").is_some() {
+            return Err(ApiError::InvalidRequest(
+                "`wait` is not an argument of the MCP tool: whether add_episode \
+                 waits is the deployment's choice"
+                    .into(),
+            ));
+        }
+        let request: api::AddEpisodeRequest = read(arguments.clone())?;
+        Ok(!self.worker_claims(request.tenant, &request.scope))
+    }
+
     /// The token of this call, for the gate ([`App::invoke`]).
     fn token(&self, context: &RequestContext<RoleServer>) -> Result<Token<'_>, ErrorData> {
         match &self.credentials {
@@ -494,24 +510,19 @@ impl Handler for ToolCall<'_> {
     ) -> Result<CallToolResult, ApiError> {
         Ok(match self.operation.name {
             api::CONTEXT => {
-                let request: api::ContextRequest = read(body)?;
+                let context = self.operation.run(&app.pipeline, caller, body).await?;
                 // Context's text only: MCP returns no rows (ADR-0016).
-                let context = api::context(&app.pipeline, caller, &request).await?;
-                CallToolResult::success(vec![ContentBlock::text(context.text)])
+                let text = context["text"].as_str().expect("context has its text");
+                CallToolResult::success(vec![ContentBlock::text(text)])
             }
             api::ADD_EPISODE => {
-                if body.get("wait").is_some() {
-                    return Err(ApiError::InvalidRequest(
-                        "`wait` is not an argument of the MCP tool: whether add_episode \
-                             waits is the deployment's choice"
-                            .into(),
-                    ));
-                }
-                let mut request: api::AddEpisodeRequest = read(body)?;
-                // ADR-0019: a model-driven client does not wait on stages
-                // a worker will run, and with no worker the call runs them.
-                request.wait = !self.tools.worker_claims(request.tenant, &request.scope);
-                structured(api::add_episode(&app.pipeline, caller, &request).await?)
+                let mut body = body;
+                body["wait"] = self
+                    .tools
+                    .waits(&body)
+                    .map_err(|error| self.operation.refused(caller, &body, error))?
+                    .into();
+                structured(self.operation.run(&app.pipeline, caller, body).await?)
             }
             _ => structured(self.operation.run(&app.pipeline, caller, body).await?),
         })

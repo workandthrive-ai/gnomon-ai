@@ -7,8 +7,10 @@
 //! the parameters of a database statement, so every target outside gnomon
 //! is held at `info`, whatever `RUST_LOG` asks for.
 //!
-//! Each HTTP request runs in a span named `request` with its operation, so
-//! the events of a call, the model usage and cost among them, go together.
+//! Each Operation call runs in a span named for the Operation, over HTTP and
+//! MCP alike, so the events of a call, the model usage and cost among them,
+//! go together. `gnomon::api` opens it and says what it holds (ADR-0051). A
+//! call the gate refuses before it runs the Operation has none.
 //!
 //! With the `otlp` feature, `server.otlp` sends the spans and their events
 //! to a collector over OTLP/HTTP. Without it, nothing leaves the process,
@@ -92,7 +94,15 @@ pub fn init(otlp: Option<&OtlpConfig>) -> Result<Telemetry, String> {
         Some(config) => {
             use opentelemetry::trace::TracerProvider as _;
             let provider = exporter(config)?;
-            let traces = tracing_opentelemetry::layer().with_tracer(provider.tracer("gnomon"));
+            // The layer adds `code.*`, `thread.*`, `target`, `busy_ns` and
+            // `idle_ns` to each span unless it is told not to, and ADR-0051's
+            // list names none of them.
+            let traces = tracing_opentelemetry::layer()
+                .with_location(false)
+                .with_threads(false)
+                .with_target(false)
+                .with_tracked_inactivity(false)
+                .with_tracer(provider.tracer("gnomon"));
             registry.with(traces).init();
             Ok(Telemetry {
                 provider: Some(provider),

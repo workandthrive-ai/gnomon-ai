@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::span::{operation_span, traced};
 use super::{ApiError, parse_time};
 use crate::{
     AsOf, Bound, BranchRank, Caller, Direction, EdgeId, EdgeVersion, EpisodeId, Kind, KindOf,
@@ -417,50 +418,54 @@ pub async fn traverse(
     caller: &Caller<'_>,
     request: &TraverseRequest,
 ) -> Result<TraverseResponse, ApiError> {
-    let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
-    let at = offset_of(request.cursor.as_deref())?;
-    let as_of = if request.cursor.is_some() {
-        as_of(at.valid_at.as_deref(), at.known_at.as_deref())?
-    } else {
-        as_of(request.valid_at.as_deref(), request.known_at.as_deref())?
-    };
-    let traversal = Traversal {
-        direction: match request.direction {
-            DirectionView::Outgoing => Direction::Outgoing,
-            DirectionView::Incoming => Direction::Incoming,
-            DirectionView::Both => Direction::Both,
-        },
-        kinds: request.kinds.clone(),
-    };
-    let steps = caller
-        .traverse(
-            request.tenant.map(TenantId),
-            NodeId(request.node_id),
-            as_of,
-            &traversal,
-        )
-        .await?;
-    let next = Cursor {
-        offset: 0,
-        valid_at: Some(time(as_of.valid_at)),
-        known_at: as_of.known_at.map(time),
-    };
-    let (steps, next_cursor) = page(steps, at.offset, size, next);
-    Ok(TraverseResponse {
-        steps: steps
-            .into_iter()
-            .map(|s| StepView {
-                direction: match s.direction {
-                    Direction::Incoming => DirectionView::Incoming,
-                    Direction::Outgoing | Direction::Both => DirectionView::Outgoing,
-                },
-                edge: edge_version_view(s.edge),
-                neighbour: s.neighbour.0,
-                neighbour_version: s.neighbour_version.map(node_version_view),
-            })
-            .collect(),
-        next_cursor,
+    let span = operation_span!(TRAVERSE, caller);
+    traced(span, caller, request.tenant, async {
+        let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
+        let at = offset_of(request.cursor.as_deref())?;
+        let as_of = if request.cursor.is_some() {
+            as_of(at.valid_at.as_deref(), at.known_at.as_deref())?
+        } else {
+            as_of(request.valid_at.as_deref(), request.known_at.as_deref())?
+        };
+        let traversal = Traversal {
+            direction: match request.direction {
+                DirectionView::Outgoing => Direction::Outgoing,
+                DirectionView::Incoming => Direction::Incoming,
+                DirectionView::Both => Direction::Both,
+            },
+            kinds: request.kinds.clone(),
+        };
+        let steps = caller
+            .traverse(
+                request.tenant.map(TenantId),
+                NodeId(request.node_id),
+                as_of,
+                &traversal,
+            )
+            .await?;
+        let next = Cursor {
+            offset: 0,
+            valid_at: Some(time(as_of.valid_at)),
+            known_at: as_of.known_at.map(time),
+        };
+        let (steps, next_cursor) = page(steps, at.offset, size, next);
+        Ok(TraverseResponse {
+            steps: steps
+                .into_iter()
+                .map(|s| StepView {
+                    direction: match s.direction {
+                        Direction::Incoming => DirectionView::Incoming,
+                        Direction::Outgoing | Direction::Both => DirectionView::Outgoing,
+                    },
+                    edge: edge_version_view(s.edge),
+                    neighbour: s.neighbour.0,
+                    neighbour_version: s.neighbour_version.map(node_version_view),
+                })
+                .collect(),
+            next_cursor,
+        })
     })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -655,64 +660,68 @@ pub async fn search(
     caller: &Caller<'_>,
     request: &SearchRequest,
 ) -> Result<SearchResponse, ApiError> {
-    let limit = page_size(request.limit, DEFAULT_SEARCH_LIMIT)?;
-    let defaults = SearchWeights::default();
-    let w = request.weights;
-    let seeds: Vec<NodeId> = request.seeds.iter().copied().map(NodeId).collect();
-    let query = crate::SearchRequest {
-        text: &request.text,
-        embedding: request.embedding.as_deref(),
-        as_of: as_of(request.valid_at.as_deref(), request.known_at.as_deref())?,
-        seeds: &seeds,
-        depth: request.depth.unwrap_or(1),
-        weights: SearchWeights {
-            vector: w.vector.unwrap_or(defaults.vector),
-            full_text: w.full_text.unwrap_or(defaults.full_text),
-            neighbourhood: w.neighbourhood.unwrap_or(defaults.neighbourhood),
-            mentions: w.mentions.unwrap_or(defaults.mentions),
-            connectedness: w.connectedness.unwrap_or(defaults.connectedness),
-        },
-    };
-    let results = caller
-        .search(request.tenant.map(TenantId), &query, limit as i32)
-        .await?;
-    Ok(SearchResponse {
-        results: results
-            .into_iter()
-            .map(|r| SearchResultView {
-                hit: match r.hit {
-                    SearchHit::Version { version, of } => match of {
-                        Versioned::Node(n) => HitView::Version {
-                            version: version.0,
-                            of: VersionOf::Node,
-                            id: n.0,
+    let span = operation_span!(SEARCH, caller);
+    traced(span, caller, request.tenant, async {
+        let limit = page_size(request.limit, DEFAULT_SEARCH_LIMIT)?;
+        let defaults = SearchWeights::default();
+        let w = request.weights;
+        let seeds: Vec<NodeId> = request.seeds.iter().copied().map(NodeId).collect();
+        let query = crate::SearchRequest {
+            text: &request.text,
+            embedding: request.embedding.as_deref(),
+            as_of: as_of(request.valid_at.as_deref(), request.known_at.as_deref())?,
+            seeds: &seeds,
+            depth: request.depth.unwrap_or(1),
+            weights: SearchWeights {
+                vector: w.vector.unwrap_or(defaults.vector),
+                full_text: w.full_text.unwrap_or(defaults.full_text),
+                neighbourhood: w.neighbourhood.unwrap_or(defaults.neighbourhood),
+                mentions: w.mentions.unwrap_or(defaults.mentions),
+                connectedness: w.connectedness.unwrap_or(defaults.connectedness),
+            },
+        };
+        let results = caller
+            .search(request.tenant.map(TenantId), &query, limit as i32)
+            .await?;
+        Ok(SearchResponse {
+            results: results
+                .into_iter()
+                .map(|r| SearchResultView {
+                    hit: match r.hit {
+                        SearchHit::Version { version, of } => match of {
+                            Versioned::Node(n) => HitView::Version {
+                                version: version.0,
+                                of: VersionOf::Node,
+                                id: n.0,
+                            },
+                            Versioned::Edge(e) => HitView::Version {
+                                version: version.0,
+                                of: VersionOf::Edge,
+                                id: e.0,
+                            },
                         },
-                        Versioned::Edge(e) => HitView::Version {
-                            version: version.0,
-                            of: VersionOf::Edge,
-                            id: e.0,
+                        SearchHit::Summary { summary, node } => HitView::Summary {
+                            summary: summary.0,
+                            node: node.0,
+                        },
+                        SearchHit::Community(c) => HitView::Community {
+                            community: c.0,
+                            lasting: r.lasting_community.map(|l| l.0),
                         },
                     },
-                    SearchHit::Summary { summary, node } => HitView::Summary {
-                        summary: summary.0,
-                        node: node.0,
-                    },
-                    SearchHit::Community(c) => HitView::Community {
-                        community: c.0,
-                        lasting: r.lasting_community.map(|l| l.0),
-                    },
-                },
-                scope: r.scope.to_string(),
-                score: r.score,
-                rank: r.rank,
-                vector: r.vector.map(branch),
-                full_text: r.full_text.map(branch),
-                neighbourhood: r.neighbourhood.map(branch),
-                mentions: signal(r.mentions),
-                connectedness: signal(r.connectedness),
-            })
-            .collect(),
+                    scope: r.scope.to_string(),
+                    score: r.score,
+                    rank: r.rank,
+                    vector: r.vector.map(branch),
+                    full_text: r.full_text.map(branch),
+                    neighbourhood: r.neighbourhood.map(branch),
+                    mentions: signal(r.mentions),
+                    connectedness: signal(r.connectedness),
+                })
+                .collect(),
+        })
     })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -774,25 +783,29 @@ pub async fn citations(
     caller: &Caller<'_>,
     request: &CitationsRequest,
 ) -> Result<CitationsResponse, ApiError> {
-    let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
-    let at = offset_of(request.cursor.as_deref())?;
-    let all = caller
-        .list_citations(request.tenant.map(TenantId), VersionId(request.version_id))
-        .await?;
-    let (citations, next_cursor) = page(all, at.offset, size, at.clone());
-    Ok(CitationsResponse {
-        citations: citations
-            .into_iter()
-            .map(|c| CitationView {
-                episode: c.episode.0,
-                property: c.property,
-                place: c.place,
-                recorded_at: time(c.recorded_at),
-                episode_recorded_at: time(c.episode_recorded_at),
-            })
-            .collect(),
-        next_cursor,
+    let span = operation_span!(CITATIONS, caller);
+    traced(span, caller, request.tenant, async {
+        let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
+        let at = offset_of(request.cursor.as_deref())?;
+        let all = caller
+            .list_citations(request.tenant.map(TenantId), VersionId(request.version_id))
+            .await?;
+        let (citations, next_cursor) = page(all, at.offset, size, at.clone());
+        Ok(CitationsResponse {
+            citations: citations
+                .into_iter()
+                .map(|c| CitationView {
+                    episode: c.episode.0,
+                    property: c.property,
+                    place: c.place,
+                    recorded_at: time(c.recorded_at),
+                    episode_recorded_at: time(c.episode_recorded_at),
+                })
+                .collect(),
+            next_cursor,
+        })
     })
+    .await
 }
 
 /// Lists the Episodes behind a Node that the caller can read.
@@ -842,22 +855,26 @@ pub async fn list_node_episodes(
     caller: &Caller<'_>,
     request: &ListNodeEpisodesRequest,
 ) -> Result<ListNodeEpisodesResponse, ApiError> {
-    let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
-    let at = offset_of(request.cursor.as_deref())?;
-    let all = caller
-        .list_node_episodes(request.tenant.map(TenantId), NodeId(request.node_id))
-        .await?;
-    let (episodes, next_cursor) = page(all, at.offset, size, at.clone());
-    Ok(ListNodeEpisodesResponse {
-        episodes: episodes
-            .into_iter()
-            .map(|e| NodeEpisodeView {
-                episode: e.episode.0,
-                scope: e.scope.to_string(),
-            })
-            .collect(),
-        next_cursor,
+    let span = operation_span!(LIST_NODE_EPISODES, caller);
+    traced(span, caller, request.tenant, async {
+        let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
+        let at = offset_of(request.cursor.as_deref())?;
+        let all = caller
+            .list_node_episodes(request.tenant.map(TenantId), NodeId(request.node_id))
+            .await?;
+        let (episodes, next_cursor) = page(all, at.offset, size, at.clone());
+        Ok(ListNodeEpisodesResponse {
+            episodes: episodes
+                .into_iter()
+                .map(|e| NodeEpisodeView {
+                    episode: e.episode.0,
+                    scope: e.scope.to_string(),
+                })
+                .collect(),
+            next_cursor,
+        })
     })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -896,13 +913,17 @@ pub async fn retract_episode(
     caller: &Caller<'_>,
     request: &RetractEpisodeRequest,
 ) -> Result<RetractEpisodeResponse, ApiError> {
-    let r = caller
-        .retract_episode(request.tenant.map(TenantId), EpisodeId(request.episode_id))
-        .await?;
-    Ok(RetractEpisodeResponse {
-        recorded_at: time(r.recorded_at),
-        retracted: r.retracted.into_iter().map(|v| v.0).collect(),
+    let span = operation_span!(RETRACT_EPISODE, caller);
+    traced(span, caller, request.tenant, async {
+        let r = caller
+            .retract_episode(request.tenant.map(TenantId), EpisodeId(request.episode_id))
+            .await?;
+        Ok(RetractEpisodeResponse {
+            recorded_at: time(r.recorded_at),
+            retracted: r.retracted.into_iter().map(|v| v.0).collect(),
+        })
     })
+    .await
 }
 
 /// Erases an Episode and everything derived from it alone (ADR-0003). It
@@ -951,16 +972,20 @@ pub async fn erase_episode(
     caller: &Caller<'_>,
     request: &EraseEpisodeRequest,
 ) -> Result<EraseEpisodeResponse, ApiError> {
-    let e = caller
-        .erase_episode(request.tenant.map(TenantId), EpisodeId(request.episode_id))
-        .await?;
-    Ok(EraseEpisodeResponse {
-        erased_at: time(e.erased_at),
-        recomputed_nodes: ids(e.recomputed_nodes, |n| n.0),
-        recomputed_edges: ids(e.recomputed_edges, |n| n.0),
-        erased_nodes: ids(e.erased_nodes, |n| n.0),
-        erased_edges: ids(e.erased_edges, |n| n.0),
+    let span = operation_span!(ERASE_EPISODE, caller);
+    traced(span, caller, request.tenant, async {
+        let e = caller
+            .erase_episode(request.tenant.map(TenantId), EpisodeId(request.episode_id))
+            .await?;
+        Ok(EraseEpisodeResponse {
+            erased_at: time(e.erased_at),
+            recomputed_nodes: ids(e.recomputed_nodes, |n| n.0),
+            recomputed_edges: ids(e.recomputed_edges, |n| n.0),
+            erased_nodes: ids(e.erased_nodes, |n| n.0),
+            erased_edges: ids(e.erased_edges, |n| n.0),
+        })
     })
+    .await
 }
 
 /// Erases a Node, every Edge that joins it, and their rows (ADR-0003). It
@@ -1044,10 +1069,14 @@ pub async fn erase_node(
     caller: &Caller<'_>,
     request: &EraseNodeRequest,
 ) -> Result<GraphErasureResponse, ApiError> {
-    let tenant = request.tenant.map(TenantId);
-    Ok(graph_erasure(
-        caller.erase_node(tenant, NodeId(request.node_id)).await?,
-    ))
+    let span = operation_span!(ERASE_NODE, caller);
+    traced(span, caller, request.tenant, async {
+        let tenant = request.tenant.map(TenantId);
+        Ok(graph_erasure(
+            caller.erase_node(tenant, NodeId(request.node_id)).await?,
+        ))
+    })
+    .await
 }
 
 /// Erases an Edge.
@@ -1055,10 +1084,14 @@ pub async fn erase_edge(
     caller: &Caller<'_>,
     request: &EraseEdgeRequest,
 ) -> Result<GraphErasureResponse, ApiError> {
-    let tenant = request.tenant.map(TenantId);
-    Ok(graph_erasure(
-        caller.erase_edge(tenant, EdgeId(request.edge_id)).await?,
-    ))
+    let span = operation_span!(ERASE_EDGE, caller);
+    traced(span, caller, request.tenant, async {
+        let tenant = request.tenant.map(TenantId);
+        Ok(graph_erasure(
+            caller.erase_edge(tenant, EdgeId(request.edge_id)).await?,
+        ))
+    })
+    .await
 }
 
 /// Erases a Scope.
@@ -1066,9 +1099,13 @@ pub async fn erase_scope(
     caller: &Caller<'_>,
     request: &EraseScopeRequest,
 ) -> Result<GraphErasureResponse, ApiError> {
-    let tenant = request.tenant.map(TenantId);
-    let scope = Scope::new(request.scope.clone());
-    Ok(graph_erasure(caller.erase_scope(tenant, &scope).await?))
+    let span = operation_span!(ERASE_SCOPE, caller);
+    traced(span, caller, request.tenant, async {
+        let tenant = request.tenant.map(TenantId);
+        let scope = Scope::new(request.scope.clone());
+        Ok(graph_erasure(caller.erase_scope(tenant, &scope).await?))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,21 +1232,25 @@ pub async fn register_kind(
     caller: &Caller<'_>,
     request: &RegisterKindRequest,
 ) -> Result<KindView, ApiError> {
-    let kind = NewKind {
-        tenant: request.tenant.map(TenantId),
-        name: request.name.clone(),
-        of: match &request.of {
-            KindOfView::Node => KindOf::Node,
-            KindOfView::Edge { source, target } => KindOf::Edge {
-                source: source.clone(),
-                target: target.clone(),
+    let span = operation_span!(REGISTER_KIND, caller);
+    traced(span, caller, request.tenant, async {
+        let kind = NewKind {
+            tenant: request.tenant.map(TenantId),
+            name: request.name.clone(),
+            of: match &request.of {
+                KindOfView::Node => KindOf::Node,
+                KindOfView::Edge { source, target } => KindOf::Edge {
+                    source: source.clone(),
+                    target: target.clone(),
+                },
             },
-        },
-        parent: request.parent.clone(),
-        properties: request.properties.clone(),
-        search: request.search.clone(),
-    };
-    Ok(kind_view(caller.register_kind(&kind).await?))
+            parent: request.parent.clone(),
+            properties: request.properties.clone(),
+            search: request.search.clone(),
+        };
+        Ok(kind_view(caller.register_kind(&kind).await?))
+    })
+    .await
 }
 
 /// Reads a Kind.
@@ -1217,12 +1258,16 @@ pub async fn read_kind(
     caller: &Caller<'_>,
     request: &ReadKindRequest,
 ) -> Result<ReadKindResponse, ApiError> {
-    let kind = caller
-        .read_kind(request.tenant.map(TenantId), &request.name)
-        .await?;
-    Ok(ReadKindResponse {
-        kind: kind.map(kind_view),
+    let span = operation_span!(READ_KIND, caller);
+    traced(span, caller, request.tenant, async {
+        let kind = caller
+            .read_kind(request.tenant.map(TenantId), &request.name)
+            .await?;
+        Ok(ReadKindResponse {
+            kind: kind.map(kind_view),
+        })
     })
+    .await
 }
 
 /// The JSON Schema dialect of every document [`kind_schemas`] returns.
@@ -1289,17 +1334,21 @@ pub async fn kind_schemas(
     caller: &Caller<'_>,
     request: &KindSchemasRequest,
 ) -> Result<KindSchemasResponse, ApiError> {
-    let kinds = caller.list_kinds(request.tenant.map(TenantId)).await?;
-    Ok(KindSchemasResponse {
-        kinds: kinds
-            .iter()
-            .map(|kind| KindSchemaView {
-                name: kind.name.clone(),
-                of: kind_view(kind.clone()).of,
-                schema: kind_schema(kind),
-            })
-            .collect(),
+    let span = operation_span!(KIND_SCHEMAS, caller);
+    traced(span, caller, request.tenant, async {
+        let kinds = caller.list_kinds(request.tenant.map(TenantId)).await?;
+        Ok(KindSchemasResponse {
+            kinds: kinds
+                .iter()
+                .map(|kind| KindSchemaView {
+                    name: kind.name.clone(),
+                    of: kind_view(kind.clone()).of,
+                    schema: kind_schema(kind),
+                })
+                .collect(),
+        })
     })
+    .await
 }
 
 #[cfg(test)]

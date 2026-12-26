@@ -110,8 +110,8 @@ async fn every_case_passes_over_http() {
         telemetry
             .emitted()
             .iter()
-            .any(|e| e.target == "gnomon_server::http"),
-        "the capture missed the request spans"
+            .any(|e| e.target == "gnomon::operation"),
+        "the capture missed the Operation spans"
     );
 }
 

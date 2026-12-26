@@ -487,29 +487,46 @@ fn without_the_otlp_feature_it_refuses_an_export_setting() {
     assert!(error.contains("otlp feature"), "{error}");
 }
 
-/// With the feature and `server.otlp`, the spans of a request reach the
-/// collector by the time the server has stopped.
+/// The body of the one request a collector gets, as text: a protobuf message
+/// holds its strings as they are.
+#[cfg(feature = "otlp")]
+async fn collected(collector: tokio::net::TcpListener) -> (String, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) = collector.accept().await.unwrap();
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&request[..end]).into_owned();
+            let length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, value)| value.trim().parse().unwrap())
+                .expect("a content-length");
+            if request.len() >= end + 4 + length {
+                let body = String::from_utf8_lossy(&request[end + 4..]).into_owned();
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                    .await;
+                return (head, body);
+            }
+        }
+        let n = stream.read(&mut buffer).await.unwrap();
+        assert!(n > 0, "the exporter closed the connection");
+        request.extend_from_slice(&buffer[..n]);
+    }
+}
+
+/// With the feature and `server.otlp`, the span of a call reaches the
+/// collector by the time the server has stopped, with none of the attributes
+/// the exporter's layer adds by default: ADR-0051's list does not name them.
 #[cfg(feature = "otlp")]
 #[tokio::test]
-async fn with_the_otlp_feature_it_exports_the_spans_of_a_request() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+async fn with_the_otlp_feature_it_exports_the_span_of_a_call() {
     let collector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", collector.local_addr().unwrap());
-    let received = tokio::spawn(async move {
-        let (mut stream, _) = collector.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        // The head is enough to see where it posted.
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = stream.read(&mut buffer).await.unwrap();
-            assert!(n > 0, "the exporter closed the connection");
-            request.extend_from_slice(&buffer[..n]);
-        }
-        let _ = stream
-            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
-            .await;
-        String::from_utf8_lossy(&request).into_owned()
-    });
+    let received = tokio::spawn(collected(collector));
 
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();
@@ -521,9 +538,9 @@ async fn with_the_otlp_feature_it_exports_the_spans_of_a_request() {
     std::fs::write(&file, with_otlp).unwrap();
     let db = TestDb::migrated().await;
     let (mut child, base) = start(&file, &db.login_url(), &[]).await;
-    let token = issuer.token("expired", &support::tenant().to_string(), &[]);
-    let (status, _) = post(&base, "get_as_of", &token, &json!({})).await;
-    assert_eq!(status, 401);
+    let token = issuer.token("valid", &db.default_tenant().await.to_string(), &[]);
+    let (status, body) = post(&base, "kind_schemas", &token, &json!({})).await;
+    assert_eq!(status, 200, "{body}");
 
     let pid = child.id().unwrap().to_string();
     std::process::Command::new("kill")
@@ -534,11 +551,26 @@ async fn with_the_otlp_feature_it_exports_the_spans_of_a_request() {
         .await
         .unwrap()
         .unwrap();
-    let head = tokio::time::timeout(Duration::from_secs(10), received)
+    let (head, spans) = tokio::time::timeout(Duration::from_secs(10), received)
         .await
         .expect("the collector got the spans")
         .unwrap();
     assert!(head.starts_with("POST /v1/traces "), "{head}");
+    for name in ["kind_schemas", "surface", "outcome", "duration", "tenant"] {
+        assert!(spans.contains(name), "{name} is missing from {spans:?}");
+    }
+    for name in [
+        "code.file.path",
+        "code.module.name",
+        "code.line.number",
+        "thread.id",
+        "thread.name",
+        "target",
+        "busy_ns",
+        "idle_ns",
+    ] {
+        assert!(!spans.contains(name), "{name} was exported: {spans:?}");
+    }
 }
 
 #[test]

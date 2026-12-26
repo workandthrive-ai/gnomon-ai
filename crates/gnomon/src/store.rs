@@ -9,12 +9,13 @@
 //! returns (ADR-0005). The `transaction` module holds the calls themselves.
 
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
+use crate::api::{Surface, ran_in};
 use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{
@@ -138,6 +139,8 @@ impl Store {
             store: self,
             role: CallerRole::User,
             claims: Value::Object(claims).to_string(),
+            surface: Surface::default(),
+            cut_off: None,
         }
     }
 
@@ -182,6 +185,8 @@ impl Store {
             store: self,
             role: CallerRole::Worker,
             claims: Value::Object(claims).to_string(),
+            surface: Surface::default(),
+            cut_off: None,
         }
     }
 
@@ -199,6 +204,8 @@ impl Store {
             store: self,
             role: CallerRole::Worker,
             claims: Value::Object(claims).to_string(),
+            surface: Surface::default(),
+            cut_off: None,
         }
     }
 
@@ -290,6 +297,10 @@ pub struct Caller<'s> {
     store: &'s Store,
     role: CallerRole,
     claims: String,
+    /// The Surface the span of an Operation call names.
+    surface: Surface,
+    /// When whoever runs this caller's calls will drop them.
+    cut_off: Option<Instant>,
 }
 
 /// Runs one call on a new transaction of `$caller` in `$tenant`, commits it
@@ -312,6 +323,32 @@ macro_rules! single {
 }
 
 impl Caller<'_> {
+    /// The same caller, whose Operation calls name `surface` on their spans
+    /// (ADR-0051). A server or a binding says which Surface it is.
+    #[must_use]
+    pub fn on_surface(mut self, surface: Surface) -> Self {
+        self.surface = surface;
+        self
+    }
+
+    /// The same caller, whose Operation calls the one running them drops at
+    /// `at`. The span of a call dropped then says `unavailable`, as the
+    /// server's answer does, and not `cancelled`. It sets no deadline: the
+    /// one running the calls keeps its own.
+    #[must_use]
+    pub fn cut_off_at(mut self, at: Instant) -> Self {
+        self.cut_off = Some(at);
+        self
+    }
+
+    pub(crate) fn surface(&self) -> Surface {
+        self.surface
+    }
+
+    pub(crate) fn cut_off(&self) -> Option<Instant> {
+        self.cut_off
+    }
+
     /// The Tenant this caller's claims bind at `app_metadata.tenant_id`,
     /// where the reference `gnomon.tenant_id()` reads it and where
     /// [`Store::as_worker`] writes it, or `None` when they bind none there.
@@ -379,7 +416,9 @@ impl Caller<'_> {
                 ],
             )
             .await?;
-        call_tenant(&rows)
+        let tenant = call_tenant(&rows)?;
+        ran_in(tenant);
+        Ok(tenant)
     }
 }
 

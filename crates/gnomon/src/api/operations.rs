@@ -9,7 +9,9 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tracing::Span;
 
+use super::span::{operation_span, refused};
 use super::*;
 use crate::Caller;
 use crate::auth::Route;
@@ -42,6 +44,8 @@ pub struct Operation {
     pub mcp: Option<McpTool>,
     /// Reads the body as the request type and runs the call.
     run: for<'a> fn(&'a Pipeline, &'a Caller<'a>, Value) -> Answer<'a>,
+    /// The span of a call, under the Operation's name.
+    span: fn(&Caller<'_>) -> Span,
 }
 
 impl Operation {
@@ -65,6 +69,19 @@ impl Operation {
     ) -> Result<Value, ApiError> {
         (self.run)(pipeline, caller, request).await
     }
+
+    /// Emits the span of a call that a Surface refuses with `error` while it
+    /// reads `request`, before [`run`](Self::run), and returns `error`. A
+    /// Surface that checks an argument of its own, as MCP's `add_episode`
+    /// does, calls this so that the call still has its span.
+    pub fn refused(&self, caller: &Caller<'_>, request: &Value, error: ApiError) -> ApiError {
+        refused((self.span)(caller), caller, tenant_named(request), error)
+    }
+}
+
+/// The Tenant a request body names, if it names one.
+fn tenant_named(request: &Value) -> Option<uuid::Uuid> {
+    request.get("tenant")?.as_str()?.parse().ok()
 }
 
 /// How the server bounds an Operation in time (ADR-0030). A binding, which
@@ -223,10 +240,14 @@ macro_rules! operation {
             mcp: exposure!($mcp, $request, $response),
             run: |$pipeline, $caller, body| {
                 Box::pin(async move {
-                    let $read: $request = read(body)?;
+                    let tenant = tenant_named(&body);
+                    let $read: $request = read(body).map_err(|error| {
+                        refused(operation_span!($name, $caller), $caller, tenant, error)
+                    })?;
                     answer($call.await)
                 })
             },
+            span: |caller| operation_span!($name, caller),
         }
     };
 }

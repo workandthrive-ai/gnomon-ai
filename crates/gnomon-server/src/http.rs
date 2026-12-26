@@ -17,7 +17,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use tower_http::catch_panic::CatchPanicLayer;
-use tracing::Instrument;
 
 use crate::App;
 use crate::app::{Body, Token};
@@ -42,9 +41,6 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
                 move |State(app): State<Arc<App>>, request: Request| async move {
                     let token = bearer(request.headers()).map(str::to_owned);
                     let token = Token::Bearer(token.as_deref());
-                    // The span carries the operation's name and nothing from
-                    // the request, so a trace holds no token and no text.
-                    let span = tracing::info_span!("request", operation = operation.name);
                     // The gate reads the body only once it has verified the
                     // token and the rate limiter has admitted the call.
                     match app
@@ -54,7 +50,6 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
                             operation,
                             Body::Unread(Box::new(request)),
                         )
-                        .instrument(span)
                         .await
                     {
                         Ok(body) => json(body),

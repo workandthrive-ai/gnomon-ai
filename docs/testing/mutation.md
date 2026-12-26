@@ -165,7 +165,7 @@ cargo mutants --in-place --file crates/gnomon-server/src/telemetry.rs \
   --cargo-arg=--package=gnomon-server --cargo-arg=--features=otlp --cargo-arg=--test=serve
 ```
 
-`with_the_otlp_feature_it_exports_the_spans_of_a_request` kills `Telemetry::shutdown with ()` and
+`with_the_otlp_feature_it_exports_the_span_of_a_call` kills `Telemetry::shutdown with ()` and
 `exporter -> ... with Ok(Default::default())` this way (#211). CI does not yet run that test (#229).
 
 ### Build copies or one in-place build
