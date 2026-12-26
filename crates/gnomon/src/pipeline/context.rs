@@ -18,7 +18,8 @@
 //!
 //! Nodes that a current `same_as` Edge joins, and that Search found together,
 //! are one entry: the best ranked one, which lists the names of the others
-//! (ADR-0012). The `same_as` Edge itself is not a row.
+//! (ADR-0012). The `same_as` Edge itself is not a row, and no
+//! `different_from` Edge is one.
 //!
 //! The text is the rows in the request's [`Format`], or the Pipeline's
 //! [`Formatter`] when the request names none (#42). A row is added only if
@@ -38,8 +39,9 @@ use super::{Pipeline, PipelineError};
 use crate::embed::InputKind;
 use crate::model::for_tenant;
 use crate::{
-    AsOf, Bound, Community, Direction, EdgeVersion, Error, NodeId, NodeVersion, Precision,
-    SAME_AS_KIND, SearchHit, SearchRequest, Summary, TenantId, Transaction, Traversal, Versioned,
+    AsOf, Bound, Community, DIFFERENT_FROM_KIND, Direction, EdgeVersion, Error, NodeId,
+    NodeVersion, Precision, SAME_AS_KIND, SearchHit, SearchRequest, Summary, TenantId, Transaction,
+    Traversal, Versioned,
 };
 
 /// How a [`Context`] request sizes its rows.
@@ -394,6 +396,7 @@ async fn gather(tx: &mut Transaction, g: &Gather<'_>) -> Result<Vec<Candidate>, 
             } => {
                 if let Some(v) = tx.read_edge(edge, g.as_of).await?
                     && v.kind != SAME_AS_KIND
+                    && v.kind != DIFFERENT_FROM_KIND
                 {
                     wanted.extend([v.source, v.target]);
                     found.push(Found::Edge(v));

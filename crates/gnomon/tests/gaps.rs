@@ -13,9 +13,9 @@ mod support;
 use std::collections::HashSet;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, Caller, CommunityId, DerivedCitation, EdgeId,
-    EpisodeId, Gap, GapPage, NewCommunity, NewSummary, NodeId, Precision, Scope, ValidTime,
-    VersionId,
+    AsOf, Bound, BoundSide, BoundStatement, Caller, CommunityId, DerivedCitation, Direction,
+    EdgeId, EpisodeId, Gap, GapPage, NewCommunity, NewEdge, NewSummary, NodeId, Patch, Precision,
+    Scope, Traversal, ValidTime, VersionId,
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
@@ -1277,6 +1277,92 @@ async fn an_episodes_gaps_are_those_of_the_versions_it_cites_and_no_others() {
     );
 }
 
+#[tokio::test]
+async fn a_different_from_edge_with_no_sentence_is_listed_by_neither_listing() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    let acme = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let joined = async |kind: &str| {
+        w.caller()
+            .create_edge(
+                &NewEdge {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: kind.into(),
+                    source: ada,
+                    target: acme,
+                },
+                &Patch::new(f, ValidTime::UNKNOWN, serde_json::Map::new()),
+            )
+            .await
+            .unwrap()
+            .0
+    };
+    // The oldest of the three Versions, so it would fill a page of one, or a
+    // limit of one, if it were listed and then dropped.
+    let differs = joined("different_from").await;
+    let mut listed = Vec::new();
+    for edge in [joined("same_as").await, joined("owns").await] {
+        let version = w.current_edge_version(edge, at(2024, 6, 1)).await;
+        listed.push(Gap::Sentence { version, edge });
+    }
+
+    for limit in [1, 100] {
+        let page = w
+            .caller()
+            .list_gaps(w.tenant, &Scope::new(SCOPE), None, limit)
+            .await
+            .unwrap();
+        let episode = w
+            .caller()
+            .list_episode_gaps(w.tenant, &Scope::new(SCOPE), f, limit)
+            .await
+            .unwrap();
+        let want = &listed[..listed.len().min(limit as usize)];
+        for got in [page.gaps, episode] {
+            let sentences: Vec<Gap> = got
+                .into_iter()
+                .filter(|g| matches!(g, Gap::Sentence { .. }))
+                .collect();
+            assert_eq!(sentences, want, "limit {limit}");
+        }
+    }
+
+    // A caller still reads and traverses the Edge.
+    let read = w
+        .caller()
+        .read_edge(w.tenant, differs, AsOf::current(at(2024, 6, 1)))
+        .await
+        .unwrap()
+        .expect("the Edge holds");
+    assert_eq!(
+        (read.kind.as_str(), read.sentence),
+        ("different_from", None)
+    );
+    let steps = w
+        .caller()
+        .traverse(
+            w.tenant,
+            ada,
+            AsOf::current(at(2024, 6, 1)),
+            &Traversal {
+                direction: Direction::Both,
+                kinds: vec!["different_from".into()],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        steps.iter().map(|s| s.edge.edge).collect::<Vec<_>>(),
+        vec![differs]
+    );
+}
+
 /// An Edge of `support` with no Sentence, between a Node there and a Node of
 /// `billing`, and its Version. `source_hidden` says which end is in
 /// `billing`.
@@ -1446,9 +1532,9 @@ async fn a_gap_left_out_takes_no_place_on_a_page_or_under_a_limit() {
     );
 }
 
-/// Asserts that a page of 10 of each listing holds `listed` Sentence gaps and
-/// looks up at most as many Edges, each by its key.
-async fn assert_edge_lookups(w: &World, episode: EpisodeId, listed: i64) {
+/// Asserts that each listing, asked for 10 gaps of each kind, gives `listed`
+/// Sentence gaps and looks up at most `lookups` Edges, each by its key.
+async fn assert_edges_looked_up(w: &World, episode: EpisodeId, listed: i64, lookups: i64) {
     let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
         (&w.tenant.0, Type::UUID),
         (&SCOPE, Type::TEXT),
@@ -1464,10 +1550,10 @@ async fn assert_edge_lookups(w: &World, episode: EpisodeId, listed: i64) {
         let sql = format!("select count(*) from {call} where kind = 'sentence'");
         let reads = support::texts::reads_of_call(w, "gnomon.edge", &sql, params).await;
         for (setting, r, count) in reads {
-            assert_eq!(count, listed, "{call}");
+            assert_eq!(count, listed, "with {setting:?}, {call}");
             assert!(
-                r.sequential_scans == 0 && r.index_scans <= listed && r.index_entries <= listed,
-                "with {setting:?}, {call} listed {listed} and read gnomon.edge by {r:?}"
+                r.sequential_scans == 0 && r.index_scans <= lookups && r.index_entries <= lookups,
+                "with {setting:?}, {call} may look up {lookups} Edges and read gnomon.edge by {r:?}"
             );
         }
     }
@@ -1489,7 +1575,7 @@ async fn the_listing_looks_up_the_edges_of_the_versions_with_no_sentence_alone()
         .await;
     w.edge(a, c, f, ValidTime::UNKNOWN, json!({})).await;
 
-    assert_edge_lookups(&w, f, 1).await;
+    assert_edges_looked_up(&w, f, 1, 1).await;
 }
 
 #[tokio::test]
@@ -1521,5 +1607,59 @@ async fn a_page_of_a_backlog_looks_up_no_more_edges_than_it_lists() {
     assert_eq!(cited, 1_000);
     tx.commit().await.unwrap();
 
-    assert_edge_lookups(&w, f, 10).await;
+    assert_edges_looked_up(&w, f, 10, 10).await;
+}
+
+#[tokio::test]
+async fn the_kind_of_an_edge_is_looked_up_only_for_a_version_that_may_be_listed() {
+    // 1,000 Edge Versions have a Sentence. Of the two that have none, one is
+    // of a `different_from` Edge, so one gap is listed for two lookups.
+    let w = World::new().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, SCOPE, 1_000).await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let a = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "a" }))
+        .await;
+    let b = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "b" }))
+        .await;
+    for kind in ["different_from", "same_as"] {
+        w.caller()
+            .create_edge(
+                &NewEdge {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: kind.into(),
+                    source: a,
+                    target: b,
+                },
+                &Patch::new(f, ValidTime::UNKNOWN, serde_json::Map::new()),
+            )
+            .await
+            .unwrap();
+    }
+    assert_edges_looked_up(&w, f, 1, 2).await;
+
+    // With no Sentence at all, a page still looks up no Edge past its last.
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         delete from gnomon.sentence",
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property,
+                                      episode_reference_time, episode_recorded_at)
+         select v.tenant_id, v.scope, v.id, e.id, 'holds', e.reference_time, e.recorded_at
+         from gnomon.version v, gnomon.episode e
+         where v.edge_id is not null and e.id = $1
+           and not exists (select from gnomon.citation c where c.version_id = v.id)",
+        &[(&f.0, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_edges_looked_up(&w, f, 10, 11).await;
 }

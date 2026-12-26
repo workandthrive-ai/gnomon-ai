@@ -750,6 +750,85 @@ async fn two_groups_joined_by_same_as_edges_stay_two_entries() {
     );
 }
 
+/// Scores the `different_from` Sentence of the test below above the other
+/// documents, so its Edge would be the first row if it were a candidate. The
+/// others score by length, which orders them however Search fused them.
+fn mistaken_first(text: &str) -> f64 {
+    if text.contains("mistaken") {
+        1000.0
+    } else {
+        text.len() as f64
+    }
+}
+
+#[tokio::test]
+async fn a_different_from_edge_is_no_row_and_takes_no_place_in_the_budget() {
+    let w = World::new().await;
+    let (x, e) = account(&w, "Quill pen").await;
+    let (y, _) = account(&w, "Quill feather").await;
+    let c = company(&w, "Inkwell", e).await;
+    owns(&w, x, c, e, ValidTime::UNKNOWN, "Quill pen owns Inkwell").await;
+    let reranker = scored(Some(mistaken_first));
+    let p = pipeline().with_reranker(reranker.clone());
+    let without = p
+        .context(&w.caller(), request(&w, "quill", 100_000))
+        .await
+        .unwrap();
+
+    // The caller writes the Edge itself, and its Sentence matches the query.
+    let edge = w
+        .caller()
+        .create_edge(
+            &gnomon::NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "different_from".into(),
+                source: x,
+                target: y,
+            },
+            &gnomon::Patch::new(e, ValidTime::UNKNOWN, serde_json::Map::new()),
+        )
+        .await
+        .unwrap()
+        .0;
+    let version = w.current_edge_version(edge, at(2025, 1, 1)).await;
+    w.store_sentence(version, "Quill pen could be mistaken for Quill feather")
+        .await;
+    let found = w
+        .caller()
+        .search(
+            w.tenant,
+            &SearchRequest::text("quill", AsOf::current(at(2025, 1, 1))),
+            30,
+        )
+        .await
+        .unwrap();
+    assert!(
+        found.iter().any(|h| matches!(
+            h.hit,
+            SearchHit::Version { of: Versioned::Edge(found), .. } if found == edge
+        )),
+        "Search finds the Edge, so only Context leaves it out: {found:?}"
+    );
+
+    // The budget holds the rows there were before the Edge and no more.
+    let budget = BytesCounter.count(&without.text);
+    let with = p
+        .context(&w.caller(), request(&w, "quill", budget))
+        .await
+        .unwrap();
+
+    assert_eq!(without.rows.len(), 4, "{:?}", without.rows);
+    assert_eq!(with.rows, without.rows);
+    assert_eq!(with.text, without.text);
+    let calls = reranker.calls.lock().unwrap();
+    assert!(
+        !calls[1].1.iter().any(|d| d.contains("mistaken")),
+        "{:?}",
+        calls[1].1
+    );
+}
+
 #[tokio::test]
 async fn center_nodes_seed_the_neighbourhood_and_a_past_known_at_reads_the_past() {
     let w = World::new().await;
