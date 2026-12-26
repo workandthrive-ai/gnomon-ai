@@ -327,13 +327,49 @@ Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Op
 - A malformed `traceparent` is ignored, and the span starts a trace of its own.
 - gnomon follows the sampling decision in the header. A `traceparent` whose sampled flag is off, such as one that ends `-00`, means the call's spans are not exported.
 
-- Each Operation call over the HTTP API or MCP runs in one span named for the Operation, such as `search`. The events the call makes while it runs are exported with it. An exported event has its message as its name and its fields as its attributes, without its level or its target.
+- Each Operation call over the HTTP API or MCP runs in one span named for the Operation, such as `search`. The events the call makes while it runs are exported with it, or with the span beneath it that they happen in. An exported event has its message as its name and its fields as its attributes, without its level or its target.
 - The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
 - When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
 - A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
-- The queue worker has no Operation span yet, so its events are in the log only, and the attempt spans of its model calls have no parent.
+- The queue worker has no Operation span yet. Its Store calls, `maintain` runs and model attempts have spans of their own, which have no parent, and an event it logs outside them is in the log only.
 
-Each attempt on a chat model, the embedder or the reranker is a span too, a child of the Operation's span. A call that is retried has one for each attempt, so a tracing backend counts each as a call. It is exported as `chat`, `embeddings` or `rerank` followed by the model's name, such as `chat gpt-5`, of kind client.
+[Spans beneath an Operation](#spans-beneath-an-operation) show where a slow call spent its time.
+
+#### Spans beneath an Operation
+
+Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for one dropped before it answered; and `duration`, in seconds. At the server's request deadline, one still running says `unavailable`, as the Operation's span does.
+
+| Span | Covers |
+|---|---|
+| `store.<method>`, such as `store.search` or `store.write_node` | A single Store call: the wait for a connection, its statements and COMMIT. A call that runs again after a conflict has one span for each run, so the reruns show |
+| `store.transaction` | A Store transaction that makes several calls, from the wait for a connection until it ends. The Pipeline reads and writes a stage's work in these. It is `ok` when it committed or was rolled back with no call failed, and `rolled_back` when a call in it failed or it was dropped without either. The calls in it have no span of their own, apart from Search |
+| `store.search`, under `store.transaction` | A Search inside a transaction, as `context` runs it |
+| `pipeline.context` | A request for Context |
+| `pipeline.embed_query` | The embedding of the query, with the embedder's attempt beneath it |
+| `pipeline.rerank` | The reranking, with the reranker's attempt beneath it |
+| `pipeline.maintain` | A `maintain` run, with its Store calls and model attempts beneath it |
+
+Context goes on without a model step that failed, so `pipeline.context` can be `ok` while `pipeline.embed_query` or `pipeline.rerank` has the error its attempt has, such as `embedder.status` or `timeout`, or `embedder.unexpected_response`.
+
+A trace of one `context` call:
+
+```text
+context
+└─ pipeline.context
+   ├─ store.transaction          the Tenant check
+   ├─ pipeline.embed_query
+   │  └─ embeddings <model>
+   ├─ store.transaction
+   │  └─ store.search
+   └─ pipeline.rerank
+      └─ rerank <model>
+```
+
+A `maintain` run has one span for each transaction and each attempt it makes, so a large Scope makes many.
+
+#### Model attempt spans
+
+Each attempt on a chat model, the embedder or the reranker is a span too, a child of the Operation's span or of the step it is part of. A call that is retried has one for each attempt, so a tracing backend counts each as a call. It is exported as `chat`, `embeddings` or `rerank` followed by the model's name, such as `chat gpt-5`, of kind client.
 
 | Attribute | Holds |
 |---|---|
@@ -346,7 +382,7 @@ Each attempt on a chat model, the embedder or the reranker is a span too, a chil
 | `error.type` | The outcome of a failed attempt, which also has the status `Error` |
 
 One attempt can send more than one request, when the embedder or the reranker splits a long list into batches. The span holds no prompt, reply, query or document, and not yet the tokens or cost of the reply, which `stage usage` and the stage records hold.
-- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the Operation spans and the usage events are dropped from both.
+- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the spans and the usage events are dropped from both. `RUST_LOG=info,gnomon::store=warn` drops only the Store spans.
 
 ### Metrics and Prometheus
 
@@ -418,7 +454,7 @@ async def repair(caller: gnomon.Caller, scope: str):
     return report
 ```
 
-A Rust application installs its own subscriber, which receives gnomon's events and the span of each Operation call, with the target `gnomon::operation`, the fields [above](#logs-and-traces-from-the-server) and `surface` as `rust`. It receives the span of each model attempt too, with the target `gnomon::model_call`, the name `chat`, `embeddings` or `rerank`, and the fields above. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.
+A Rust application installs its own subscriber, which receives gnomon's events and the span of each Operation call, with the target `gnomon::operation`, the fields [above](#logs-and-traces-from-the-server) and `surface` as `rust`. It receives the span of each model attempt too, with the target `gnomon::model_call`, the name `chat`, `embeddings` or `rerank`, and the fields above, and the [spans beneath an Operation](#spans-beneath-an-operation), with the targets `gnomon::store` and `gnomon::pipeline`. Its own calls of the Store and the Pipeline have those spans with no Operation span above them. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.
 
 ### Erasure and retention
 

@@ -232,12 +232,12 @@ fn episode() -> Value {
     })
 }
 
-/// The attempt spans named `name` of a call of `operation`, each a child of
-/// the Operation's span.
-fn of<'a>(spans: &'a [Span], name: &str, operation: &str) -> Vec<&'a Span> {
+/// The attempt spans named `name`, each a child of the span `parent`: the
+/// Operation's, or in Context that of its step.
+fn of<'a>(spans: &'a [Span], name: &str, parent: &str) -> Vec<&'a Span> {
     let found: Vec<&Span> = spans.iter().filter(|span| span.name == name).collect();
     for span in &found {
-        assert_eq!(span.parent, Some(operation), "{span:?}");
+        assert_eq!(span.parent, Some(parent), "{span:?}");
         assert!(!format!("{span:?}").contains("secret"), "{span:?}");
     }
     found
@@ -292,10 +292,10 @@ async fn each_call_of_the_pipeline_has_its_attempt_spans_under_the_operation() {
         ]
     );
     assert_eq!(
-        outcomes(&of(&read, "embeddings", "context")),
+        outcomes(&of(&read, "embeddings", "pipeline.embed_query")),
         [(Some("1"), Some("ok"))]
     );
-    let reranks = of(&read, "rerank", "context");
+    let reranks = of(&read, "rerank", "pipeline.rerank");
     assert_eq!(
         outcomes(&reranks),
         [(Some("1"), Some("reranker.status"))],
@@ -370,7 +370,7 @@ async fn an_attempt_dropped_with_its_operation_has_timed_out_only_past_its_deadl
 
         dropped.unwrap_err();
         let spans = spans::take();
-        let reranks = of(&spans, "rerank", "context");
+        let reranks = of(&spans, "rerank", "pipeline.rerank");
         assert_eq!(
             outcomes(&reranks),
             [(Some("1"), Some(outcome))],
@@ -513,8 +513,11 @@ async fn an_embedder_and_a_reranker_of_the_applications_own_are_named_for_their_
         .unwrap();
 
     let spans = spans::take();
-    for (name, model) in [("embeddings", "embedder"), ("rerank", "reranker")] {
-        let found = of(&spans, name, "context");
+    for (name, step, model) in [
+        ("embeddings", "pipeline.embed_query", "embedder"),
+        ("rerank", "pipeline.rerank", "reranker"),
+    ] {
+        let found = of(&spans, name, step);
         assert_eq!(found.len(), 1, "{spans:#?}");
         assert_eq!(found[0].value("gen_ai.request.model"), Some(model));
         assert_eq!(found[0].value("gen_ai.provider.name"), Some("_OTHER"));

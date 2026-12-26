@@ -17,6 +17,7 @@ use tokio_postgres::types::Type;
 
 use crate::api::{Surface, ran_in};
 use crate::auth::{DEFAULT_TENANT_CLAIM, claimed_tenant};
+use crate::child_span::{self, child_span};
 use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{
@@ -303,13 +304,18 @@ pub struct Caller<'s> {
 /// if the call succeeds and rolls it back if not, and runs it again from the
 /// start after a conflict.
 macro_rules! single {
-    ($caller:expr, $tenant:expr, $tx:ident => $call:expr) => {{
+    ($caller:expr, $tenant:expr, $tx:ident => $receiver:ident.$method:ident($($arg:expr),*)) => {{
         let caller: &Caller<'_> = $caller;
         let tenant: Option<TenantId> = $tenant;
         let mut attempt = 0;
         loop {
-            let mut $tx = caller.begin(tenant).await?;
-            let done = $call.await;
+            // One span for each run, named for the call.
+            let span = child_span!(
+                target: "gnomon::store",
+                concat!("store.", stringify!($method))
+            );
+            let mut $tx = caller.begin(tenant, span, false).await?;
+            let done = $tx.$method($($arg),*).await;
             match $tx.finish(done).await {
                 Err(e) if attempt < CONFLICT_RETRIES && e.is_conflict() => attempt += 1,
                 done => break done,
@@ -384,19 +390,37 @@ impl Caller<'_> {
         &self,
         tenant: impl Into<Option<TenantId>>,
     ) -> Result<Transaction, Error> {
-        self.begin(tenant.into()).await
+        let span = child_span!(target: "gnomon::store", "store.transaction");
+        self.begin(tenant.into(), span, true).await
     }
 
     /// Takes a connection, opens a transaction on it with this caller's role
     /// and claims set locally, and checks the Tenant. A connection that
     /// turns out to be dead is closed, and the transaction starts once more
     /// on another.
-    async fn begin(&self, tenant: Option<TenantId>) -> Result<Transaction, Error> {
+    async fn begin(
+        &self,
+        tenant: Option<TenantId>,
+        span: tracing::Span,
+        held: bool,
+    ) -> Result<Transaction, Error> {
+        let mut open = child_span::Open::new(span);
+        match self.begun(tenant).await {
+            Ok((conn, tenant)) => Ok(Transaction::new(conn, tenant, open, held)),
+            Err(e) => {
+                open.end(e.code().as_str());
+                Err(e)
+            }
+        }
+    }
+
+    /// The connection and Tenant of a transaction that has started.
+    async fn begun(&self, tenant: Option<TenantId>) -> Result<(Conn, TenantId), Error> {
         let mut replaced = false;
         loop {
             let mut conn = self.store.connection().await?;
             match self.start(&mut conn, tenant).await {
-                Ok(tenant) => return Ok(Transaction::new(conn, tenant)),
+                Ok(tenant) => return Ok((conn, tenant)),
                 // Dropping `conn` closes it, since its transaction is open.
                 Err(e) if e.is_lost_connection() && !replaced => replaced = true,
                 Err(e) => {
@@ -1156,9 +1180,7 @@ impl Caller<'_> {
         erasure_count: i64,
         node_erasure_count: i64,
     ) -> Result<SummaryId, Error> {
-        single!(self, tenant.into(), tx => {
-            tx.write_summary(summary, erasure_count, node_erasure_count)
-        })
+        single!(self, tenant.into(), tx => tx.write_summary(summary, erasure_count, node_erasure_count))
     }
 
     /// Writes a Community of Nodes with its Summary and returns its ID. The

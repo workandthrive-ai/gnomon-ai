@@ -38,6 +38,7 @@ use super::summaries::{self, MAX_GAP_NODES};
 use super::usage::Metered;
 use super::{CommunityOutcome, CommunityRefresh, Pipeline, SummaryOutcome, SummaryRefresh};
 use super::{embeddings, sentences};
+use crate::child_span::{self, child_span};
 use crate::model::{ModelError, for_tenant};
 use crate::{
     AsOf, Caller, Error, GapKey, NodeId, Scope, StageError, StageUsage, TenantId, VersionId,
@@ -162,6 +163,19 @@ impl Pipeline {
         &self,
         caller: &Caller<'_>,
         tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+        as_of_valid: Timestamp,
+    ) -> Result<MaintainReport, Error> {
+        let span = child_span!(target: "gnomon::pipeline", "pipeline.maintain");
+        let run = self.run_maintain(caller, tenant.into(), scope, as_of_valid);
+        child_span::within(span, run, child_span::of_store).await
+    }
+
+    /// [`maintain`](Pipeline::maintain), in its span.
+    async fn run_maintain(
+        &self,
+        caller: &Caller<'_>,
+        tenant: Option<TenantId>,
         scope: &Scope,
         as_of_valid: Timestamp,
     ) -> Result<MaintainReport, Error> {

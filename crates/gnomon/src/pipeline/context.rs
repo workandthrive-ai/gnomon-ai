@@ -36,8 +36,9 @@ use serde_json::{Map, Value};
 
 use super::format::{Format, Formatter};
 use super::{Pipeline, PipelineError};
+use crate::child_span::{self, child_span};
 use crate::embed::InputKind;
-use crate::model::attempt::{Model, Task, attempt};
+use crate::model::attempt::{Failed, Model, Task, attempt};
 use crate::model::for_tenant;
 use crate::{
     AsOf, Bound, Community, DIFFERENT_FROM_KIND, Direction, EdgeVersion, Error, NodeId,
@@ -602,6 +603,18 @@ impl Pipeline {
         caller: &crate::Caller<'_>,
         request: ContextRequest,
     ) -> Result<Context, PipelineError> {
+        let span = child_span!(target: "gnomon::pipeline", "pipeline.context");
+        let answer = self.answer(caller, request);
+        let context = child_span::within(span, answer, child_span::of_store).await;
+        Ok(context?)
+    }
+
+    /// [`context`](Self::context), whose only errors are the Store's.
+    async fn answer(
+        &self,
+        caller: &crate::Caller<'_>,
+        request: ContextRequest,
+    ) -> Result<Context, Error> {
         let counter: &dyn TokenCounter = &*self.token_counter;
         let chosen: Arc<dyn Formatter>;
         let formatter: &dyn Formatter = match request.format {
@@ -642,7 +655,14 @@ impl Pipeline {
                 let call = embedder.embed(&texts, InputKind::Query);
                 attempt(Task::Embeddings, &model, 1, call).await
             };
-            if let Ok(mut done) = for_tenant(share, embed).await
+            let span = child_span!(target: "gnomon::pipeline", "pipeline.embed_query");
+            let step = for_tenant(share, embed);
+            let done = child_span::within(span, step, |done| match done {
+                Ok(done) if done.vectors.len() == 1 => "ok".into(),
+                Ok(_) => "embedder.unexpected_response".into(),
+                Err(error) => error.outcome().into(),
+            });
+            if let Ok(mut done) = done.await
                 && done.vectors.len() == 1
             {
                 embedding = done.vectors.pop();
@@ -670,7 +690,13 @@ impl Pipeline {
                 let call = reranker.rerank(&request.query, &texts);
                 attempt(Task::Rerank, &model, 1, call).await
             };
-            if let Ok(ranked) = for_tenant(share, rerank).await {
+            let span = child_span!(target: "gnomon::pipeline", "pipeline.rerank");
+            let step = for_tenant(share, rerank);
+            let done = child_span::within(span, step, |done| match done {
+                Ok(_) => "ok".into(),
+                Err(error) => error.outcome().into(),
+            });
+            if let Ok(ranked) = done.await {
                 order = reordered(&ranked, candidates.len());
                 reranked = true;
             }

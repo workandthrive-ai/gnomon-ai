@@ -72,6 +72,15 @@ pub(crate) const OTHER_PROVIDER: &str = "_OTHER";
 pub(crate) trait Failed {
     fn timed_out(&self) -> bool;
     fn code(&self) -> String;
+
+    /// The outcome of what failed so.
+    fn outcome(&self) -> String {
+        if self.timed_out() {
+            "timeout".to_owned()
+        } else {
+            self.code()
+        }
+    }
 }
 
 impl Failed for ModelError {
@@ -158,8 +167,7 @@ pub(crate) async fn attempt<T, E: Failed>(
     let result = call.instrument(span).await;
     match &result {
         Ok(_) => open.end("ok"),
-        Err(error) if error.timed_out() => open.end("timeout"),
-        Err(error) => open.end(&error.code()),
+        Err(error) => open.end(&error.outcome()),
     }
     result
 }

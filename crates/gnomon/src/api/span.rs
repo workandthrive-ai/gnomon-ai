@@ -147,17 +147,22 @@ impl Drop for Open {
         if self.ended {
             return;
         }
-        // Tokio's clock, which the deadline that cuts a call off runs on.
-        let cut_off = |at| tokio::time::Instant::now().into_std() >= at;
-        let outcome = if std::thread::panicking() {
-            // What a server answers a panic with (ADR-0030).
-            ErrorCode::Database.as_str()
-        } else if self.cut_off.is_some_and(cut_off) {
-            ErrorCode::Unavailable.as_str()
-        } else {
-            "cancelled"
-        };
-        self.end(outcome);
+        self.end(unanswered(self.cut_off));
+    }
+}
+
+/// The `outcome` of what is dropped before it answered, under an Operation
+/// that is dropped at `cut_off`.
+pub(crate) fn unanswered(cut_off: Option<Instant>) -> &'static str {
+    // Tokio's clock, which the deadline that cuts a call off runs on.
+    let passed = |at| tokio::time::Instant::now().into_std() >= at;
+    if std::thread::panicking() {
+        // What a server answers a panic with (ADR-0030).
+        ErrorCode::Database.as_str()
+    } else if cut_off.is_some_and(passed) {
+        ErrorCode::Unavailable.as_str()
+    } else {
+        "cancelled"
     }
 }
 

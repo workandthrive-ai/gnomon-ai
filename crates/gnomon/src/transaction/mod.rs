@@ -36,6 +36,7 @@ mod search;
 mod stage;
 mod summary;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,7 @@ use tokio_postgres::types::{ToSql, Type};
 
 use columns::{ColumnSource, Columns, scalar};
 
+use crate::child_span::{self, child_span};
 use crate::connect::Limits;
 use crate::{DatabaseError, Error, Scope, TenantId, TimeLimit, UnavailableReason};
 
@@ -95,6 +97,9 @@ pub(crate) struct Conn {
     /// When the server last answered a statement on this Conn, which is how
     /// long an open transaction has been idle.
     answered: Mutex<Instant>,
+    /// Whether a statement was sent and not yet answered. It stays set when
+    /// the call that sent it is dropped.
+    awaiting: AtomicBool,
 }
 
 impl Conn {
@@ -109,6 +114,7 @@ impl Conn {
                 own_limit: false,
             })),
             answered: Mutex::new(Instant::now()),
+            awaiting: AtomicBool::new(false),
         }
     }
 
@@ -268,7 +274,9 @@ impl Conn {
     ) -> Result<T, Error> {
         let sent = Instant::now();
         let idle = sent.duration_since(*self.answered());
+        self.awaiting.store(true, Ordering::Relaxed);
         let answer = statement.await;
+        self.awaiting.store(false, Ordering::Relaxed);
         let idled_out = in_transaction
             && lost == UnavailableReason::Lost
             && !self.limits.idle_in_transaction.is_zero()
@@ -437,6 +445,21 @@ pub struct Transaction {
     conn: Conn,
     tenant: TenantId,
     failed: bool,
+    /// The transaction's span.
+    span: child_span::Open,
+    /// Whether its holder started it, so that a Search in it has a span of
+    /// its own. A single call's span is already its Search's.
+    held: bool,
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        // One with a statement unanswered was cancelled, which its span
+        // says by itself. Any other saved nothing.
+        if !self.conn.awaiting.load(Ordering::Relaxed) && !std::thread::panicking() {
+            self.span.end("rolled_back");
+        }
+    }
 }
 
 impl std::fmt::Debug for Transaction {
@@ -449,12 +472,25 @@ impl std::fmt::Debug for Transaction {
 }
 
 impl Transaction {
-    pub(crate) fn new(conn: Conn, tenant: TenantId) -> Transaction {
+    pub(crate) fn new(
+        conn: Conn,
+        tenant: TenantId,
+        span: child_span::Open,
+        held: bool,
+    ) -> Transaction {
         Transaction {
             conn,
             tenant,
             failed: false,
+            span,
+            held,
         }
+    }
+
+    /// The span of a Search in this transaction, when it has one of its own.
+    fn search_span(&self) -> Option<tracing::Span> {
+        self.held
+            .then(|| child_span!(target: "gnomon::store", parent: self.span.span(), "store.search"))
     }
 
     /// The transaction's Tenant, as `gnomon.call_tenant` checked it when the
@@ -480,7 +516,9 @@ impl Transaction {
             // Dropping the connection with its transaction open closes it.
             return Err(Error::RolledBack);
         }
-        self.conn.commit().await
+        let committed = self.conn.commit().await;
+        self.span.end(&child_span::of_store(&committed));
+        committed
     }
 
     /// Rolls the transaction back, saving nothing, and returns its
@@ -491,7 +529,9 @@ impl Transaction {
         if self.failed {
             return Ok(());
         }
-        self.conn.rollback().await
+        let rolled_back = self.conn.rollback().await;
+        self.span.end(&child_span::of_store(&rolled_back));
+        rolled_back
     }
 
     /// Commits after a call that succeeded, or rolls back after one that
@@ -501,6 +541,7 @@ impl Transaction {
             Ok(value) => self.commit().await.map(|()| value),
             Err(e) => {
                 let _ = self.conn.rollback().await;
+                self.span.end(e.code().as_str());
                 Err(e)
             }
         }
