@@ -309,6 +309,7 @@ These are the main lines, with the fields of each.
 | `the queue call failed` | warn | `code`, `sqlstate` | The queue worker's call failed, and it runs again |
 | `a Valid-time bound disagrees with its precision, so it is stored as unknown` | warn | `episode`, `bound`, `precision`, `value_length`, `reason` | A model's reply held a date that could not be used |
 | `the traces could not be exported` | warn | none | A batch of spans did not reach the collector |
+| `gnomon is starting` | info | `build_version` | Logged once, as `gnomon serve` or `gnomon mcp` starts |
 
 To export traces, set `server.otlp`:
 
@@ -318,6 +319,14 @@ endpoint = "http://collector:4318"
 ```
 
 `gnomon serve` then sends spans over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces`, under the service name `gnomon`. The released container image is built with this. A build from source needs `--features otlp`. `gnomon mcp` exports nothing. An `http` endpoint sends the spans unencrypted, so use one only on a network you trust.
+
+Every exported span says which build and which replica made it, in two attributes of its resource: `service.version`, the gnomon release, and `service.instance.id`, a random UUID made when the process starts. It changes on each restart.
+
+Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Operation's span is a child of your span, in your trace.
+
+- gnomon reads no other header for this. It does not record or pass on `tracestate` or `baggage`.
+- A malformed `traceparent` is ignored, and the span starts a trace of its own.
+- gnomon follows the sampling decision in the header. A `traceparent` whose sampled flag is off, such as one that ends `-00`, means the call's spans are not exported.
 
 - Each Operation call over the HTTP API or MCP runs in one span named for the Operation, such as `search`. The events the call makes while it runs are exported with it. An exported event has its message as its name and its fields as its attributes, without its level or its target.
 - The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
@@ -338,7 +347,6 @@ Each attempt on a chat model, the embedder or the reranker is a span too, a chil
 | `error.type` | The outcome of a failed attempt, which also has the status `Error` |
 
 One attempt can send more than one request, when the embedder or the reranker splits a long list into batches. The span holds no prompt, reply, query or document, and not yet the tokens or cost of the reply, which `stage usage` and the stage records hold.
-- The server does not read `traceparent` yet, so its spans do not join your caller's trace.
 - `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the Operation spans, the usage events and the [Erasure events](#erasure-events) are dropped from both.
 
 ### Erasure events

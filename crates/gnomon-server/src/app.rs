@@ -23,6 +23,7 @@ use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness, ReadyCache};
 use crate::limits::{Identity, Permit, RateLimiter, TenantCalls, Unlimited, Verdict};
 use crate::problem::Problem;
+use crate::telemetry::CallerTrace;
 
 /// The server's state, built once at start.
 pub struct App {
@@ -187,6 +188,8 @@ impl App {
     /// fills a left-out one with the token's (ADR-0005), builds the caller
     /// and runs `handler` as that caller. A queue route runs as the worker
     /// its token describes, and every other route as the user (ADR-0018).
+    /// `trace` is where the request's `traceparent` puts the span of the call.
+    /// The gate applies it only to what `handler` runs.
     ///
     /// A call whose token is missing or refused never has its body read, and
     /// neither does one the rate limiter refuses.
@@ -205,6 +208,7 @@ impl App {
         token: Token<'_>,
         handler: &H,
         body: Body,
+        trace: CallerTrace,
     ) -> Result<H::Output, Problem> {
         let operation = handler.operation();
         // When the deadline falls, or `None` for a call with none.
@@ -215,7 +219,7 @@ impl App {
             // end never falls.
             _ => tokio::time::Instant::now().checked_add(self.request_deadline),
         };
-        let call = self.pass(route, token, handler, body, cut_off);
+        let call = self.pass(route, token, handler, body, trace, cut_off);
         let Some(at) = cut_off else {
             return call.await;
         };
@@ -241,6 +245,7 @@ impl App {
         token: Token<'_>,
         handler: &H,
         body: Body,
+        trace: CallerTrace,
         cut_off: Option<tokio::time::Instant>,
     ) -> Result<H::Output, Problem> {
         let operation = handler.operation();
@@ -287,10 +292,10 @@ impl App {
         // A panic in the call ends this call and no other. MCP runs a tool
         // in a task of rmcp's own, where no layer of the router sees a
         // panic and the request would never be answered.
-        match AssertUnwindSafe(handler.run(self, &caller, body))
-            .catch_unwind()
-            .await
-        {
+        // The Operation opens its span once this is polled, in the caller's
+        // trace.
+        let run = trace.around(async { handler.run(self, &caller, body).await });
+        match AssertUnwindSafe(run).catch_unwind().await {
             Ok(result) => result.map_err(|error| Problem::of_failed(error, Some(name))),
             Err(_panic) => Err(Problem::from_panic()),
         }

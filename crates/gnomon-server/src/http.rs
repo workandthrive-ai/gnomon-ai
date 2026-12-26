@@ -22,6 +22,7 @@ use crate::App;
 use crate::app::{Body, Token};
 use crate::problem::Problem;
 use crate::serve::Components;
+use crate::telemetry::CallerTrace;
 
 /// The arguments of an MCP tool that differs from its Operation, as the
 /// request type. A field it does not have, a missing one or a value of the
@@ -41,6 +42,7 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
                 move |State(app): State<Arc<App>>, request: Request| async move {
                     let token = bearer(request.headers()).map(str::to_owned);
                     let token = Token::Bearer(token.as_deref());
+                    let trace = CallerTrace::of(request.headers());
                     // The gate reads the body only once it has verified the
                     // token and the rate limiter has admitted the call.
                     match app
@@ -49,6 +51,7 @@ pub fn router(app: Arc<App>, components: Components) -> Router {
                             token,
                             operation,
                             Body::Unread(Box::new(request)),
+                            trace,
                         )
                         .await
                     {
