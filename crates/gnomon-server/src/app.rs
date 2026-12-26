@@ -288,7 +288,7 @@ impl App {
             .catch_unwind()
             .await
         {
-            Ok(result) => result.map_err(Problem::from),
+            Ok(result) => result.map_err(|error| Problem::of_failed(error, Some(name))),
             Err(_panic) => Err(Problem::from_panic()),
         }
     }

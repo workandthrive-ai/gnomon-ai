@@ -593,6 +593,42 @@ async fn with_the_otlp_feature_it_exports_the_span_of_a_call() {
     }
 }
 
+/// The line of a failed call names its Operation. The event is the gate's, and
+/// the gate is outside the Operation's span, so it says so itself.
+#[tokio::test]
+async fn the_line_of_a_failed_call_names_its_operation() {
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    std::fs::write(&file, config(&issuer)).unwrap();
+    let db = TestDb::migrated().await;
+    let (_child, base, mut log) = start_logging(&file, &db.login_url(), &[]).await;
+    // No role holds the Erasure grant, so the database refuses the call.
+    let token = issuer.token("valid", &db.default_tenant().await.to_string(), &[]);
+    let request = json!({ "episode_id": "0192e5a0-0000-7000-8000-000000000001" });
+    let (status, body) = post(&base, "erase_episode", &token, &request).await;
+    assert_eq!(status, 403, "{body}");
+
+    let failed = async {
+        while let Some(line) = log.recv().await {
+            if line.contains("a call failed") {
+                return line;
+            }
+        }
+        panic!("the server ended before it logged the call");
+    };
+    let line = tokio::time::timeout(Duration::from_secs(30), failed)
+        .await
+        .expect("the failed call is logged");
+    for field in [
+        r#"operation="erase_episode""#,
+        r#"code="forbidden""#,
+        r#"sqlstate="42501""#,
+    ] {
+        assert!(line.contains(field), "{field} is missing from: {line}");
+    }
+}
+
 /// A collector that cannot be reached is reported while the server runs, by
 /// gnomon's own line: the exporter's events are a dependency's and are
 /// dropped (ADR-0051).
@@ -610,9 +646,10 @@ async fn with_the_otlp_feature_a_failed_export_is_logged() {
     std::fs::write(&file, with_otlp).unwrap();
     let db = TestDb::migrated().await;
     let (_child, base, mut log) = start_logging(&file, &db.login_url(), &[]).await;
-    let token = issuer.token("expired", &support::tenant().to_string(), &[]);
+    // A call that reaches its Operation, so that there is a span to export.
+    let token = issuer.token("valid", &db.default_tenant().await.to_string(), &[]);
     let (status, _) = post(&base, "get_as_of", &token, &json!({})).await;
-    assert_eq!(status, 401);
+    assert_eq!(status, 400);
 
     let reported = async {
         while let Some(line) = log.recv().await {

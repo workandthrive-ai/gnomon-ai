@@ -302,7 +302,7 @@ These are the main lines, with the fields of each.
 | Message | Level | Fields | Means |
 |---|---|---|---|
 | `stage usage` | info | `episode`, `stage`, `model`, `calls`, `input_tokens`, `output_tokens`, `cost_usd` | What one stage attempt used of one model |
-| `a call failed` | warn or error | `code`, `sqlstate` | A call on the HTTP API or MCP failed with `database`, `invalid_connection`, `forbidden` or `conflict`. Other codes are not logged |
+| `a call failed` | warn or error | `operation`, `code`, `sqlstate` | A call on the HTTP API or MCP failed with `database`, `invalid_connection`, `forbidden` or `conflict`. Other codes are not logged |
 | `a call was refused` | info | `reason`, `route`, `operation` | gnomon did not accept the caller's token, or could not check it |
 | `a call ended at the request deadline` | warn | `operation`, `deadline` | `server.request_deadline_seconds` passed |
 | `the queue call failed` | warn | `code`, `sqlstate` | The queue worker's call failed, and it runs again |
@@ -318,10 +318,12 @@ endpoint = "http://collector:4318"
 
 `gnomon serve` then sends spans over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces`, under the service name `gnomon`. The released container image is built with this. A build from source needs `--features otlp`. `gnomon mcp` exports nothing. An `http` endpoint sends the spans unencrypted, so use one only on a network you trust.
 
-- Each HTTP API request runs in a span named `request` with its `operation`. The events of that call are exported with it.
-- MCP calls and the queue worker have no span yet, so their events are in the log only.
+- Each Operation call over the HTTP API or MCP runs in one span named for the Operation, such as `search`, with the target `gnomon::operation`. The events the call makes while it runs are exported with it.
+- The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the Tenant ID, left out when the call ended before it named or reached one; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
+- A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
+- The queue worker has no span yet, so its events are in the log only.
 - The server does not read `traceparent` yet, so its spans do not join your caller's trace.
-- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the `request` spans and the usage events are dropped from both.
+- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the Operation spans and the usage events are dropped from both.
 
 ### Metrics and Prometheus
 
@@ -393,7 +395,7 @@ async def repair(caller: gnomon.Caller, scope: str):
     return report
 ```
 
-A Rust application installs its own subscriber, which receives gnomon's events. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.
+A Rust application installs its own subscriber, which receives gnomon's events and the span of each Operation call, with the fields [above](#logs-and-traces-from-the-server) and `surface` as `rust`. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.
 
 ### Erasure and retention
 
