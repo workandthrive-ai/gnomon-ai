@@ -69,6 +69,27 @@ test('a method posts its request to the route under the base URL', async () => {
   )
 })
 
+// The error of a bad header repeats the header, and applications log errors.
+test('a token that cannot be sent is refused without repeating it', async () => {
+  await withStub(
+    () => ({}),
+    async (url, requests) => {
+      for (const token of ['sec\nret', 'secr\u20act', 'sec ret', '', undefined]) {
+        for (const given of [token, () => token]) {
+          await assert.rejects(new Client({ baseUrl: url }).asUser(given).search({}), {
+            name: 'TypeError',
+            message: 'the token is not a bearer token: it is empty or holds a character a token cannot have',
+          })
+        }
+      }
+      assert.equal(requests.length, 0)
+      // A token read from a file can end in a newline.
+      await new Client({ baseUrl: url }).asUser('token\n').search({})
+      assert.equal(requests[0].headers.authorization, 'Bearer token')
+    },
+  )
+})
+
 test('a problem carries its Retry-After', async () => {
   const problem = JSON.stringify({ code: 'rate_limited', detail: 'too many calls', status: 429 })
   await withStub(

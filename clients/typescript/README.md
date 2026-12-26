@@ -30,6 +30,8 @@ A refused call throws a `GnomonError`. Its `code` is the API's stable error code
 
 A gateway's 502, 503 or 504 with no problem details is `unavailable`, and its 429 is `rate_limited`. A call that gets no reply throws what `fetch` throws.
 
+A token that is empty or that a header cannot carry throws a `TypeError` before anything is sent. The error does not repeat the token.
+
 ## Deadlines and retries
 
 The client sets no deadline and retries nothing. Pass `{ signal }` as the second argument to stop waiting:

@@ -67,6 +67,17 @@ async function failure(response: Response): Promise<Error> {
   return new Error(message)
 }
 
+// The header that carries a token. `fetch` refuses a header with a character it
+// cannot send and repeats the header in its error, which an application may
+// log. So the token is checked here, and this error does not hold it.
+function bearer(token: unknown): string {
+  const trimmed = typeof token === 'string' ? token.trim() : ''
+  if (!/^[\x21-\x7e]+$/.test(trimmed)) {
+    throw new TypeError('the token is not a bearer token: it is empty or holds a character a token cannot have')
+  }
+  return `Bearer ${trimmed}`
+}
+
 /** Calls the server with one bearer token. */
 export class Caller extends Methods {
   readonly #base: string
@@ -84,7 +95,7 @@ export class Caller extends Methods {
     const token = typeof this.#token === 'function' ? await this.#token() : this.#token
     const response = await fetch(`${this.#base}/v1/${encodeURIComponent(operation)}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      headers: { authorization: bearer(token), 'content-type': 'application/json' },
       body: JSON.stringify(request),
       signal: options.signal,
     })
