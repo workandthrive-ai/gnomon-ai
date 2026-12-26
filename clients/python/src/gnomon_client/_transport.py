@@ -77,17 +77,17 @@ def _options(base_url: str, timeout: float | None) -> _Options:
     }
 
 
-def _is_the_servers(response: httpx.Response) -> bool:
-    """Whether the server wrote the reply, and not something in front of it. A
-    gateway's own JSON error can have a `code` too, so the media type decides.
-    The body of any other error is not read, as it may be cut short."""
+def _reads_body(response: httpx.Response) -> bool:
+    """Whether the client reads the reply's body: a result, or an error the
+    server wrote. A gateway's own JSON error can have a `code` too, so the media
+    type decides. No other body is read, as it may be cut short."""
     return response.is_success or response.headers.get("content-type", "").startswith("application/problem+json")
 
 
 def _problem(response: httpx.Response) -> tuple[str, str] | None:
     """The code and detail of an error the server wrote, or None for a reply
     that something in front of it wrote."""
-    if not _is_the_servers(response):
+    if not _reads_body(response):
         return None
     try:
         problem = json.loads(response.content)
@@ -147,7 +147,7 @@ class Caller(Methods):
         async with client.stream(
             "POST", self._client._url(operation), headers=headers, json=dict(request or {})
         ) as response:
-            if _is_the_servers(response):
+            if _reads_body(response):
                 await response.aread()
         return _result(response)
 
@@ -163,7 +163,7 @@ class Caller(Methods):
         with client.stream(
             "POST", self._client._url(operation), headers=headers, json=dict(request or {})
         ) as response:
-            if _is_the_servers(response):
+            if _reads_body(response):
                 response.read()
         return _result(response)
 
