@@ -60,7 +60,7 @@ async fn summarized() -> Summarized {
             "billing's Node",
         ),
     ] {
-        ids.push(both.write_summary(t1, &s).await.unwrap().0);
+        ids.push(both.write_summary(t1, &s, 0, 0).await.unwrap().0);
     }
     let community = both
         .write_community(
@@ -74,6 +74,7 @@ async fn summarized() -> Summarized {
                 as_of_valid: at,
                 citations: vec![gnomon::DerivedCitation::of(EpisodeId(g.n.w.t1_support))],
             },
+            0,
         )
         .await
         .unwrap()
@@ -120,9 +121,9 @@ async fn no_function_commits_a_summary_or_community_without_a_citation_or_a_comm
     let t1 = n.w.t1;
     let before = summary_and_community_rows(&n.w.db).await;
     let summary = "select gnomon.write_summary($1, 'support', $2, 'prose', '2024-06-01', $3,
-                     null, null)";
+                     null, null, 0, 0)";
     let community = "select gnomon.write_community($1, 'support', '{}', null, $2, 'prose',
-                       '2024-06-01', $3, null, null)";
+                       '2024-06-01', $3, null, null, 0)";
     for role in [USER, WORKER] {
         for (sql, members, episodes, message) in [
             (
@@ -312,7 +313,7 @@ async fn a_caller_sees_and_writes_no_summary_or_community_of_another_tenant_or_s
         let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
         let r = tx
             .query_typed(
-                "select gnomon.write_summary($1, $2, $3, 'forged', '2024-06-01', array[$4], null, null)",
+                "select gnomon.write_summary($1, $2, $3, 'forged', '2024-06-01', array[$4], null, null, 0, 0)",
                 &[
                     (&tenant, Type::UUID),
                     (&scope, Type::TEXT),
@@ -453,7 +454,7 @@ async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations
     assert_invalid_write(
         tx.query_typed(
             "select gnomon.write_summary($1, 'support', $2, 'forged', '2024-06-01',
-                                         array[$3], array['plan', 'name'], null)",
+                                         array[$3], array['plan', 'name'], null, 0, 0)",
             &[
                 (&t1, Type::UUID),
                 (&d.g.n.n1, Type::UUID),
@@ -469,7 +470,7 @@ async fn as_the_writer_role_a_summary_row_is_of_a_visible_node_and_its_citations
     let tx = as_caller(&mut client, WORKER, &claims(t1, &["support"])).await;
     tx.query_typed(
         "select gnomon.write_community($1, 'support', array[null]::uuid[], null, array[$2],
-                                       'forged', '2024-06-01', array[$3], null, null)",
+                                       'forged', '2024-06-01', array[$3], null, null, 0)",
         &[
             (&t1, Type::UUID),
             (&d.g.n.n1, Type::UUID),
@@ -612,7 +613,7 @@ async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_t
     let new_summary: Uuid = tx
         .query_typed(
             "select gnomon.write_summary($1, 'support', $2, 'again', '2024-06-01',
-                                         array[$3], null, null)",
+                                         array[$3], null, null, 0, 0)",
             &[
                 (&w.t1, Type::UUID),
                 (&d.g.n.n1, Type::UUID),
@@ -625,7 +626,7 @@ async fn a_restored_mark_that_matches_the_writers_transaction_closes_and_keeps_t
     let new_community: Uuid = tx
         .query_typed(
             "select gnomon.write_community($1, 'support', array[$2]::uuid[], $2, array[$3]::uuid[],
-                                           'again', '2024-06-01', array[$4], null, null)",
+                                           'again', '2024-06-01', array[$4], null, null, 0)",
             &[
                 (&w.t1, Type::UUID),
                 (&d.community, Type::UUID),
@@ -756,7 +757,7 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
     for content in ["a first draft", "a second draft"] {
         tx.query_typed(
             "select gnomon.write_summary($1, 'support', $2, $3, '2024-06-01', array[$4],
-                                         null, null)",
+                                         null, null, 0, 0)",
             &[
                 (&w.t1, Type::UUID),
                 (&d.g.n.n1, Type::UUID),
@@ -773,7 +774,7 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
             .query_typed(
                 "select gnomon.write_community($1, 'support', array[$2]::uuid[], null,
                                                array[$3]::uuid[], $4, '2024-06-01', array[$5],
-                                               null, null)",
+                                               null, null, 0)",
                 &[
                     (&w.t1, Type::UUID),
                     (&replaces, Type::UUID),
@@ -807,11 +808,86 @@ async fn a_transaction_still_deletes_the_summaries_and_communities_it_wrote_itse
 }
 
 #[tokio::test]
-async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_nodes_summaries_in_every_scope()
+async fn an_erasure_leaves_no_setting_that_names_a_scope_the_caller_cannot_see() {
+    // The Erasure removes n1's Summary in billing, which a worker of support
+    // cannot see, and asks for a run of maintain there. `set constraints`
+    // makes it ask before the commit, so the caller reads the settings after.
+    let d = summarized().await;
+    let w = &d.g.n.w;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    tx.query_typed(
+        "select from gnomon.erase_node($1, $2)",
+        &[(&w.t1, Type::UUID), (&d.g.n.n1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute("set constraints all immediate")
+        .await
+        .unwrap();
+    let asked: String = tx
+        .query_typed("select current_setting('gnomon.maintain_requested')", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert!(!asked.is_empty(), "the Erasure asked for no run");
+    assert!(!asked.contains("billing"), "the setting reads {asked}");
+    tx.commit().await.unwrap();
+    let requested: i64 =
+        w.db.admin()
+            .await
+            .query_typed(
+                "select count(*) from gnomon.maintain_request where scope = 'billing'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(requested, 1, "billing was asked for no run");
+}
+
+#[tokio::test]
+async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_the_summaries_that_drew_on_its_node_in_every_scope()
  {
     let d = summarized().await;
     let w = &d.g.n.w;
     let t1 = w.t1;
+    // A Node of billing that no Edge joins to n1, with a Summary of its own.
+    let store = Store::connect(&w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let billing = store.as_worker(TenantId(t1), Scope::new("billing"), None);
+    let (apart, _) = billing
+        .create_node(
+            &gnomon::NewNode {
+                tenant: Some(TenantId(t1)),
+                scope: Scope::new("billing"),
+                kind: gnomon::ROOT_NODE_KIND.into(),
+            },
+            &gnomon::Patch::new(
+                EpisodeId(w.t1_billing),
+                gnomon::ValidTime::UNKNOWN,
+                serde_json::from_value(json!({ "name": "apart" })).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let apart_summary = billing
+        .write_summary(
+            TenantId(t1),
+            &gnomon::NewSummary {
+                scope: Scope::new("billing"),
+                node: apart,
+                content: "billing's other Node".into(),
+                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
+                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_billing))],
+            },
+            0,
+            0,
+        )
+        .await
+        .unwrap()
+        .0;
     for role in [USER, WORKER] {
         let mut client = w.db.login().await;
         let tx = as_caller(&mut client, role, &claims(t1, &["support", "billing"])).await;
@@ -845,14 +921,16 @@ async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_node
     );
     tx.commit().await.unwrap();
 
-    // n1's Summaries in both Scopes and its Community are gone. billing's
-    // Node, whose Edge to n1 went too, was not erased, so its Summary stands.
+    // n1's Summaries in both Scopes and its Community are gone, and so is the
+    // Summary of billing's Node, whose Edge to n1 went too. The Summary of a
+    // Node no erased Edge joins stands.
     let admin = w.db.admin().await;
     for (table, id, stands) in [
         ("summary", d.support_summary, false),
         ("summary", d.billing_summary, false),
         ("community", d.community, false),
-        ("summary", d.billing_node_summary, true),
+        ("summary", d.billing_node_summary, false),
+        ("summary", apart_summary, true),
     ] {
         let n = admin
             .query_typed(
@@ -867,13 +945,13 @@ async fn no_caller_runs_the_summary_deletes_and_an_erasure_removes_only_its_node
     let cited: i64 = admin
         .query_typed(
             "select count(*) from gnomon.summary_citation where summary_id = $1",
-            &[(&d.billing_node_summary, Type::UUID)],
+            &[(&apart_summary, Type::UUID)],
         )
         .await
         .unwrap()[0]
         .get(0);
     assert_eq!(
         cited, 1,
-        "the Summary of a Node not erased lost its Citation"
+        "the Summary that drew on nothing erased lost its Citation"
     );
 }

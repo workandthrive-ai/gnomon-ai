@@ -41,11 +41,22 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   caller sees it, and so is a Community of no Node. Another Tenant and another Scope read neither.
   Retract Episode changes neither, and a Summary or Community that cites an Episode retracted by
   then is refused at commit, even beside one that stands (#258). Erase Episode removes every
-  Summary and Community that cites the Episode, closed or open, and no other. Erasing a Node removes its Summaries in every Scope, one in
-  a Scope the worker cannot see among them, and the Communities that hold it, and leaves the Summary
-  of a Node the Erasure did not list. Erasing a Scope removes its rows and the Summaries of its
-  Nodes in other Scopes. A Node an Erasure would leave bare stays while a Summary that cites another
-  Episode names it. A Summary commits with the stage records its transaction writes.
+  Summary and Community that cites the Episode, closed or open, and no other when it erases no Edge.
+  Erasing a Node removes its Summaries in every Scope, one in a Scope the worker cannot see among
+  them, and the Communities that hold it. Erasing a Scope removes its rows and the Summaries of its
+  Nodes in other Scopes. Each Erasure also removes the Summaries of the Nodes at both ends of an Edge
+  it erases and the Communities that hold them, and leaves those of a Node no erased Edge joins.
+  Erase Episode removes more for a Node that loses a name (ADR-0054, [erasure.md](erasure.md)). A
+  Node Erase Episode would leave bare, that loses no name and is no end of an Edge it erases, stays
+  while a Summary that cites another Episode names it. A Summary commits
+  with the stage records its transaction writes. A Summary and a Community take the erasure count of
+  their writer's reading (ADR-0054, [erasure.md](erasure.md)). A count an Erasure moved refuses the
+  write, which leaves no row, and a null count is refused. A first Summary of another Scope's Node is
+  refused when the Erasure reached only the Node's Scope, and when it reached only the Summary's. A
+  write beside a running Erase Episode, Erase Node or Erase Edge waits at the count and is refused,
+  each of the three waits for a write that came first and removes what it stored, and a transaction
+  of several Communities neither deadlocks
+  with an Erasure of a later one's member nor keeps an earlier one when a later one is refused.
 - `crates/gnomon/tests/sentences.rs` is seam 1 for storing a Sentence (ADR-0013). Storing one adds,
   removes and changes no Version row or Recorded time, and the next call finds the Edge Version by a
   word only the Sentence holds while no embedding exists. Inside the storing transaction its words
@@ -58,6 +69,17 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   Version, a Sentence with no word and another Tenant are refused. A Sentence of a closed Version is
   stored and found at a known-at the Version held. A Sentence commits with the stage records its
   transaction writes, and a refused store fails the transaction, which then commits none.
+- `crates/gnomon/tests/sentence_stage.rs` covers the Pipeline's Sentence stage (ADR-0013). For a
+  write the Store refuses because of an Erasure (ADR-0054, [erasure.md](erasure.md)): a refusal in
+  every call the reruns allow writes nothing, leaves the stage's record to be retried and is
+  reported by `maintain`, and the next run writes the Sentence. After a refusal only the Versions
+  still without a Sentence go to the model again, and a run that reads again writes no more than its
+  200 Versions. A Sentence the run stored and an Erasure then deleted does not count towards the
+  200,
+  and neither the stage nor `maintain` reports its Version unless it is written again. A Version
+  whose Edge was erased during the call drops out. A `9GW01` for a Version
+  that stays fails the stage for good after one call. A Version the model refused before an Erasure
+  is put to it again. A conflict runs the transaction again with the same reply and no second call.
 - `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them
   is a missing embedding, which has its text and the hash of that text and no ID. Each kind is
   listed until it is repaired. An Edge Version without a Sentence is listed for that alone, then the

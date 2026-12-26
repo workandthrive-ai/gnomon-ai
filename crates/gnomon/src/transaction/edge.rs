@@ -4,7 +4,7 @@
 use tokio_postgres::types::Type;
 
 use super::Transaction;
-use super::columns::{ColumnSource, Columns};
+use super::columns::{ColumnSource, Columns, scalar};
 use super::graph::{Ending, Target};
 use super::node::{NEIGHBOUR_VERSION, node_version};
 use crate::{
@@ -304,22 +304,38 @@ impl Transaction {
     }
 }
 
-/// Sentences.
+/// Sentences, and the erasure count their writer reads.
 impl Transaction {
+    /// As [`Caller::erasure_count`](crate::Caller::erasure_count), in this
+    /// transaction.
+    pub async fn erasure_count(&mut self, scope: &Scope) -> Result<i64, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select gnomon.read_erasure_count($1, $2)",
+                &[(&self.tenant.0, Type::UUID), (&scope.as_str(), Type::TEXT)],
+            )
+            .await?;
+        let count = scalar(&rows, "gnomon.read_erasure_count")?;
+        self.done(call, count)
+    }
+
     /// As [`Caller::store_sentence`](crate::Caller::store_sentence), in this
     /// transaction.
     pub async fn store_sentence(
         &mut self,
         version: VersionId,
         sentence: &str,
+        erasure_count: i64,
     ) -> Result<(), Error> {
         let call = self.call();
         self.query(
-            "select gnomon.store_sentence($1, $2, $3)",
+            "select gnomon.store_sentence($1, $2, $3, $4)",
             &[
                 (&self.tenant.0, Type::UUID),
                 (&version.0, Type::UUID),
                 (&sentence, Type::TEXT),
+                (&erasure_count, Type::INT8),
             ],
         )
         .await?;

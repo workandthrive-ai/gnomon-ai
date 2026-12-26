@@ -4,9 +4,10 @@
 //! until Erasure deletes from it.
 
 use gnomon::{
-    AsOf, EdgeId, EpisodeErasure, EpisodeId, GraphErasure, KindOf, NewEdge, NewEpisode, NewKind,
-    NewNode, NodeId, NodeVersion, Patch, Scope, StageOutcome, StageRecord, StageUsage, StageWrite,
-    Store, TenantId, ValidTime, VersionId,
+    AsOf, Caller, CommunityId, EdgeId, EpisodeErasure, EpisodeId, Error, GraphErasure, KindOf,
+    NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeId, NodeVersion, Patch,
+    Scope, StageOutcome, StageRecord, StageUsage, StageWrite, Store, SummaryId, TenantId,
+    Transaction, ValidTime, VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -66,6 +67,13 @@ impl World {
             store,
             tenant: super::tenant(),
         };
+        w.register_kinds().await;
+        w
+    }
+
+    /// Registers the Kinds of [`World::new`] in the World's Tenant, for a
+    /// test that works in a second one.
+    pub async fn register_kinds(&self) {
         for (name, of, properties) in [
             (
                 "account",
@@ -82,9 +90,9 @@ impl World {
                 json!({ "share": { "type": "integer" } }),
             ),
         ] {
-            w.caller()
+            self.caller()
                 .register_kind(&NewKind {
-                    tenant: Some(w.tenant),
+                    tenant: Some(self.tenant),
                     name: name.into(),
                     of,
                     parent: None,
@@ -94,7 +102,6 @@ impl World {
                 .await
                 .unwrap();
         }
-        w
     }
 
     pub fn caller(&self) -> gnomon::Caller<'_> {
@@ -613,17 +620,112 @@ impl World {
             == 1
     }
 
+    /// The erasure count of `scope`, as that Scope's worker reads it.
+    pub async fn erasure_count(&self, scope: &str) -> i64 {
+        self.worker_in(scope)
+            .erasure_count(self.tenant, &Scope::new(scope))
+            .await
+            .unwrap()
+    }
+
     pub async fn store_sentence(&self, version: VersionId, sentence: &str) {
         self.store_sentence_in(SCOPE, version.0, sentence).await;
     }
 
     /// Stores a Sentence of an Edge Version of `scope` as that Scope's
-    /// worker, as the Pipeline does.
+    /// worker, as the Pipeline does: it reads the Scope's erasure count and
+    /// then writes.
     pub async fn store_sentence_in(&self, scope: &str, version: Uuid, sentence: &str) {
+        let read = self.erasure_count(scope).await;
         self.worker_in(scope)
-            .store_sentence(self.tenant, gnomon::VersionId(version), sentence)
+            .store_sentence(self.tenant, gnomon::VersionId(version), sentence, read)
             .await
             .unwrap();
+    }
+
+    /// The erasure counts a write of `summary` names, as they stand: those
+    /// of its Scope and of its Node's, read past RLS.
+    pub async fn summary_counts(&self, summary: &NewSummary) -> (i64, i64) {
+        let row = &self
+            .db
+            .admin()
+            .await
+            .query_typed(
+                "select
+                   coalesce((select erasures from gnomon.erasure_count
+                             where tenant_id = $1 and scope = $2), 0),
+                   coalesce((select c.erasures from gnomon.node n
+                             join gnomon.erasure_count c
+                               on c.tenant_id = n.tenant_id and c.scope = n.scope
+                             where n.tenant_id = $1 and n.id = $3), 0)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&summary.scope.as_str(), Type::TEXT),
+                    (&summary.node.0, Type::UUID),
+                ],
+            )
+            .await
+            .unwrap()[0];
+        (row.get(0), row.get(1))
+    }
+
+    /// The erasure count of `scope` as it stands, read past RLS: what a
+    /// write of a Community of it names.
+    pub async fn count_of(&self, scope: &Scope) -> i64 {
+        self.db
+            .admin()
+            .await
+            .query_typed(
+                "select coalesce((select erasures from gnomon.erasure_count
+                                  where tenant_id = $1 and scope = $2), 0)",
+                &[(&self.tenant.0, Type::UUID), (&scope.as_str(), Type::TEXT)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0)
+    }
+
+    /// Writes `summary` as `caller` with the counts as they stand. It reads
+    /// them after the test made the content, so a test of a write beside an
+    /// Erasure must read them itself and call [`Caller::write_summary`].
+    pub async fn write_summary(
+        &self,
+        caller: &Caller<'_>,
+        summary: &NewSummary,
+    ) -> Result<SummaryId, Error> {
+        let (own, node) = self.summary_counts(summary).await;
+        caller.write_summary(self.tenant, summary, own, node).await
+    }
+
+    /// [`write_summary`](Self::write_summary) in the transaction `tx`.
+    pub async fn write_summary_in(
+        &self,
+        tx: &mut Transaction,
+        summary: &NewSummary,
+    ) -> Result<SummaryId, Error> {
+        let (own, node) = self.summary_counts(summary).await;
+        tx.write_summary(summary, own, node).await
+    }
+
+    /// Writes `community` as `caller` with the count as it stands, which
+    /// [`write_summary`](Self::write_summary) says when not to use.
+    pub async fn write_community(
+        &self,
+        caller: &Caller<'_>,
+        community: &NewCommunity,
+    ) -> Result<CommunityId, Error> {
+        let count = self.count_of(&community.scope).await;
+        caller.write_community(self.tenant, community, count).await
+    }
+
+    /// [`write_community`](Self::write_community) in the transaction `tx`.
+    pub async fn write_community_in(
+        &self,
+        tx: &mut Transaction,
+        community: &NewCommunity,
+    ) -> Result<CommunityId, Error> {
+        let count = self.count_of(&community.scope).await;
+        tx.write_community(community, count).await
     }
 
     pub async fn sentence_of(&self, version: VersionId) -> Option<String> {
@@ -779,17 +881,56 @@ pub struct Residue<'a> {
     pub versions: &'a [Uuid],
     /// The surviving Versions it recomputed, whose derived rows must go.
     pub recomputed: &'a [Uuid],
-    /// Text only the erased rows held.
+    /// Text only the erased rows held. No row may contain one, and no full
+    /// vector may be left of one, so give an embedded text whole.
     pub markers: &'a [&'a str],
 }
 
+/// Checks, past RLS, that no row of any gnomon table but those of `kept`
+/// holds one of `texts`, and that no full vector is left of one. Every table
+/// comes from the catalog.
+pub async fn assert_held_nowhere(admin: &Client, texts: &[&str], kept: &[&str]) {
+    for table in gnomon_tables(admin).await {
+        if kept.contains(&table.as_str()) {
+            continue;
+        }
+        let n: i64 = admin
+            .query_typed(
+                &format!(
+                    "select count(*) from gnomon.{table} x
+                     where exists (select from unnest($1::text[]) s where strpos(x::text, s) > 0)"
+                ),
+                &[(&texts, Type::TEXT_ARRAY)],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(n, 0, "gnomon.{table} still holds an erased ID or value");
+    }
+    // A full vector holds no text, so the check above cannot read one. Its
+    // row names the text by its hash.
+    let vectors: i64 = admin
+        .query_typed(
+            "select count(*) from gnomon.embedding
+             where text_hash in (select gnomon.text_hash(s) from unnest($1::text[]) s)",
+            &[(&texts, Type::TEXT_ARRAY)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(
+        vectors, 0,
+        "gnomon.embedding still holds the full vector of an erased value"
+    );
+}
+
 /// Checks that no row of any gnomon table, read past RLS, holds the text of
-/// an erased ID or a marker, that no column naming an Episode, Node, Edge or
-/// Version names an erased one, and that no row derived from the text of an
-/// erased or recomputed Version is left. Every table and column comes from
-/// the catalog.
+/// an erased ID or a marker, that no full vector of a marker is left, that no
+/// column naming an Episode, Node, Edge or Version names an erased one, and
+/// that no row derived from the text of an erased or recomputed Version is
+/// left. Every table and column comes from the catalog.
 pub async fn assert_no_residue(admin: &Client, residue: &Residue<'_>) {
-    let mut needles: Vec<String> = [
+    let ids: Vec<String> = [
         residue.episodes,
         residue.nodes,
         residue.edges,
@@ -799,21 +940,12 @@ pub async fn assert_no_residue(admin: &Client, residue: &Residue<'_>) {
     .iter()
     .map(Uuid::to_string)
     .collect();
-    needles.extend(residue.markers.iter().map(|m| m.to_string()));
-    for table in gnomon_tables(admin).await {
-        let n: i64 = admin
-            .query_typed(
-                &format!(
-                    "select count(*) from gnomon.{table} x
-                     where exists (select from unnest($1::text[]) s where strpos(x::text, s) > 0)"
-                ),
-                &[(&needles, Type::TEXT_ARRAY)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        assert_eq!(n, 0, "gnomon.{table} still holds an erased ID or value");
-    }
+    let needles: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .chain(residue.markers.iter().copied())
+        .collect();
+    assert_held_nowhere(admin, &needles, &[]).await;
     for (target, ids) in [
         ("episode", residue.episodes),
         ("node", residue.nodes),
@@ -1091,6 +1223,9 @@ pub async fn every_row_tables(admin: &Client) -> Vec<String> {
                 // A request to run `maintain` names a Scope and no Episode,
                 // and every Erasure asks for one (#43).
                 && t != "maintain_request"
+                // The erasure count names a Scope and nothing else, and every
+                // Erasure advances it (ADR-0054). `erase_graph.rs` checks it.
+                && t != "erasure_count"
                 && t != FULL_VECTORS
                 && !BM25_COUNT_TABLES.contains(&t.as_str())
         })
@@ -1149,4 +1284,15 @@ pub async fn tables_with_a_scope(admin: &Client) -> Vec<String> {
         .iter()
         .map(|r| r.get(0))
         .collect()
+}
+
+/// The write was refused because an Erasure has reached a Scope whose count
+/// it named (ADR-0054).
+pub fn assert_count_moved<T: std::fmt::Debug>(written: Result<T, Error>, what: &str) {
+    match written {
+        Err(Error::Database(d)) => {
+            assert_eq!(d.code(), Some(gnomon::ERASURE_COUNT_MOVED), "{what}: {d}");
+        }
+        other => panic!("{what}: expected the refusal of a moved count, got {other:?}"),
+    }
 }

@@ -88,6 +88,11 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "list_statements",
             "select r.* from pg_catalog.unnest($3) n(id), gnomon.list_statements($1, n.id) r",
         ),
+        // The count a writer of generated text reads (ADR-0054).
+        (
+            "read_erasure_count",
+            "select * from gnomon.read_erasure_count($1, 'support')",
+        ),
         // Summaries and Communities.
         (
             "read_summaries",
@@ -305,6 +310,8 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
                 as_of_valid: "2024-03-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            0,
+            0,
         )
         .await
         .unwrap();
@@ -320,6 +327,7 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
                 as_of_valid: "2024-03-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            0,
         )
         .await
         .unwrap();
@@ -483,4 +491,81 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
         "a direct call naming its own Tenant returns rows and one naming another returns none:\n{}",
         wrong.join("\n")
     );
+}
+
+#[tokio::test]
+async fn only_the_eraser_writes_an_erasure_count_and_a_caller_reads_only_those_of_its_scopes() {
+    let db = TestDb::migrated().await;
+    let admin = db.admin().await;
+    for (role, expected) in [
+        (USER, vec!["SELECT"]),
+        (WORKER, vec!["SELECT"]),
+        ("gnomon_writer", vec!["SELECT"]),
+        ("gnomon_definer", vec![]),
+        (
+            "gnomon_eraser",
+            vec![
+                "SELECT",
+                "erasures UPDATE",
+                "scope INSERT",
+                "tenant_id INSERT",
+            ],
+        ),
+    ] {
+        let held: Vec<String> = admin
+            .query_typed(
+                "select p from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+                                            'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
+                 where has_table_privilege($1, 'gnomon.erasure_count', p)
+                 union all
+                 select c || ' ' || p
+                 from unnest(array['tenant_id', 'scope', 'erasures']) c,
+                      unnest(array['INSERT', 'UPDATE', 'REFERENCES']) p
+                 where has_column_privilege($1, 'gnomon.erasure_count', c, p)
+                 order by 1",
+                &[(&role, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut held = held;
+        held.sort();
+        assert_eq!(held, expected, "{role} on gnomon.erasure_count");
+    }
+
+    let tenant = db.default_tenant().await.0;
+    admin
+        .execute_typed(
+            "insert into gnomon.erasure_count (tenant_id, scope)
+             values ($1, 'support'), ($1, 'billing'), (gen_random_uuid(), 'support')",
+            &[(&tenant, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    for role in [USER, WORKER] {
+        let mut client = db.login().await;
+        let tx = as_caller(&mut client, role, &claims(tenant, &["support"])).await;
+        let seen: Vec<String> = tx
+            .query_typed("select scope from gnomon.erasure_count", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(seen, ["support"], "{role}");
+        let refused = tx
+            .query_typed(
+                "select gnomon.read_erasure_count($1, 'billing')",
+                &[(&tenant, Type::UUID)],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code().map(SqlState::code),
+            Some(gnomon::INVALID_WRITE),
+            "{role}: {refused}"
+        );
+    }
 }

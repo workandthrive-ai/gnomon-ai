@@ -98,19 +98,18 @@ fn set(gaps: Vec<Gap>) -> HashSet<Gap> {
 }
 
 async fn summary(w: &World, node: NodeId, content: &str, episode: EpisodeId) -> gnomon::SummaryId {
-    w.caller()
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(SCOPE),
-                node,
-                content: content.into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap()
+    w.write_summary(
+        &w.caller(),
+        &NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: content.into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap()
 }
 
 async fn community(
@@ -131,21 +130,20 @@ async fn community_in(
     members: Vec<NodeId>,
     episode: EpisodeId,
 ) -> CommunityId {
-    caller
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(scope),
-                replaces,
-                inherits: None,
-                members,
-                content: "A group.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap()
+    w.write_community(
+        caller,
+        &NewCommunity {
+            scope: Scope::new(scope),
+            replaces,
+            inherits: None,
+            members,
+            content: "A group.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -183,7 +181,12 @@ async fn each_kind_of_gap_is_listed_until_it_is_repaired() {
     // The Sentence is stored, and its embedding is missing next.
     let sentence = "Ada holds seven percent of Acme";
     w.caller()
-        .store_sentence(w.tenant, edge_version, sentence)
+        .store_sentence(
+            w.tenant,
+            edge_version,
+            sentence,
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
     let mut expected = embeddings(
@@ -488,7 +491,7 @@ async fn erasing_an_episode_puts_the_edge_versions_it_recomputes_back_in_the_lis
     for (i, v) in before.iter().enumerate() {
         let sentence = format!("Ada holds a share of Acme, take {i}");
         w.caller()
-            .store_sentence(w.tenant, *v, &sentence)
+            .store_sentence(w.tenant, *v, &sentence, w.erasure_count(SCOPE).await)
             .await
             .unwrap();
         embed_text(&w, SCOPE, &sentence, &rng.unit()).await.unwrap();
@@ -531,7 +534,7 @@ async fn erasing_an_episode_puts_the_edge_versions_it_recomputes_back_in_the_lis
     let sentence = "Ada holds forty percent of Acme";
     for v in &after {
         w.caller()
-            .store_sentence(w.tenant, *v, sentence)
+            .store_sentence(w.tenant, *v, sentence, w.erasure_count(SCOPE).await)
             .await
             .unwrap();
     }
@@ -556,7 +559,7 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
     let first = w.current_edge_version(owns, at(2024, 6, 1)).await;
     let sentence = "Ada holds seven percent of Acme";
     w.caller()
-        .store_sentence(w.tenant, first, sentence)
+        .store_sentence(w.tenant, first, sentence, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     embed_text(&w, SCOPE, sentence, &Rng::new(5).unit())
@@ -605,7 +608,7 @@ async fn a_refinement_version_has_no_sentence_and_is_listed_until_one_is_stored(
     // The Pipeline stores it again, and the same text takes the stored full
     // vector when it is written, so it is no gap.
     w.caller()
-        .store_sentence(w.tenant, refined, sentence)
+        .store_sentence(w.tenant, refined, sentence, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     assert_eq!(of_edge(gaps(&w).await), vec![]);
@@ -839,7 +842,12 @@ async fn repair(w: &World, g: &Gap, rng: &mut Rng, episode: EpisodeId) {
     let c = w.caller();
     match g {
         Gap::Sentence { version, .. } => c
-            .store_sentence(w.tenant, *version, "A Sentence.")
+            .store_sentence(
+                w.tenant,
+                *version,
+                "A Sentence.",
+                w.erasure_count(SCOPE).await,
+            )
             .await
             .unwrap(),
         Gap::Embedding { text_hash, .. } => c
@@ -872,34 +880,32 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
     // An Edge of billing from its Node to support's, so it has every kind of
     // gap there, a Summary and a Community among them.
     w.edge_in("billing", cy, globex, billing, json!({})).await;
-    w.worker_in("billing")
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new("billing"),
-                node: cy,
-                content: "Cy.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(billing)],
-            },
-        )
-        .await
-        .unwrap();
-    w.worker_in("billing")
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new("billing"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![cy, globex],
-                content: "Cy and Globex.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(billing)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.worker_in("billing"),
+        &NewSummary {
+            scope: Scope::new("billing"),
+            node: cy,
+            content: "Cy.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(billing)],
+        },
+    )
+    .await
+    .unwrap();
+    w.write_community(
+        &w.worker_in("billing"),
+        &NewCommunity {
+            scope: Scope::new("billing"),
+            replaces: vec![],
+            inherits: None,
+            members: vec![cy, globex],
+            content: "Cy and Globex.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(billing)],
+        },
+    )
+    .await
+    .unwrap();
 
     let both = w.seeing(&[SCOPE, "billing"]);
     let support_gaps = all_gaps(&both, &w, SCOPE).await;
@@ -983,8 +989,8 @@ async fn a_node_with_a_summary_in_another_scope_alone_still_needs_one_in_its_own
         .await;
     w.edge_in("billing", ada, acme, billing, json!({})).await;
     let both = w.seeing(&[SCOPE, "billing"]);
-    both.write_summary(
-        w.tenant,
+    w.write_summary(
+        &both,
         &NewSummary {
             scope: Scope::new("billing"),
             node: ada,
@@ -1057,10 +1063,10 @@ async fn a_community_written_in_another_scope_when_one_closed_is_not_its_replace
     };
     let both = w.seeing(&[SCOPE, "billing"]);
     let mut tx = both.transaction(w.tenant).await.unwrap();
-    tx.write_community(&new(SCOPE, vec![first], ada, e))
+    w.write_community_in(&mut tx, &new(SCOPE, vec![first], ada, e))
         .await
         .unwrap();
-    tx.write_community(&new("billing", vec![], cy, billing))
+    w.write_community_in(&mut tx, &new("billing", vec![], cy, billing))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1442,6 +1448,7 @@ async fn a_worker_whose_claims_hold_both_scopes_is_listed_the_gap_and_repairs_it
         "app_metadata": { "tenant_id": w.tenant.0.to_string(), "scopes": [SCOPE, "billing"] }
     })
     .to_string();
+    let erasure_count = w.erasure_count(SCOPE).await;
     let mut client = w.db.login().await;
     let tx = w.raw(&mut client).await;
     tx.query_typed(
@@ -1476,8 +1483,12 @@ async fn a_worker_whose_claims_hold_both_scopes_is_listed_the_gap_and_repairs_it
     assert_eq!(listed().await, [vec![version.0], vec![version.0]]);
 
     tx.execute_typed(
-        "select gnomon.store_sentence($1, $2, 'source owns target')",
-        &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
+        "select gnomon.store_sentence($1, $2, 'source owns target', $3)",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&version.0, Type::UUID),
+            (&erasure_count, Type::INT8),
+        ],
     )
     .await
     .unwrap();

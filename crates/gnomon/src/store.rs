@@ -850,6 +850,14 @@ impl Caller<'_> {
     /// too, and a Node only once no Edge joins it, in whichever Scope it is.
     /// The result names only the Nodes and Edges the caller can read.
     ///
+    /// The generated texts that drew on what it removes go too, current and
+    /// closed, in every Scope (ADR-0054): the Summaries and Communities that
+    /// cite the Episode, the Sentences of the Edge Versions it removes or
+    /// works out again, and the Summaries of the Nodes at both ends of an
+    /// Edge it erases, with the Communities that hold them. A Node left
+    /// without a name it had loses the Sentences of all its Edges, its own and
+    /// its neighbours' Summaries, and the Communities that hold any of them.
+    ///
     /// Erasure is a definer function that the migrations grant to no caller
     /// role, so a call fails with [`Error::Forbidden`] until the deployment
     /// grants EXECUTE on `gnomon.erase_episode` (ADR-0009). The Episode must
@@ -869,12 +877,13 @@ impl Caller<'_> {
 
     /// Erases a Node (ADR-0003): its Versions, Contributions, statements and
     /// Citations, and every Edge that joins it, whatever the Edge's Scope,
-    /// with that Edge's own rows, and every Summary of the Node in every
-    /// Scope. An endpoint of such an Edge left with nothing is erased too, in
-    /// whichever Scope it is, when no other Edge joins it and no Summary or
-    /// Community names it. So the same request removes the same rows for
-    /// every caller, and the result names only the Nodes and Edges the caller
-    /// can read. The Episodes stay, and
+    /// with that Edge's own rows. Every Summary of the Node and of the Node at
+    /// the other end of each such Edge goes, and every Community that holds
+    /// one of them, current and closed, in every Scope (ADR-0054). An
+    /// endpoint of such an Edge left with nothing is erased too, in whichever
+    /// Scope it is, when no other Edge joins it. So the same request removes
+    /// the same rows for every caller, and the result names only the Nodes and
+    /// Edges the caller can read. The Episodes stay, and
     /// [`list_node_episodes`](Self::list_node_episodes) lists them. The Node must be one the caller
     /// can read and write, and a hidden one fails as an absent one does.
     ///
@@ -890,8 +899,10 @@ impl Caller<'_> {
     }
 
     /// Erases an Edge (ADR-0003): its Versions, Contributions, statements,
-    /// Citations and Sentences. Each endpoint left with nothing is erased too,
-    /// as [`erase_node`](Self::erase_node) erases one, and the Episodes stay.
+    /// Citations and Sentences. The Summaries of the Nodes at both ends go,
+    /// and the Communities that hold them, as
+    /// [`erase_node`](Self::erase_node) removes them. Each endpoint left with
+    /// nothing is erased too, and the Episodes stay.
     /// The Edge must be one the caller can read and write. It is granted as
     /// [`erase_node`](Self::erase_node) is, on `gnomon.erase_edge`.
     pub async fn erase_edge(
@@ -904,10 +915,12 @@ impl Caller<'_> {
 
     /// Erases a Scope (ADR-0003): every row in it, its Episodes among them,
     /// and every Edge of another Scope that joins one of its Nodes, with that
-    /// Edge's own rows, and every Summary of one of its Nodes in another
-    /// Scope. An endpoint outside the Scope left with nothing is erased too,
-    /// as [`erase_node`](Self::erase_node) erases one. Nothing else outside
-    /// the Scope changes. The caller must be able to read and write the Scope.
+    /// Edge's own rows. In every other Scope, the Summaries of its Nodes and
+    /// of the Nodes at both ends of each erased Edge go, and the Communities
+    /// that hold them. An endpoint outside the Scope left with nothing is
+    /// erased too, as [`erase_node`](Self::erase_node) erases one. Nothing
+    /// else outside the Scope changes. The caller must be able to read and
+    /// write the Scope.
     /// It is granted as [`erase_node`](Self::erase_node) is, on
     /// `gnomon.erase_scope`.
     ///
@@ -1077,6 +1090,18 @@ impl Caller<'_> {
     ///
     /// A Summary is a stage's output, so a stage writes it and the stage's
     /// records in one [`Transaction`] (ADR-0011).
+    ///
+    /// `erasure_count` is the count of the Summary's Scope and
+    /// `node_erasure_count` that of the Node's Scope, which is the same count
+    /// when the two are one Scope. The writer reads both with
+    /// [`erasure_count`](Self::erasure_count) before it reads the inputs it
+    /// writes from. When an Erasure has reached either Scope since, the call
+    /// writes nothing and fails with [`Error::Database`] and SQLSTATE
+    /// [`ERASURE_COUNT_MOVED`](crate::ERASURE_COUNT_MOVED): read the counts
+    /// and the inputs again, and write the Summary from what is left
+    /// (ADR-0054). Both are checked because an Erasure that takes a name from
+    /// the Node may reach no other Scope than the Node's.
+    ///
     /// A Scope or Node the caller cannot see, no Citation, or a Citation of an
     /// Episode the caller cannot see or of another Scope than the Summary's,
     /// fails with [`Error::InvalidWrite`] (ADR-0014).
@@ -1084,8 +1109,12 @@ impl Caller<'_> {
         &self,
         tenant: impl Into<Option<TenantId>>,
         summary: &NewSummary,
+        erasure_count: i64,
+        node_erasure_count: i64,
     ) -> Result<SummaryId, Error> {
-        single!(self, tenant.into(), tx => tx.write_summary(summary))
+        single!(self, tenant.into(), tx => {
+            tx.write_summary(summary, erasure_count, node_erasure_count)
+        })
     }
 
     /// Writes a Community of Nodes with its Summary and returns its ID. The
@@ -1100,16 +1129,25 @@ impl Caller<'_> {
     /// current one of the Scope, an `inherits` that is not in `replaces`, and
     /// the refusals of `write_summary`, fail with [`Error::InvalidWrite`].
     ///
+    /// `erasure_count` is the count of the Community's Scope that
+    /// [`erasure_count`](Self::erasure_count) returned before the writer read
+    /// its inputs. A moved count refuses the write as
+    /// [`write_summary`](Self::write_summary) does. Each Node of a Community
+    /// is in its Scope, so no other Scope's count is checked.
+    ///
     /// The new row's lasting ID is the one `inherits` names, or else its own
     /// row's ID (ADR-0022). A Node in two current Communities fails the
     /// commit with [`Error::InvalidWrite`], so a transaction may write and end
-    /// Communities in any order.
+    /// Communities in any order. Write first where you can:
+    /// [`end_community`](Self::end_community) locks Nodes, and a write after it
+    /// can deadlock with an Erasure ([`Transaction`]).
     pub async fn write_community(
         &self,
         tenant: impl Into<Option<TenantId>>,
         community: &NewCommunity,
+        erasure_count: i64,
     ) -> Result<CommunityId, Error> {
-        single!(self, tenant.into(), tx => tx.write_community(community))
+        single!(self, tenant.into(), tx => tx.write_community(community, erasure_count))
     }
 
     /// Reads the Summaries of a Node As-of `as_of`: in each of the caller's
@@ -1253,6 +1291,15 @@ impl Caller<'_> {
     ///
     /// A Sentence is a stage's output, so a stage stores it and the stage's
     /// records in one [`Transaction`] (ADR-0011).
+    ///
+    /// `erasure_count` is the count of the Version's Scope that
+    /// [`erasure_count`](Self::erasure_count) returned before the writer read
+    /// the Version and the names it wrote the Sentence from. When an Erasure
+    /// has reached the Scope since, the call writes nothing and fails with
+    /// [`Error::Database`] and SQLSTATE
+    /// [`ERASURE_COUNT_MOVED`](crate::ERASURE_COUNT_MOVED): read the count and
+    /// the inputs again, and write the Sentence from what is left (ADR-0054).
+    ///
     /// A Version that is not an Edge Version the caller can see fails with
     /// [`Error::InvalidWrite`], and a Sentence with no word with
     /// [`Error::Database`] and SQLSTATE 22023.
@@ -1261,8 +1308,29 @@ impl Caller<'_> {
         tenant: impl Into<Option<TenantId>>,
         version: VersionId,
         sentence: &str,
+        erasure_count: i64,
     ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.store_sentence(version, sentence))
+        single!(self, tenant.into(), tx => tx.store_sentence(version, sentence, erasure_count))
+    }
+
+    /// The erasure count of `scope`: how many Erasures have reached it. It
+    /// says nothing of what they erased (ADR-0054).
+    ///
+    /// A writer of a Sentence, a Summary or a Community reads it before it
+    /// reads the inputs it writes from, and passes it to
+    /// [`store_sentence`](Self::store_sentence),
+    /// [`write_summary`](Self::write_summary) or
+    /// [`write_community`](Self::write_community), which refuses the write if
+    /// the count has moved. Read in the other order, an
+    /// Erasure between the two reads would go unnoticed. A Scope the caller
+    /// cannot see is refused with [`Error::InvalidWrite`], as the other reads
+    /// of a named Scope refuse it.
+    pub async fn erasure_count(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        scope: &Scope,
+    ) -> Result<i64, Error> {
+        single!(self, tenant.into(), tx => tx.erasure_count(scope))
     }
 
     /// Records that the last attempt to repair `gap` failed for a reason a

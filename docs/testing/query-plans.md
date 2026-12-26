@@ -22,8 +22,13 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   Nodes and Edge it deletes; the `not exists` probes before it deletes them; the history guards on
   the Nodes and Edges it touched; the deletes of the Episode's bound statements; the delete of the
   statement of a Retraction the Erasure removes; and the reset of the statements that name a
-  rewound Version. Each probe or delete touches at most 6 blocks a time, the pages from an index's
-  root to one leaf, its metapage and the next leaf, and each guard at most 16, so a read of the
+  rewound Version. So are the reads that find the generated texts to remove (ADR-0054): the names a
+  Node holds, the Edges, Nodes and Summaries around a Node or an erased Edge, the Sentences a lost
+  name reaches, and the Communities that hold one of those Nodes. A Summary of each other Node and a
+  Sentence of each other Edge stand beside them. Each probe or delete touches at most 6 blocks a
+  time, the pages from an index's
+  root to one leaf, its metapage and the next leaf, and each guard and each of those reads at most
+  16, so a read of the
   whole Scope, or of the Tenant's part of an index that leads with the Scope, fails the test. A
   read that is not through the index the test names fails it too. Its Erasure runs once, under
   `auto_explain`, in a transaction that is rolled back. Erase Node, Erase Edge and Erase Scope run

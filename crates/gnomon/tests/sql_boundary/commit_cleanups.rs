@@ -54,6 +54,7 @@ const CLEANUP_TABLES: &[&str] = &[
     "node_name",
     "gap_failure",
     "maintain_request",
+    "sentence",
 ];
 
 /// What the refusal of a changed Tenant claim says, before it names the
@@ -67,8 +68,9 @@ struct CleanupWorld {
 }
 
 /// A searchable world and, in Tenant one's `support`, the rows that fire each
-/// cleanup: an Episode, a Node and an Edge that nothing cites, a search text
-/// that has a text hash, and the name row of the Node `searchable_world` made.
+/// cleanup: an Episode, a Node and an Edge that nothing cites, a Summary, a
+/// Community, a Sentence, a search text that has a text hash, and the name row
+/// of the Node `searchable_world` made.
 /// The search text's hash and the name's each have a recorded gap failure.
 async fn cleanup_world() -> CleanupWorld {
     let w = searchable_world().await;
@@ -114,6 +116,77 @@ async fn cleanup_world() -> CleanupWorld {
         .unwrap()[0]
         .get(0);
     tx.commit().await.unwrap();
+    // A Summary and a Community of a Node no driver deletes.
+    let caller = store.as_worker(TenantId(t1), Scope::new("support"), None);
+    let summary = caller
+        .write_summary(
+            TenantId(t1),
+            &gnomon::NewSummary {
+                scope: Scope::new("support"),
+                node: gnomon::NodeId(made[1]),
+                content: "a Summary to delete".into(),
+                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
+                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
+            },
+            0,
+            0,
+        )
+        .await
+        .unwrap()
+        .0;
+    let community = caller
+        .write_community(
+            TenantId(t1),
+            &gnomon::NewCommunity {
+                scope: Scope::new("support"),
+                replaces: vec![],
+                inherits: None,
+                members: vec![gnomon::NodeId(made[1])],
+                content: "a Community to delete".into(),
+                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
+                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
+            },
+            0,
+        )
+        .await
+        .unwrap()
+        .0;
+    // A Sentence of an Edge no driver deletes.
+    let (owned, _) = caller
+        .create_edge(
+            &gnomon::NewEdge {
+                tenant: Some(TenantId(t1)),
+                scope: Scope::new("support"),
+                kind: "edge".into(),
+                source: gnomon::NodeId(made[1]),
+                target: gnomon::NodeId(made[2]),
+            },
+            &gnomon::Patch::new(
+                EpisodeId(w.t1_support),
+                gnomon::ValidTime::UNKNOWN,
+                Default::default(),
+            ),
+        )
+        .await
+        .unwrap();
+    let version = caller
+        .read_edge(
+            TenantId(t1),
+            owned,
+            gnomon::AsOf::current("2024-06-01T00:00:00Z".parse().unwrap()),
+        )
+        .await
+        .unwrap()
+        .expect("the Edge holds")
+        .id;
+    let read = caller
+        .erasure_count(TenantId(t1), &Scope::new("support"))
+        .await
+        .unwrap();
+    caller
+        .store_sentence(TenantId(t1), version, "a Sentence to delete", read)
+        .await
+        .unwrap();
     // A search text that has a hash, as a Sentence's has, so that the trigger
     // that forgets a failure fires on its delete.
     w.db.admin()
@@ -194,6 +267,42 @@ async fn cleanup_world() -> CleanupWorld {
             trigger: "edge_request_maintain",
             role: "gnomon_eraser",
             fire: format!("delete from gnomon.edge where tenant_id = '{t1}' and id = '{edge}'"),
+        },
+        // The three fire for the eraser alone.
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "sentence",
+            trigger: "sentence_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "delete from gnomon.sentence where tenant_id = '{t1}' and version_id = '{}'",
+                version.0
+            ),
+        },
+        // The eraser's function deletes the rows that reference a Summary or
+        // a Community first.
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "summary",
+            trigger: "summary_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "select gnomon.erase_summaries_and_communities('{t1}', array['{summary}']::uuid[], \
+                 '{{}}')"
+            ),
+        },
+        CleanupDriver {
+            function: "gnomon.request_maintain_after_erasure()",
+            cleanup: "the request for a run of maintain",
+            table: "community",
+            trigger: "community_request_maintain",
+            role: "gnomon_eraser",
+            fire: format!(
+                "select gnomon.erase_summaries_and_communities('{t1}', '{{}}', \
+                 array['{community}']::uuid[])"
+            ),
         },
     ];
     CleanupWorld { w, drivers }
@@ -500,8 +609,9 @@ async fn a_commit_time_cleanup_still_commits_and_does_its_work_after_a_change_of
                 (r[0].get(0), r[0].get(1))
             };
             // The change went into the Scope's counts: the Node of
-            // `searchable_world` and the one this driver wrote.
-            assert_eq!(counted, (0, 2), "the count apply after {later}");
+            // `searchable_world`, the Summary, Community and Sentence of
+            // `cleanup_world` and the Node this driver wrote.
+            assert_eq!(counted, (0, 5), "the count apply after {later}");
         }
         if driver.function == "gnomon.request_maintain_after_erasure()" {
             // The Scope still holds Nodes, so each commit asked for a run.

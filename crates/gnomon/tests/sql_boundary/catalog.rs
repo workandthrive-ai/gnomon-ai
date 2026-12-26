@@ -142,6 +142,50 @@ async fn every_gnomon_table_has_rls_and_every_policy_but_the_erasers_and_the_cou
     }
 }
 
+/// An Erasure runs as `gnomon_eraser`. When no policy shows that role a row, a
+/// delete it is granted skips the row and reports success. So every table with
+/// a Scope has a policy that lets it read and delete every row of the Tenant,
+/// and no restrictive policy that narrows it (#543).
+#[tokio::test]
+async fn every_table_with_a_scope_has_an_eraser_policy() {
+    let w = world().await;
+    let client = w.db.login().await;
+    let tables = client
+        .query_typed(
+            "select c.relname::text,
+                    (select count(*) from unnest(array['SELECT', 'DELETE']) needed
+                     where exists (select from pg_policies p
+                                   where p.schemaname = n.nspname and p.tablename = c.relname
+                                     and p.permissive = 'PERMISSIVE'
+                                     and 'gnomon_eraser' = any (p.roles)
+                                     and p.cmd in ('ALL', needed)
+                                     and p.qual = $1)
+                       and not exists (select from pg_policies p
+                                       where p.schemaname = n.nspname and p.tablename = c.relname
+                                         and p.permissive = 'RESTRICTIVE'
+                                         and p.roles && array['gnomon_eraser', 'public']::name[]
+                                         and p.cmd in ('ALL', needed))) = 2
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace
+             where n.nspname = 'gnomon' and c.relkind in ('r', 'p')
+               and exists (select from pg_attribute a
+                           where a.attrelid = c.oid and a.attname = 'scope' and not a.attisdropped)
+             order by 1",
+            &[(&TENANT_CONDITION, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+    assert!(!tables.is_empty(), "no table with a Scope");
+    let missing: Vec<String> = tables
+        .iter()
+        .filter(|t| !t.get::<_, bool>(1))
+        .map(|t| t.get(0))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "tables with a Scope and no eraser policy that reaches every row of the Tenant: {missing:?}"
+    );
+}
+
 /// The functions each deployment supplies to tell a policy who is calling
 /// (ADR-0005), and whether each returns a set of Scope keys.
 const POLICY_FUNCTIONS: &[(&str, bool)] = &[
@@ -299,6 +343,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
     "gnomon.list_episode_gaps(uuid,text,uuid,integer)",
     "gnomon.read_gap_failures(uuid,text)",
+    "gnomon.read_erasure_count(uuid,text)",
     "gnomon.list_node_episodes(uuid,uuid)",
     "gnomon.list_statements(uuid,uuid)",
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",

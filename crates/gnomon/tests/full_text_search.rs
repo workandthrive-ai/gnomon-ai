@@ -1118,7 +1118,7 @@ async fn replace_a_sentence_and_name_a_new_node(old: &str) {
     let mut client = w.db.login().await;
     let tx = w.raw(&mut client).await;
     tx.execute_typed(
-        "select gnomon.store_sentence($1, $2, 'partner')",
+        "select gnomon.store_sentence($1, $2, 'partner', 0)",
         &[(&w.tenant.0, Type::UUID), (&version, Type::UUID)],
     )
     .await
@@ -1263,7 +1263,7 @@ async fn replace_sentence(
     sentence: &str,
 ) {
     tx.execute_typed(
-        "select gnomon.store_sentence($1, $2, $3)",
+        "select gnomon.store_sentence($1, $2, $3, 0)",
         &[
             (&w.tenant.0, Type::UUID),
             (&version, Type::UUID),

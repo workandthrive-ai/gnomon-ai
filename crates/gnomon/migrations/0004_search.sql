@@ -128,7 +128,9 @@
 --                          are deleted first, with a full vector that only
 --                          they used.
 --   An Erasure reopening   the Version's rows again (see Erasure).
---   a Version
+--   a Version, or taking
+--   an Edge Version's
+--   Sentence
 --   Token rows written     the count changes of their Scopes, kept for the
 --   or deleted             transaction in `gnomon.search_count_delta`.
 --   Commit                 the transaction's count changes, applied to the
@@ -306,8 +308,6 @@
 -- Those waits are in no fixed order, so they can deadlock. These were run on
 -- both images, and each deadlocked:
 --
---   two Erase Episodes      each replays a text whose full vector the other
---                           deleted.
 --   two Sentences replaced  each new Sentence has the text of the other's
 --                           old one, on another Edge.
 --   a store and an Erasure  `gnomon.store_embedding` gives its bits to a row
@@ -325,7 +325,10 @@
 -- and takes another can be one of the two. A transaction that takes two can
 -- also deadlock with one that deletes the same two, such as the Erasure of a
 -- Node. PostgreSQL fails one of the two and rolls it back in full. The Store
--- treats that as a conflict too (#131).
+-- treats that as a conflict too (#131). Two Erasures that use full vectors of
+-- one Scope cannot deadlock on them: each holds the lock of that Scope's
+-- erasure count from before its first deletion to its commit (ADR-0054, see
+-- 0005).
 --
 -- The keys. The planner may take any index that leads with the Tenant and the
 -- Scope for a lookup by those and a hash, when the tables have no statistics.
@@ -335,7 +338,8 @@
 --
 -- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the search text,
 -- token rows and name rows of every Version an Erasure deletes or recomputes,
--- and its Sentence. `gnomon.erase_summaries_and_communities`, which every
+-- and its Sentence, and those of an Edge Version that loses only its Sentence
+-- to a lost name (see 0005). `gnomon.erase_summaries_and_communities`, which every
 -- Erasure that removes a Summary or Community calls, deletes the search text
 -- and token rows of those. Both return the texts whose full vectors the rows
 -- used. The Erasure passes them all to `gnomon.delete_unused_embeddings`
@@ -351,7 +355,9 @@
 -- before the Episode first touched its Node or Edge, so its text owes nothing
 -- to the erased Episode. It is indexed again from its text as it stands, with
 -- no Sentence, and so is a Version that was current then and that the Episode
--- never closed.
+-- never closed. So is an Edge Version that loses only its Sentence, which may
+-- be in a Scope the caller cannot see, so the Erasure writes its search text
+-- and token rows as `gnomon_eraser` and not through the trigger.
 --
 -- Erasure deletes these rows as `gnomon_eraser`, in every Scope of the
 -- Tenant. Some belong to an erased Edge or Summary of a Scope the caller
@@ -362,7 +368,7 @@
 -- transaction in any Scope of the Tenant, and changes the counts only of a
 -- Scope whose changes its own transaction recorded. Everything else it reads
 -- and writes, it reads and writes in the caller's Scopes, which hold every
--- Version an Erasure inserts or reopens.
+-- Version an Erasure inserts or reopens (ADR-0009).
 --
 -- Resolution. The Pipeline or a consumer matches a mention against the Nodes the graph
 -- already has (GLOSSARY: Resolution). The call searches the current names
@@ -524,7 +530,8 @@
 -- Pipeline writes the Sentence of an Edge Version in its own stage, from the
 -- Version as the Store committed it, and stores it with
 -- `gnomon.store_sentence`, a definer owned by `gnomon_writer` (ADR-0009). It
--- takes the Edge's lock (ADR-0007), then inserts the row into
+-- refuses a Sentence written from an erasure count that has moved
+-- (ADR-0054), takes the Edge's lock (ADR-0007), then inserts the row into
 -- `gnomon.sentence`, keyed by the Edge Version, or replaces the text of the
 -- one stored already. It writes no Version and changes no Recorded time: the
 -- Sentence is held outside the Version's values, so a Version stays
@@ -555,8 +562,8 @@
 --
 -- A Sentence row is not carried to a new Version: it is keyed by the Edge
 -- Version, and an Erasure deletes the Sentence of every Edge Version it
--- recomputes. So a Refinement, a Correction, or an
--- Erasure that reopens or replays an Edge Version leaves that Version with
+-- recomputes, and each that holds a name it takes from a Node (ADR-0054). So
+-- a Refinement, a Correction, or such an Erasure leaves an Edge Version with
 -- no Sentence, and the gap listing below names it. A Refinement changes no
 -- Valid time a Sentence states, so the Pipeline stores the same text again,
 -- and the new Version's search text takes its full vector (ADR-0013).
@@ -751,9 +758,10 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
     ) x
   $$;
 
--- Writes the search text rows, token rows and, for Versions, name rows of
--- these sources, which the search index trigger calls. A source that has its
--- search text already is skipped, or, with `p_replace`, written again. The
+-- Writes the search text rows, token rows and, for Node Versions, name rows
+-- of these sources, which the search index trigger calls, and an Erasure for
+-- Edge Versions (0005). A source that has its search text already is skipped,
+-- or, with `p_replace`, written again. The
 -- texts are read in order of their IDs, for speed alone. At 50,000 texts of
 -- 41 words on average, on both images, the count trigger, which sorts the
 -- token rows by text, took 2.2 to 2.3 s with this order and 3.8 to 3.9 s
@@ -773,7 +781,12 @@ create function gnomon.index_search_text(
       perform gnomon.delete_unused_embeddings(
         p_tenant_id, gnomon.delete_search_texts(p_tenant_id, p_ids));
     end if;
-    if p_source = 'version' then
+    -- Only a Node Version has name rows. An Erasure indexes Edge Versions
+    -- alone, as `gnomon_eraser`, which may not insert a name row nor run the
+    -- function that does.
+    if p_source = 'version' and exists (
+         select from gnomon.version v
+         where v.tenant_id = p_tenant_id and v.id = any(p_ids) and v.node_id is not null) then
       perform gnomon.index_node_names(p_tenant_id, p_ids);
     end if;
     if not p_replace then
@@ -2893,11 +2906,14 @@ create function gnomon.search(
   $$;
 
 -- Stores the Sentence of Edge Version `p_version_id`, replacing any stored
--- before. It runs as `gnomon_writer`, under its policies (ADR-0009).
+-- before. `p_erasure_count` is the erasure count of the Version's Scope that
+-- the writer read before the Version and the names it wrote the Sentence from
+-- (ADR-0054). It runs as `gnomon_writer`, under its policies (ADR-0009).
 create function gnomon.store_sentence(
   p_tenant_id uuid,
   p_version_id uuid,
-  p_sentence text
+  p_sentence text,
+  p_erasure_count bigint
 )
   returns void
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
@@ -2915,27 +2931,27 @@ create function gnomon.store_sentence(
       raise exception using errcode = 'insufficient_privilege',
         message = 'a Sentence is stored only in the caller''s own Tenant';
     end if;
-    -- The locks of the Edge's Scope and of the Edge, as every write to the
-    -- Edge takes them, and then the Version again. A write or an Erasure of the Edge that held the lock
-    -- may have closed or erased it. Without the lock, a replaced Sentence
-    -- and a write that closes the Version can each wait for the other (#86).
     select v.edge_id, v.scope into v_edge, v_scope
       from gnomon.version v
       where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
-    if found then
-      perform gnomon.lock_scopes(p_tenant_id, array[v_scope]);
-      perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
-      select v.scope into v_scope
-        from gnomon.version v
-        where v.tenant_id = p_tenant_id and v.id = p_version_id and v.edge_id is not null;
-    end if;
     if not found then
       raise exception using errcode = '9GW01',
         message = pg_catalog.format(
           'a Sentence states what an Edge Version says, and %s is not an Edge Version the '
           'caller can see', p_version_id);
     end if;
+    -- The locks of the Edge's Scope and of the Edge, as every write to the
+    -- Edge takes them. Without the Edge's, a replaced Sentence and a write
+    -- that closes the Version can each wait for the other (#86). The count is
+    -- checked between the two, as an Erasure takes its lock. A transaction
+    -- that stores a second Sentence holds the count's lock already, and an
+    -- Erasure that held the second Edge and waited for the count would
+    -- deadlock with it. Only an Erasure deletes a committed Version, and it
+    -- moves the count, so the Version read above is still there.
+    perform gnomon.lock_scopes(p_tenant_id, array[v_scope]);
     perform gnomon.refuse_read_only_scope(v_scope);
+    perform gnomon.require_erasure_count(p_tenant_id, v_scope, p_erasure_count);
+    perform pg_catalog.pg_advisory_xact_lock(gnomon.node_lock_key(p_tenant_id, v_edge));
     insert into gnomon.sentence as s (tenant_id, scope, version_id, sentence)
       values (p_tenant_id, v_scope, p_version_id, p_sentence)
       on conflict (tenant_id, scope, version_id)

@@ -21,7 +21,9 @@ struct Sentenced {
     billing_open: Uuid,
 }
 
-const STORE_SENTENCE: &str = "select gnomon.store_sentence($1, $2, $3)";
+/// Its count is 0, the erasure count of a Scope no Erasure has reached, and
+/// no test that runs this erases anything.
+const STORE_SENTENCE: &str = "select gnomon.store_sentence($1, $2, $3, 0)";
 
 async fn sentenced() -> Sentenced {
     let e = edges().await;
@@ -63,9 +65,18 @@ async fn sentenced() -> Sentenced {
         (e.n.w.t2, "support", e2_open),
         (e.n.w.t1, "billing", billing_open.0),
     ] {
-        store
-            .as_worker(TenantId(t), Scope::new(scope), None)
-            .store_sentence(TenantId(t), gnomon::VersionId(version), "Its own Sentence.")
+        let caller = store.as_worker(TenantId(t), Scope::new(scope), None);
+        let read = caller
+            .erasure_count(TenantId(t), &Scope::new(scope))
+            .await
+            .unwrap();
+        caller
+            .store_sentence(
+                TenantId(t),
+                gnomon::VersionId(version),
+                "Its own Sentence.",
+                read,
+            )
             .await
             .unwrap();
     }
@@ -284,8 +295,12 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
         (w.t2, "support", s.e2_open),
     ] {
         let caller = store.as_worker(TenantId(t), Scope::new(scope), None);
+        let read = caller
+            .erasure_count(TenantId(t), &Scope::new(scope))
+            .await
+            .unwrap();
         caller
-            .store_sentence(TenantId(t), gnomon::VersionId(version), text)
+            .store_sentence(TenantId(t), gnomon::VersionId(version), text, read)
             .await
             .unwrap();
         caller
@@ -351,12 +366,17 @@ async fn a_replaced_sentence_leaves_no_embedding_of_its_old_text_and_touches_no_
     }
 
     // Committed by the Store, as the Pipeline would.
-    store
-        .as_worker(TenantId(w.t1), Scope::new("support"), None)
+    let support_worker = store.as_worker(TenantId(w.t1), Scope::new("support"), None);
+    let read = support_worker
+        .erasure_count(TenantId(w.t1), &Scope::new("support"))
+        .await
+        .unwrap();
+    support_worker
         .store_sentence(
             TenantId(w.t1),
             gnomon::VersionId(s.e.e1_open),
             "A new Sentence.",
+            read,
         )
         .await
         .unwrap();
@@ -733,7 +753,7 @@ async fn the_writer_inserts_a_sentence_and_changes_only_its_text_and_store_sente
                           from aclexplode(p.proacl) a where a.grantee <> p.proowner
                           order by 1)
              from pg_proc p
-             where p.oid in ('gnomon.store_sentence(uuid, uuid, text)'::regprocedure,
+             where p.oid in ('gnomon.store_sentence(uuid, uuid, text, bigint)'::regprocedure,
                              'gnomon.list_gaps(uuid, text, text, uuid, text, integer)'::regprocedure)
              order by 1",
             &[],

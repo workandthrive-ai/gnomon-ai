@@ -382,12 +382,12 @@ impl Pipeline {
             return Ok(Err(Abandoned));
         };
         let outcome = match run {
-            Ok(Ok(report)) => match report.failures.first() {
+            Ok(Ok(report)) => match report.retry_code() {
                 None => MaintainOutcome::Succeeded {
                     next: self.queue.maintain_every,
                 },
-                Some(failure) => MaintainOutcome::Failed {
-                    error_code: failure.error.code.clone(),
+                Some(error_code) => MaintainOutcome::Failed {
+                    error_code,
                     retry_after: self.queue.backoff(claim.attempt),
                 },
             },

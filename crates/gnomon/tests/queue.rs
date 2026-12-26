@@ -19,9 +19,9 @@ use gnomon::pipeline::{
     AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, Stop, Timing,
     WorkerSettings,
 };
-use gnomon::{EpisodeId, Error, MaintainOutcome, Scope, StageStatus, StageWrite, ValidTime};
+use gnomon::{EpisodeId, Error, MaintainOutcome, Patch, Scope, StageStatus, StageWrite, ValidTime};
 use serde_json::json;
-use support::erasure::{SCOPE, World, at};
+use support::erasure::{SCOPE, World, at, values};
 use support::wrong_shape::replace_column;
 
 type Handler = Box<dyn Fn(&ModelRequest) -> ModelFuture<'static> + Send + Sync>;
@@ -1028,4 +1028,93 @@ async fn a_queued_stage_does_not_sleep_past_its_deadline_for_a_retry_after() {
         ("model.status", Some(429))
     );
     assert_eq!(model.calls(), 1);
+}
+
+/// An Erasure in another Scope that reaches this one and deletes nothing of
+/// it asks for no run here. So a `maintain` run whose every reading such an
+/// Erasure outdated is recorded as failed and is due again (ADR-0054).
+#[tokio::test]
+async fn a_maintain_run_that_erasures_kept_from_writing_a_summary_is_due_again() {
+    const BILLING: &str = "billing";
+    let w = Arc::new(World::new().await);
+    due_for_maintain(&w).await;
+    let ours = w.episode(at(2024, 1, 1), None).await;
+    let acme = w
+        .node(
+            "company",
+            ours,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Acme" }),
+        )
+        .await;
+    let named = w.episode_in(BILLING, at(2024, 1, 2), "a name").await;
+    let theirs = w
+        .node_in(BILLING, "account", named, json!({ "name": "Bo" }))
+        .await;
+    w.edge_in(SCOPE, theirs, acme, ours, json!({ "share": 1 }))
+        .await;
+    // Each states a plan of billing's Node, so its Erasure reaches the Edge's
+    // Scope and takes no name. One for the first call for each of the two
+    // Nodes, and one for each rerun.
+    let mut plans = Vec::new();
+    for day in 1..=8 {
+        let plan = w.episode_in(BILLING, at(2024, 2, day), "a plan").await;
+        w.worker_in(BILLING)
+            .write_node(
+                w.tenant,
+                theirs,
+                &Patch::new(plan, ValidTime::UNKNOWN, values(json!({ "plan": "pro" }))),
+            )
+            .await
+            .unwrap();
+        plans.push(plan);
+    }
+    let plans = Arc::new(Mutex::new(plans));
+    let model = Script::new({
+        let (w, plans) = (w.clone(), plans.clone());
+        move |_| {
+            let (w, plan) = (w.clone(), plans.lock().unwrap().pop());
+            Box::pin(async move {
+                if let Some(plan) = plan {
+                    w.worker_in(BILLING)
+                        .erase_episode(w.tenant, plan)
+                        .await
+                        .unwrap();
+                }
+                let reply = json!({ "summary": "An account." });
+                Ok(ModelReply::new(reply.to_string()))
+            })
+        }
+    });
+    let p = pipeline(&model, fast(), settings());
+    let admin = w.db.admin().await;
+    let recorded = async || -> Option<String> {
+        admin
+            .query_one(
+                "select last_error_code from gnomon.maintain_request where scope = 'support'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+
+    assert_eq!(report.maintained, 1, "{report:?}");
+    assert_eq!(model.calls(), 8, "four readings of each Node");
+    assert!(plans.lock().unwrap().is_empty());
+    assert_eq!(count(&w, "summary").await, 0);
+    assert_eq!(
+        recorded().await.as_deref(),
+        Some("store.erasure_count_moved")
+    );
+    assert_eq!(report.left_due.maintains, 1, "{report:?}");
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+
+    assert_eq!(report.maintained, 1, "{report:?}");
+    assert_eq!(count(&w, "summary").await, 2);
+    assert_eq!(recorded().await, None);
+    assert_eq!(report.left_due.maintains, 0, "{report:?}");
 }

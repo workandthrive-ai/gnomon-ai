@@ -55,7 +55,7 @@ pub use context::{
 pub use format::{
     Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
 };
-pub(crate) use graph::model_stage_error;
+pub(crate) use graph::{erasure_count_moved_error, model_stage_error};
 pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
 pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, WorkerSettings};
 pub use resolve::ResolutionSettings;
@@ -172,7 +172,10 @@ pub struct Timing {
     pub poll_interval: Duration,
     /// The attempts a stage gets before its record stays failed.
     pub max_attempts: i32,
-    /// How often a stage's Store transaction runs again after a conflict.
+    /// How often a stage's Store transaction runs again after a conflict. The
+    /// Sentence stage, the Summary and Community refreshes and `maintain` read
+    /// and call the model again at most as often, after the Store refuses a
+    /// Sentence, a Summary or a Community because of an Erasure (ADR-0054).
     pub conflict_reruns: u32,
     /// The wait before the first rerun. Each later wait is twice the one
     /// before.

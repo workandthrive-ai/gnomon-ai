@@ -530,7 +530,7 @@
             "type": "object"
           },
           {
-            "description": "The model call failed, with the code and status a stage records.",
+            "description": "None was written, with the code and status a stage records: the model\ncall failed, or Erasures outdated what was read for it as often as the\nrefresh reads again (`store.erasure_count_moved`).",
             "properties": {
               "code": {
                 "description": "The error code, such as `model.status`.",
@@ -2888,7 +2888,7 @@
             "type": "object"
           },
           {
-            "description": "The model call failed, with the code and status a stage records.",
+            "description": "None was written, with the code and status a stage records: the model\ncall failed, or Erasures outdated what was read for it as often as the\nrefresh reads again (`store.erasure_count_moved`).",
             "properties": {
               "code": {
                 "description": "The error code, such as `model.status`.",

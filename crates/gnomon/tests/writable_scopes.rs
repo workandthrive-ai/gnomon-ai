@@ -109,22 +109,21 @@ async fn read_only() -> ReadOnly {
         .unwrap()
         .id;
     let worker = w.worker_in(READ_ONLY);
-    worker
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(READ_ONLY),
-                node: account,
-                content: "An account on the gold plan.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap();
-    let community = worker
+    w.write_summary(
+        &worker,
+        &NewSummary {
+            scope: Scope::new(READ_ONLY),
+            node: account,
+            content: "An account on the gold plan.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap();
+    let community = w
         .write_community(
-            w.tenant,
+            &worker,
             &NewCommunity {
                 scope: Scope::new(READ_ONLY),
                 replaces: vec![],
@@ -422,35 +421,33 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
         "claiming a stage record of the Episode",
     );
     assert_read_only(
-        caller
-            .write_summary(
-                t,
-                &NewSummary {
-                    scope: Scope::new(READ_ONLY),
-                    node: r.account,
-                    content: "A regenerated Summary.".into(),
-                    as_of_valid: at(2024, 6, 1),
-                    citations: vec![DerivedCitation::of(r.episode)],
-                },
-            )
-            .await,
+        w.write_summary(
+            &caller,
+            &NewSummary {
+                scope: Scope::new(READ_ONLY),
+                node: r.account,
+                content: "A regenerated Summary.".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: vec![DerivedCitation::of(r.episode)],
+            },
+        )
+        .await,
         "writing a Summary",
     );
     assert_read_only(
-        caller
-            .write_community(
-                t,
-                &NewCommunity {
-                    scope: Scope::new(READ_ONLY),
-                    replaces: vec![r.community],
-                    inherits: None,
-                    members: vec![r.account],
-                    content: "A regenerated Community.".into(),
-                    as_of_valid: at(2024, 6, 1),
-                    citations: vec![DerivedCitation::of(r.episode)],
-                },
-            )
-            .await,
+        w.write_community(
+            &caller,
+            &NewCommunity {
+                scope: Scope::new(READ_ONLY),
+                replaces: vec![r.community],
+                inherits: None,
+                members: vec![r.account],
+                content: "A regenerated Community.".into(),
+                as_of_valid: at(2024, 6, 1),
+                citations: vec![DerivedCitation::of(r.episode)],
+            },
+        )
+        .await,
         "writing a Community",
     );
     for text in [
@@ -468,7 +465,12 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
     }
     assert_read_only(
         caller
-            .store_sentence(t, r.edge_version, "The account owns a share of Acme.")
+            .store_sentence(
+                t,
+                r.edge_version,
+                "The account owns a share of Acme.",
+                w.erasure_count(SCOPE).await,
+            )
             .await,
         "storing a Sentence",
     );
@@ -717,9 +719,9 @@ async fn an_edge_and_a_summary_in_a_writable_scope_may_refer_to_a_node_in_a_read
         )
         .await
         .unwrap();
-    let summary = caller
+    let summary = w
         .write_summary(
-            t,
+            &caller,
             &NewSummary {
                 scope: Scope::new(SCOPE),
                 node: r.account,
@@ -760,9 +762,8 @@ async fn an_erasure_of_a_writable_node_removes_what_depends_on_it_in_a_scope_the
         )
         .await;
     let summary = w
-        .seeing(&[SCOPE, READ_ONLY])
         .write_summary(
-            t,
+            &w.seeing(&[SCOPE, READ_ONLY]),
             &NewSummary {
                 scope: Scope::new(READ_ONLY),
                 node: r.writable_company,

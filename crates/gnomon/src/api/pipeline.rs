@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{ApiError, parse_time};
 use crate::pipeline::{
     CommunityOutcome, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop,
-    SummaryOutcome, model_stage_error,
+    SummaryOutcome, erasure_count_moved_error, model_stage_error,
 };
 use crate::{Caller, DueCount, GapKey, Scope, StageError, StageUsage, TenantId};
 
@@ -148,7 +148,9 @@ pub enum RefreshOutcome {
     Missing,
     /// An Edge it needs has no Sentence yet.
     SentencesPending,
-    /// The model call failed, with the code and status a stage records.
+    /// None was written, with the code and status a stage records: the model
+    /// call failed, or Erasures outdated what was read for it as often as the
+    /// refresh reads again (`store.erasure_count_moved`).
     Failed {
         /// The error code, such as `model.status`.
         code: String,
@@ -263,6 +265,7 @@ fn summary_outcome(o: SummaryOutcome) -> RefreshOutcome {
         SummaryOutcome::Missing => RefreshOutcome::Missing,
         SummaryOutcome::SentencesPending => RefreshOutcome::SentencesPending,
         SummaryOutcome::Failed(e) => failed(model_stage_error(&e)),
+        SummaryOutcome::ErasureCountMoved => failed(erasure_count_moved_error()),
     }
 }
 
@@ -276,6 +279,7 @@ fn community_outcome(o: CommunityOutcome) -> RefreshOutcome {
         CommunityOutcome::Missing => RefreshOutcome::Missing,
         CommunityOutcome::SentencesPending => RefreshOutcome::SentencesPending,
         CommunityOutcome::Failed(e) => failed(model_stage_error(&e)),
+        CommunityOutcome::ErasureCountMoved => failed(erasure_count_moved_error()),
     }
 }
 

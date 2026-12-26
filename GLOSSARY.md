@@ -126,6 +126,10 @@ _Avoid_: support, cites edge, provenance link, reference
 Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value and Valid-time bound it alone supplied to a Version that survives, and of every Sentence, Summary or Community that drew on anything it removes, leaving no tombstone. A text drew on whatever its writer was given, whether or not it cites it. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
 _Avoid_: delete, purge, hard delete
 
+**Erasure count**:
+A number the Store keeps for each Scope, which every Erasure that reaches the Scope advances. Whoever writes a Sentence, a Summary or a Community reads the count before anything the text is written from, and the write carries it. The Store refuses the write once the count has moved. It says that something was erased, and never what.
+_Avoid_: tombstone, version, epoch, generation
+
 ### Derived content
 
 **Summary**:

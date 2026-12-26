@@ -94,7 +94,7 @@ executes some of it.
 A function inherits its callers' test files even when Rust also calls it directly, because both
 paths run it. `gnomon.search_vector` is called directly only by `vector_search.rs` and the
 `sql_boundary` tests, which the map names `sql_boundary/main.rs`, but every Search through the
-Store reaches it through `gnomon.search`, so it maps to 25 test files. That costs time per mutant,
+Store reaches it through `gnomon.search`, so it maps to 26 test files. That costs time per mutant,
 against the prototype's one test file, and buys a mutant the tests of every path that runs it.
 
 Regenerate it before each sweep starts, and commit it with the sweep:

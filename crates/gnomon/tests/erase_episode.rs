@@ -188,8 +188,9 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     }
     // Summaries and Communities the Pipeline would have written (ADR-0014,
     // ADR-0015). a's first Summary cites E and its regeneration F alone, so a
-    // closed row cites E. A Community of a and c cites E and F, and one of c
-    // cites F alone. Every row that cites E goes, closed or open.
+    // closed row cites E. A Community of a and c cites E and F, and one of d,
+    // which no Edge the Erasure erases joins, cites F alone. Every row that
+    // cites E goes, closed or open.
     let summarize = |content: String, cites: Vec<EpisodeId>| NewSummary {
         scope: Scope::new(SCOPE),
         node: a,
@@ -198,16 +199,14 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         citations: cites.into_iter().map(DerivedCitation::of).collect(),
     };
     let e_summary = w
-        .caller()
         .write_summary(
-            w.tenant,
+            &w.caller(),
             &summarize(format!("{MARKER}: a's plan"), vec![e, f]),
         )
         .await
         .unwrap();
     let f_summary = w
-        .caller()
-        .write_summary(w.tenant, &summarize("a is on basic".into(), vec![f]))
+        .write_summary(&w.caller(), &summarize("a is on basic".into(), vec![f]))
         .await
         .unwrap();
     let community =
@@ -221,16 +220,17 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
             citations: cites.into_iter().map(DerivedCitation::of).collect(),
         };
     let e_community = w
-        .caller()
         .write_community(
-            w.tenant,
+            &w.caller(),
             &community(vec![a], format!("{MARKER}: a and Acme"), vec![f, e]),
         )
         .await
         .unwrap();
     let f_community = w
-        .caller()
-        .write_community(w.tenant, &community(vec![c], "Acme".into(), vec![f]))
+        .write_community(
+            &w.caller(),
+            &community(vec![d], "d's group".into(), vec![f]),
+        )
         .await
         .unwrap();
     // Each is embedded for Search (`0004_search.sql`), and each has token rows
@@ -1448,21 +1448,20 @@ async fn an_erasure_erases_a_node_left_with_nothing_whatever_other_nodes_hold_bu
     let member = w
         .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
         .await;
-    w.caller()
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![member],
-                content: "An account".into(),
-                as_of_valid: at(2024, 4, 1),
-                citations: vec![DerivedCitation::of(f)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_community(
+        &w.caller(),
+        &NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![member],
+            content: "An account".into(),
+            as_of_valid: at(2024, 4, 1),
+            citations: vec![DerivedCitation::of(f)],
+        },
+    )
+    .await
+    .unwrap();
 
     let erasure = w.erase(e).await;
 
@@ -1518,11 +1517,12 @@ async fn an_erasure_of_many_nodes_holds_one_advisory_lock_for_each_and_runs_on_t
         .unwrap()[0]
         .get(0);
     tx.commit().await.unwrap();
-    // One lock for the Scope, one for the Episode and one for each Node, as
-    // the migration's header documents: more than max_locks_per_transaction, within the
+    // One lock for the Scope, one for its erasure count, one for the Episode
+    // and one for each Node, as the migration's header documents: more than
+    // max_locks_per_transaction, within the
     // shared table of max_locks_per_transaction * (max_connections +
     // max_prepared_transactions).
-    assert_eq!(held, 2 + NODES as i64);
+    assert_eq!(held, 3 + NODES as i64);
     assert!(
         held > i64::from(per_transaction),
         "the server allows {per_transaction}"

@@ -24,7 +24,8 @@
 //! [`Caller::reset_gap_failures`] deletes the record. Any other failure ends
 //! its step, is reported, and leaves its gaps for the next run. The steps
 //! after it still run, and a Node or Community that waits for a Sentence
-//! says so in its outcome.
+//! says so in its outcome. So does one that Erasures kept from being written
+//! (ADR-0054), and a queued run that leaves one is due again.
 //!
 //! Nothing here keeps a record of what a run did. A run that writes through
 //! the Store only repairs, so `maintain` also makes searchable a Version a
@@ -32,10 +33,10 @@
 
 use jiff::Timestamp;
 
-use super::graph::Failure;
+use super::graph::{Failure, erasure_count_moved_error};
 use super::summaries::{self, MAX_GAP_NODES};
 use super::usage::Metered;
-use super::{CommunityRefresh, Pipeline, SummaryOutcome, SummaryRefresh};
+use super::{CommunityOutcome, CommunityRefresh, Pipeline, SummaryOutcome, SummaryRefresh};
 use super::{embeddings, sentences};
 use crate::model::{ModelError, for_tenant};
 use crate::{
@@ -93,18 +94,39 @@ impl MaintainReport {
         self.sentences.is_empty()
             && self.embeddings.is_empty()
             && self.failed_permanently.is_empty()
-            && self
-                .summaries
-                .nodes
-                .iter()
-                .all(|(_, o)| !matches!(o, SummaryOutcome::Written(_) | SummaryOutcome::Failed(_)))
+            && self.summaries.nodes.iter().all(|(_, o)| {
+                !matches!(
+                    o,
+                    SummaryOutcome::Written(_)
+                        | SummaryOutcome::Failed(_)
+                        | SummaryOutcome::ErasureCountMoved
+                )
+            })
             && self.communities.ended.is_empty()
             && self.communities.communities.iter().all(|c| {
                 !matches!(
                     c.outcome,
-                    super::CommunityOutcome::Written(_) | super::CommunityOutcome::Failed(_)
+                    CommunityOutcome::Written(_)
+                        | CommunityOutcome::Failed(_)
+                        | CommunityOutcome::ErasureCountMoved
                 )
             })
+    }
+
+    /// The error code a queued run is recorded as failed with, so that its
+    /// Scope is due again: that of the first step that ended early, or that of
+    /// a Summary or a Community that Erasures kept from being written. The
+    /// Erasure may have deleted nothing of this Scope, and then it asked for
+    /// no run of its own (ADR-0054).
+    pub(super) fn retry_code(&self) -> Option<String> {
+        if let Some(failure) = self.failures.first() {
+            return Some(failure.error.code.clone());
+        }
+        let mut summaries = self.summaries.nodes.iter();
+        let mut communities = self.communities.communities.iter();
+        let refused = summaries.any(|(_, o)| *o == SummaryOutcome::ErasureCountMoved)
+            || communities.any(|c| c.outcome == CommunityOutcome::ErasureCountMoved);
+        refused.then(|| erasure_count_moved_error().code)
     }
 }
 
@@ -385,7 +407,7 @@ async fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CommunityOutcome, CommunityReport};
+    use super::super::CommunityReport;
     use super::*;
     use crate::{CommunityId, SummaryId};
 
@@ -495,5 +517,48 @@ mod tests {
         for (what, report) in each {
             assert!(!report.is_empty(), "a report with {what} is not empty");
         }
+    }
+
+    #[test]
+    fn a_run_is_due_again_for_a_step_that_ended_early_or_a_text_an_erasure_kept_out() {
+        let node = NodeId(uuid::Uuid::new_v4());
+        let with = |summary, community| MaintainReport {
+            summaries: SummaryRefresh {
+                nodes: vec![(node, SummaryOutcome::Fresh), (node, summary)],
+                usage: vec![],
+            },
+            communities: CommunityRefresh {
+                communities: vec![CommunityReport {
+                    members: vec![node],
+                    outcome: community,
+                }],
+                ..CommunityRefresh::default()
+            },
+            ..MaintainReport::default()
+        };
+        let moved = Some("store.erasure_count_moved");
+        for (summary, community, code) in [
+            (SummaryOutcome::Fresh, CommunityOutcome::Fresh, None),
+            (
+                SummaryOutcome::ErasureCountMoved,
+                CommunityOutcome::Fresh,
+                moved,
+            ),
+            (
+                SummaryOutcome::Fresh,
+                CommunityOutcome::ErasureCountMoved,
+                moved,
+            ),
+        ] {
+            let report = with(summary, community);
+            assert_eq!(report.retry_code().as_deref(), code, "{report:?}");
+            assert_eq!(report.is_empty(), code.is_none(), "{report:?}");
+        }
+        let mut ended = with(SummaryOutcome::ErasureCountMoved, CommunityOutcome::Fresh);
+        ended.failures = vec![step_failure(
+            MaintainStep::Embeddings,
+            &Failure::Store(Error::InvalidWrite("refused".into())),
+        )];
+        assert_eq!(ended.retry_code().as_deref(), Some("store.invalid_write"));
     }
 }

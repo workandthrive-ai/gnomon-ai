@@ -9,11 +9,12 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gnomon::{
-    Bound, BoundSide, BoundStatement, EndOfValidity, EpisodeId, NewEdge, NodeId, Patch, Precision,
-    Retraction, Scope, ValidTime,
+    Bound, BoundSide, BoundStatement, EdgeId, EndOfValidity, EpisodeId, NewEdge, NodeId, Patch,
+    Precision, Retraction, Scope, ValidTime,
 };
 use serde_json::json;
 use support::erasure::{
@@ -515,7 +516,9 @@ async fn erasing_a_scope_removes_every_row_in_it_and_every_edge_that_joins_its_n
     seen.sort();
     assert_eq!(erasure.erased_edges, seen);
     assert!(!w.exists("edge", from_hr.0).await);
-    // No table holds a row of billing.
+    // No table holds a row of billing but its erasure count, which outlives
+    // it so that a count never repeats (ADR-0054).
+    assert_eq!(erasure_counts(&admin).await["billing"], 1);
     let tables = tables_with_a_scope(&admin).await;
     for expected in [
         "episode",
@@ -529,7 +532,7 @@ async fn erasing_a_scope_removes_every_row_in_it_and_every_edge_that_joins_its_n
     ] {
         assert!(tables.iter().any(|t| t == expected), "{tables:?}");
     }
-    for table in &tables {
+    for table in tables.iter().filter(|t| *t != "erasure_count") {
         let n: i64 = admin
             .query_typed(
                 &format!("select count(*) from gnomon.{table} where scope = 'billing'"),
@@ -989,22 +992,81 @@ async fn callers_with_different_readable_scopes_remove_the_same_rows_with_the_sa
     let hr = w.episode_in("hr", at(2024, 1, 3), "hr's Episode").await;
     // x, an account of support that e wrote, joined to a company of billing
     // by an Edge of billing, and to a bare company of hr by an Edge of hr.
+    // Only e states x's name, and x's Edges in other Scopes keep x, so Erase
+    // Episode leaves x without it.
     let x = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
+        .node(
+            "account",
+            e,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Zephyrine", "plan": "basic" }),
+        )
         .await;
     let acme = w
         .node_in("billing", "company", billing, json!({ "name": "Acme" }))
         .await;
-    w.edge_in("billing", x, acme, billing, json!({ "share": 3 }))
+    let billing_edge = w
+        .edge_in("billing", x, acme, billing, json!({ "share": 3 }))
         .await;
     let hr_bare = w.bare_node_in("hr", "company").await;
-    w.edge_in("hr", x, hr_bare, hr, json!({ "share": 4 })).await;
+    let hr_edge = w.edge_in("hr", x, hr_bare, hr, json!({ "share": 4 })).await;
     // An Edge of support that only e states, to a bare company of billing:
     // erasing e, the Edge or x leaves that company with nothing.
     let billing_bare = w.bare_node_in("billing", "company").await;
     let edge = w
         .edge_in(SCOPE, x, billing_bare, e, json!({ "share": 5 }))
         .await;
+    // A generated text of each kind that drew on x's name or on an Edge of x,
+    // in support and in the Scopes the narrow caller cannot read. None cites
+    // e. `of_the_edge` drew on the Edge of support, or is of x, its end.
+    let other = w.episode(at(2024, 1, 4), None).await;
+    let mut sentences = Vec::new();
+    for (scope, edge) in [(SCOPE, edge), ("billing", billing_edge), ("hr", hr_edge)] {
+        let version = w.versions_of(&[edge.0]).await[0];
+        w.store_sentence_in(scope, version, "Zephyrine owns a company")
+            .await;
+        sentences.push(version);
+    }
+    let summary = async |scope: &str, node, episode| {
+        let new = gnomon::NewSummary {
+            scope: Scope::new(scope),
+            node,
+            content: "Zephyrine owns a company".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![gnomon::DerivedCitation::of(episode)],
+        };
+        w.write_summary(&w.seeing(ALL_SCOPES), &new)
+            .await
+            .unwrap()
+            .0
+    };
+    let community = async |scope: &str, node, episode| {
+        let new = gnomon::NewCommunity {
+            scope: Scope::new(scope),
+            replaces: vec![],
+            inherits: None,
+            members: vec![node],
+            content: "Zephyrine's group".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![gnomon::DerivedCitation::of(episode)],
+        };
+        w.write_community(&w.seeing(ALL_SCOPES), &new)
+            .await
+            .unwrap()
+            .0
+    };
+    let of_the_edge = [
+        sentences[0],
+        summary(SCOPE, x, other).await,
+        summary("billing", x, billing).await,
+        community(SCOPE, x, other).await,
+    ];
+    let of_x = [
+        sentences[1],
+        sentences[2],
+        summary("billing", acme, billing).await,
+        community("billing", acme, billing).await,
+    ];
 
     for (request, what) in [
         (Request::Episode(e.0), "Erase Episode"),
@@ -1035,6 +1097,21 @@ async fn callers_with_different_readable_scopes_remove_the_same_rows_with_the_sa
             "{what} did not name billing's bare company to a caller who reads billing: \
              {wide_named:?}"
         );
+        // The Sentences, Summaries and Communities it removes for both.
+        let edge_alone = matches!(request, Request::Edge(_));
+        let texts = |rows: &[String]| -> Vec<String> {
+            rows.iter()
+                .filter(|r| r.contains("Zephyrine owns") || r.contains("Zephyrine's group"))
+                .cloned()
+                .collect()
+        };
+        let left = texts(&narrow);
+        for id in of_the_edge {
+            assert!(gone(&left, id), "{what} left the text {id}: {left:?}");
+        }
+        for id in of_x {
+            assert_eq!(gone(&left, id), !edge_alone, "{what}, the text {id}");
+        }
     }
 }
 
@@ -1166,35 +1243,33 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         ("x is an account", first_summarizing),
         ("x is a gold account", summarizing),
     ] {
-        w.seeing(ALL_SCOPES)
-            .write_summary(
-                w.tenant,
-                &gnomon::NewSummary {
-                    scope: Scope::new(SCOPE),
-                    node: x,
-                    content: content.into(),
-                    as_of_valid: at(2024, 6, 1),
-                    citations: cite(episode),
-                },
-            )
-            .await
-            .unwrap();
-    }
-    w.seeing(ALL_SCOPES)
-        .write_community(
-            w.tenant,
-            &gnomon::NewCommunity {
+        w.write_summary(
+            &w.seeing(ALL_SCOPES),
+            &gnomon::NewSummary {
                 scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![x, initech],
-                content: "x and Initech".into(),
+                node: x,
+                content: content.into(),
                 as_of_valid: at(2024, 6, 1),
-                citations: cite(grouping),
+                citations: cite(episode),
             },
         )
         .await
         .unwrap();
+    }
+    w.write_community(
+        &w.seeing(ALL_SCOPES),
+        &gnomon::NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![x, initech],
+            content: "x and Initech".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cite(grouping),
+        },
+    )
+    .await
+    .unwrap();
     // Another account with an Edge, an End of validity, a bound and a
     // Summary of its own, all from `unrelated`.
     let y = w
@@ -1246,19 +1321,18 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         )
         .await
         .unwrap();
-    w.seeing(ALL_SCOPES)
-        .write_summary(
-            w.tenant,
-            &gnomon::NewSummary {
-                scope: Scope::new(SCOPE),
-                node: y,
-                content: "y is an account".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: cite(unrelated),
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.seeing(ALL_SCOPES),
+        &gnomon::NewSummary {
+            scope: Scope::new(SCOPE),
+            node: y,
+            content: "y is an account".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cite(unrelated),
+        },
+    )
+    .await
+    .unwrap();
     // billing, which the support worker cannot read: an Edge from x and a
     // Summary of x, and the Episodes behind billing's own company.
     let billing_joining = w
@@ -1273,19 +1347,18 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .await;
     w.edge_in("billing", x, acme, billing_joining, json!({ "share": 3 }))
         .await;
-    w.seeing(ALL_SCOPES)
-        .write_summary(
-            w.tenant,
-            &gnomon::NewSummary {
-                scope: Scope::new("billing"),
-                node: x,
-                content: "billing's x".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: cite(billing_summarizing),
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.seeing(ALL_SCOPES),
+        &gnomon::NewSummary {
+            scope: Scope::new("billing"),
+            node: x,
+            content: "billing's x".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cite(billing_summarizing),
+        },
+    )
+    .await
+    .unwrap();
 
     let in_support: Vec<(EpisodeId, String)> = [
         value,
@@ -1334,5 +1407,157 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
                 .map(|e| (e, SCOPE.to_owned()))
                 .collect()
         )
+    );
+}
+
+/// Every erasure count, by Scope, read past RLS.
+async fn erasure_counts(admin: &tokio_postgres::Client) -> BTreeMap<String, i64> {
+    admin
+        .query_typed("select scope, erasures from gnomon.erasure_count", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+/// Each of `scopes` counting one Erasure, and no other Scope counting any.
+fn once_each(scopes: &[&str]) -> BTreeMap<String, i64> {
+    scopes.iter().map(|s| ((*s).to_owned(), 1)).collect()
+}
+
+/// A Node x of support, joined by an Edge of billing to a Node of hr and by
+/// an Edge of support to a Node of ops, and two Nodes of legal joined to each
+/// other and to none of these. No text is stored anywhere.
+struct Spread {
+    w: World,
+    x: NodeId,
+    xy: EdgeId,
+    /// The one Episode behind the Edge of billing.
+    b: EpisodeId,
+}
+
+async fn spread() -> Spread {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let h = w.episode_in("hr", at(2024, 1, 2), "hr's").await;
+    let o = w.episode_in("ops", at(2024, 1, 3), "ops's").await;
+    let b = w.episode_in("billing", at(2024, 1, 4), "billing's").await;
+    let l = w.episode_in("legal", at(2024, 1, 5), "legal's").await;
+    let x = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    let y = w
+        .node_in("hr", "company", h, json!({ "name": "Yell" }))
+        .await;
+    let z = w
+        .node_in("ops", "company", o, json!({ "name": "Zed" }))
+        .await;
+    let xy = w.edge_in("billing", x, y, b, json!({ "share": 5 })).await;
+    w.seeing(&[SCOPE, "ops"])
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "owns".into(),
+                source: x,
+                target: z,
+            },
+            &Patch::new(f, ValidTime::UNKNOWN, values(json!({ "share": 6 }))),
+        )
+        .await
+        .unwrap();
+    let u = w
+        .node_in("legal", "account", l, json!({ "plan": "pro" }))
+        .await;
+    let v = w
+        .node_in("legal", "company", l, json!({ "name": "Vim" }))
+        .await;
+    w.worker_in("legal")
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new("legal"),
+                kind: "owns".into(),
+                source: u,
+                target: v,
+            },
+            &Patch::new(l, ValidTime::UNKNOWN, values(json!({ "share": 7 }))),
+        )
+        .await
+        .unwrap();
+    Spread { w, x, xy, b }
+}
+
+#[tokio::test]
+async fn each_erasure_advances_the_count_of_every_scope_it_reaches_and_of_no_other() {
+    for erasure in ["node", "edge", "scope", "episode", "recompute"] {
+        let Spread { w, x, xy, b } = spread().await;
+        // Only recorded now, so that it rewrites x and takes no name from it.
+        let later = w.episode(at(2024, 2, 1), None).await;
+        w.write(x, later, ValidTime::UNKNOWN, json!({ "plan": "free" }))
+            .await;
+        let admin = w.db.admin().await;
+        assert_eq!(erasure_counts(&admin).await, BTreeMap::new(), "{erasure}");
+
+        let reached: &[&str] = match erasure {
+            "node" => {
+                w.erase_node(x).await;
+                &["billing", "hr", "ops", SCOPE]
+            }
+            // An erased Edge reaches its ends and no other neighbour of them.
+            "edge" => {
+                w.worker_in("billing")
+                    .erase_edge(w.tenant, xy)
+                    .await
+                    .unwrap();
+                &["billing", "hr", SCOPE]
+            }
+            "scope" => {
+                w.erase_scope("billing").await;
+                &["billing", "hr", SCOPE]
+            }
+            // The Edge goes with the one Episode behind it.
+            "episode" => {
+                let done = w
+                    .worker_in("billing")
+                    .erase_episode(w.tenant, b)
+                    .await
+                    .unwrap();
+                assert_eq!(done.erased_edges, vec![xy]);
+                &["billing", "hr", SCOPE]
+            }
+            // Nothing is erased, but a text in flight in any of these Scopes
+            // may have been written from what the Episode said.
+            _ => {
+                let done = w.erase(later).await;
+                assert_eq!(done.erased_nodes, vec![]);
+                &["billing", "hr", "ops", SCOPE]
+            }
+        };
+
+        assert_eq!(
+            erasure_counts(&admin).await,
+            once_each(reached),
+            "{erasure}"
+        );
+        for scope in reached {
+            assert_eq!(w.erasure_count(scope).await, 1, "{erasure} {scope}");
+        }
+        assert_eq!(w.erasure_count("legal").await, 0, "{erasure}");
+    }
+}
+
+#[tokio::test]
+async fn erasing_a_scope_that_holds_nothing_advances_its_count_each_time() {
+    let w = World::new().await;
+
+    w.erase_scope("empty").await;
+    w.erase_scope("empty").await;
+
+    assert_eq!(w.erasure_count("empty").await, 2);
+    assert_eq!(
+        erasure_counts(&w.db.admin().await).await,
+        BTreeMap::from([("empty".to_owned(), 2)])
     );
 }
