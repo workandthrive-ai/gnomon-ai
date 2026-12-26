@@ -332,7 +332,7 @@ Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Op
 - The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
 - When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
 - A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
-- The queue worker has no Operation span yet. Its Store calls, `maintain` runs and model attempts have spans of their own, which have no parent, and an event it logs outside them is in the log only.
+- The queue worker has no Operation span yet. Its Store calls, `maintain` runs and model attempts have spans of their own, which have no parent, and an event it logs outside them is in the log only. It polls each second, and a poll that finds nothing due makes four Store spans, or five when it schedules `maintain` runs, so an idle server with OTLP on still exports them.
 
 [Spans beneath an Operation](#spans-beneath-an-operation) show where a slow call spent its time.
 
