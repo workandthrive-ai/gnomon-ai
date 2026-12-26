@@ -41,7 +41,7 @@ async with asyncio.timeout(3):
 
 A sync call cannot be cancelled. `Client(url, timeout=30)` limits each wait on the network, in seconds, for both forms, and raises `httpx.TimeoutException`. The server may still finish a call you stopped waiting for.
 
-`client.close()` closes the connections of the sync calls, and `await client.aclose()` those of the running event loop.
+`client.close()` closes the connections of the sync calls, and `await client.aclose()` those of the running event loop. The client sets no limit on how many calls run at once.
 
 The client keeps no cookie, because one `Client` serves every user. `httpx` reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment, except for a plain `http` URL on a loopback host, which goes to no proxy, so the token does not leave the machine unencrypted.
 

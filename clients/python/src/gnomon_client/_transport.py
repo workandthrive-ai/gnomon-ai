@@ -39,6 +39,7 @@ def _bearer(token: object) -> str:
 
 class _Options(TypedDict):
     timeout: float | None
+    limits: httpx.Limits
     cookies: CookieJar
     trust_env: bool
 
@@ -63,6 +64,10 @@ def _options(base_url: str, timeout: float | None) -> _Options:
         raise ValueError("base_url holds a user name or a password, which would replace the token")
     return {
         "timeout": timeout,
+        # By default httpx opens 100 connections at most, and a call over that
+        # waits unseen for one of the others to end. 20 stay open when idle, as
+        # by default.
+        "limits": httpx.Limits(max_connections=None, max_keepalive_connections=20),
         # One client serves every user, so it keeps no cookie: one that a proxy
         # set in a reply to one user would go with the next user's call.
         "cookies": CookieJar(DefaultCookiePolicy(allowed_domains=[])),

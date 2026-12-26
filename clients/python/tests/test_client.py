@@ -72,7 +72,10 @@ def stub(reply: Callable[[Request], Reply | None]) -> Iterator[tuple[str, list[R
                 self.wfile.flush()
                 closing.wait()
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128
+
+    server = Server(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -83,7 +86,7 @@ def stub(reply: Callable[[Request], Reply | None]) -> Iterator[tuple[str, list[R
         server.server_close()
 
 
-def stub_arguments(path: Path) -> dict[str, tuple[list[str], set[str]]]:
+def method_arguments(path: Path) -> dict[str, tuple[list[str], set[str]]]:
     """Each method of the class `Caller` in a file: the arguments it takes by
     position, in order, and those it takes by name alone."""
     caller = next(
@@ -102,8 +105,8 @@ def stub_arguments(path: Path) -> dict[str, tuple[list[str], set[str]]]:
 
 
 def test_the_methods_and_their_arguments_are_the_python_bindings() -> None:
-    binding = stub_arguments(BINDING / "_gnomon.pyi")
-    client = stub_arguments(Path(gnomon_client.__file__).parent / "methods.py")
+    binding = method_arguments(BINDING / "_gnomon.pyi")
+    client = method_arguments(Path(gnomon_client.__file__).parent / "methods.py")
     del client["call"], client["call_sync"]
     assert client == binding
     assert {*gnomon_client.OPERATIONS, *(f"{o}_sync" for o in gnomon_client.OPERATIONS)} == set(binding)
@@ -178,6 +181,25 @@ def test_a_base_url_with_credentials_is_refused_without_repeating_them(credentia
     with pytest.raises(ValueError, match=message) as raised:
         Client(f"https://{credentials}@gnomon.test")
     assert str(raised.value) == message
+
+
+# httpx opens 100 connections at most unless told otherwise. The calls over that
+# would wait unseen behind slow ones, such as an `add_episode` that runs a model.
+def test_a_call_does_not_wait_for_another_calls_connection() -> None:
+    together = threading.Barrier(101)
+
+    def reply(_: Request) -> Reply:
+        together.wait(timeout=10)
+        return Reply()
+
+    async def run(url: str) -> None:
+        client = Client(url)
+        await asyncio.gather(*(client.as_user("t").search() for _ in range(101)))
+        await client.aclose()
+
+    with stub(reply) as (url, requests):
+        asyncio.run(run(url))
+    assert len(requests) == 101
 
 
 # A proxy can set a session cookie. One Client serves every user, so a cookie
