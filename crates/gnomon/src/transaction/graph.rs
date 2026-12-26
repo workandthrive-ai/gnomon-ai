@@ -2,12 +2,15 @@
 //! statements, Ends of validity and Retractions, Erasure of a Node, an Edge
 //! or a Scope, and a Version's statements and Citations.
 
+use std::time::Instant;
+
 use serde_json::{Value, json};
 
 use tokio_postgres::types::{ToSql, Type};
 
 use super::Transaction;
 use super::columns::{ColumnSource, Columns, only_row, scalar};
+use super::erasure::Erased;
 use crate::{
     BorrowedBound, BorrowedBounds, BoundChange, BoundOutcome, BoundSide, BoundStatement, Citation,
     EdgeId, EndOfValidity, EpisodeId, Error, GraphErasure, NewEdge, NewNode, NodeId, Patch,
@@ -215,34 +218,45 @@ impl Transaction {
     /// As [`Caller::erase_scope`](crate::Caller::erase_scope), in this
     /// transaction.
     pub async fn erase_scope(&mut self, scope: &Scope) -> Result<GraphErasure, Error> {
-        self.erase_graph("gnomon.erase_scope", &scope.as_str(), Type::TEXT)
-            .await
+        self.erase_graph(
+            crate::api::ERASE_SCOPE,
+            "gnomon.erase_scope",
+            &scope.as_str(),
+            Type::TEXT,
+        )
+        .await
     }
 
     /// Runs `function`, one of the Erasures of a Node, an Edge or a Scope,
     /// under the long statement timeout.
     pub(super) async fn erase_graph(
         &mut self,
+        operation: &'static str,
         function: &'static str,
         target: &(dyn ToSql + Sync),
         target_type: Type,
     ) -> Result<GraphErasure, Error> {
-        self.under_long_statement_timeout(async |tx| {
-            let call = tx.call();
-            let rows = tx
-                .query(
-                    &format!(
-                        "select {} from {function}($1, $2)",
-                        GRAPH_ERASURE.join(", ")
-                    ),
-                    &[(&tx.tenant.0, Type::UUID), (target, target_type)],
-                )
-                .await?;
-            let row = only_row(&rows, function)?;
-            let erasure = graph_erasure(&Columns::new(row, 0, &GRAPH_ERASURE, function))?;
-            tx.done(call, erasure)
-        })
-        .await
+        let started = Instant::now();
+        let erasure = self
+            .under_long_statement_timeout(async |tx| {
+                let call = tx.call();
+                let rows = tx
+                    .query(
+                        &format!(
+                            "select {} from {function}($1, $2)",
+                            GRAPH_ERASURE.join(", ")
+                        ),
+                        &[(&tx.tenant.0, Type::UUID), (target, target_type)],
+                    )
+                    .await?;
+                let row = only_row(&rows, function)?;
+                let erasure = graph_erasure(&Columns::new(row, 0, &GRAPH_ERASURE, function))?;
+                tx.done(call, erasure)
+            })
+            .await?;
+        self.erased
+            .push(Erased::graph(operation, started, &erasure));
+        Ok(erasure)
     }
 }
 

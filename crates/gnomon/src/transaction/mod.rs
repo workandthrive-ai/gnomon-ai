@@ -28,6 +28,7 @@
 mod columns;
 mod edge;
 mod episode;
+mod erasure;
 mod gap;
 mod graph;
 mod kind;
@@ -45,6 +46,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use columns::{ColumnSource, Columns, scalar};
+use erasure::Erased;
 
 use crate::child_span::{self, child_span};
 use crate::connect::Limits;
@@ -445,6 +447,8 @@ pub struct Transaction {
     conn: Conn,
     tenant: TenantId,
     failed: bool,
+    /// The Erasures to report once the transaction commits.
+    erased: Vec<Erased>,
     /// The transaction's span.
     span: child_span::Open,
     /// Whether its holder started it, so that a Search in it has a span of
@@ -482,6 +486,7 @@ impl Transaction {
             conn,
             tenant,
             failed: false,
+            erased: Vec::new(),
             span,
             held,
         }
@@ -511,6 +516,10 @@ impl Transaction {
     /// [`UnavailableReason::LostDuringCommit`](crate::UnavailableReason::LostDuringCommit)
     /// when the connection is lost before COMMIT is answered: the
     /// transaction may or may not have committed.
+    ///
+    /// Once COMMIT is answered, each Erasure of the transaction emits its
+    /// event (ADR-0051), at `info` with the target `gnomon::erasure`. A
+    /// commit that fails emits none.
     pub async fn commit(mut self) -> Result<(), Error> {
         if self.failed {
             // Dropping the connection with its transaction open closes it.
@@ -518,7 +527,11 @@ impl Transaction {
         }
         let committed = self.conn.commit().await;
         self.span.end(&child_span::of_store(&committed));
-        committed
+        committed?;
+        for erased in &self.erased {
+            erased.committed(self.tenant);
+        }
+        Ok(())
     }
 
     /// Rolls the transaction back, saving nothing, and returns its

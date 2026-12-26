@@ -167,8 +167,13 @@ impl Transaction {
     /// As [`Caller::erase_edge`](crate::Caller::erase_edge), in this
     /// transaction.
     pub async fn erase_edge(&mut self, edge: EdgeId) -> Result<GraphErasure, Error> {
-        self.erase_graph("gnomon.erase_edge", &edge.0, Type::UUID)
-            .await
+        self.erase_graph(
+            crate::api::ERASE_EDGE,
+            "gnomon.erase_edge",
+            &edge.0,
+            Type::UUID,
+        )
+        .await
     }
 }
 

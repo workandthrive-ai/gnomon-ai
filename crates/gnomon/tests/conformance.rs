@@ -21,6 +21,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/erasure_checks.rs"]
+mod erasure_checks;
 mod issuer;
 mod support;
 #[path = "support/telemetry.rs"]
@@ -29,6 +31,7 @@ mod telemetry;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
+use erasure_checks::Erasures;
 use gnomon::api::{self, ApiError};
 use gnomon::auth::Route;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
@@ -173,6 +176,7 @@ impl Surface for Rust {
 #[tokio::test]
 async fn every_case_passes_on_the_rust_api() {
     let telemetry = Capture::install();
+    let erasures = Erasures::default();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
@@ -180,6 +184,7 @@ async fn every_case_passes_on_the_rust_api() {
         grant(&db, &case.grants).await;
         let surface = OneSpanEach(Rust::with_database(&db).await);
         let tenant = support::tenant();
+        let surface = erasures.checking(&surface);
         match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => assert_eq!(
                 report,
@@ -197,6 +202,14 @@ async fn every_case_passes_on_the_rust_api() {
             .iter()
             .any(|e| e.target == "gnomon::pipeline::usage"),
         "the capture missed the usage events"
+    );
+    erasures.assert_all_four_ran();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::valid_time"),
+        "no case reached the warning for a Valid-time bound"
     );
 }
 
