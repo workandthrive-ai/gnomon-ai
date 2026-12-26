@@ -467,3 +467,56 @@ async fn a_configured_model_is_named_and_its_request_timeout_is_a_timeout() {
         );
     }
 }
+
+/// An embedder that says nothing of itself.
+struct PlainEmbedder;
+
+impl Embedder for PlainEmbedder {
+    fn max_batch(&self) -> usize {
+        100
+    }
+    fn embed<'a>(&'a self, _: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+        Box::pin(async { Err(EmbedError::UnexpectedResponse("it is not the point here")) })
+    }
+}
+
+/// A reranker that says nothing of itself.
+struct PlainReranker;
+
+impl Reranker for PlainReranker {
+    fn rerank<'a>(&'a self, _: &'a str, _: &'a [String]) -> RerankFuture<'a> {
+        Box::pin(async { Err(RerankError::QueryTooLong) })
+    }
+}
+
+#[tokio::test]
+async fn an_embedder_and_a_reranker_of_the_applications_own_are_named_for_their_role() {
+    spans::take();
+    let db = TestDb::migrated().await;
+    let store = store(&db).await;
+    let caller = user(&store, &db.default_tenant().await.to_string());
+    api::call(
+        &pipeline(Arc::new(Scripted)),
+        &caller,
+        api::ADD_EPISODE,
+        episode(),
+    )
+    .await
+    .unwrap();
+    let pipeline = pipeline(Arc::new(Scripted))
+        .with_embedder(Arc::new(PlainEmbedder))
+        .with_reranker(Arc::new(PlainReranker));
+    spans::take();
+
+    api::call(&pipeline, &caller, api::CONTEXT, json!({ "query": "Ada" }))
+        .await
+        .unwrap();
+
+    let spans = spans::take();
+    for (name, model) in [("embeddings", "embedder"), ("rerank", "reranker")] {
+        let found = of(&spans, name, "context");
+        assert_eq!(found.len(), 1, "{spans:#?}");
+        assert_eq!(found[0].value("gen_ai.request.model"), Some(model));
+        assert_eq!(found[0].value("gen_ai.provider.name"), Some("_OTHER"));
+    }
+}

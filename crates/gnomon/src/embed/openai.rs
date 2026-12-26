@@ -280,6 +280,14 @@ mod tests {
     }
 
     #[test]
+    fn it_names_its_configured_model_and_its_api_format() {
+        let embedder = embedder(json!({}));
+
+        assert_eq!(embedder.model_name(), "openai/text-embedding-3-small");
+        assert_eq!(embedder.provider_name(), "openai");
+    }
+
+    #[test]
     fn the_request_is_the_openai_shape_and_sends_nothing_the_configuration_does_not_set() {
         let request = embedder(json!({})).request(&texts(), InputKind::Document);
 
