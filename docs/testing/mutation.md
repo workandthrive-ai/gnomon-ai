@@ -156,8 +156,8 @@ cargo mutants --in-place --file crates/gnomon/src/rerank/mod.rs \
 That took 13 minutes for three mutants, against about 20 seconds of tests each from the map.
 
 Code behind a Cargo feature that the sweep does not turn on survives every sweep, because a mutant there
-changes nothing that builds. gnomon-server's `otlp` feature, which holds the OTLP exporter in
-`src/telemetry.rs`, is one. Such a mutant is not equivalent, so it is not accepted. Run it with the
+changes nothing that builds. gnomon-server's `otlp` feature, which holds the OTLP exporter and the
+reading of `traceparent` in `src/telemetry.rs`, is one. Such a mutant is not equivalent, so it is not accepted. Run it with the
 feature on instead:
 
 ```sh

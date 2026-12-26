@@ -91,25 +91,27 @@ pub(crate) struct CallerTrace {
 }
 
 impl CallerTrace {
-    #[cfg(feature = "otlp")]
     pub(crate) fn of(headers: &HeaderMap) -> CallerTrace {
-        use opentelemetry::propagation::TextMapPropagator as _;
-        // The propagator sees this header alone, so it cannot carry
-        // `tracestate` into the span.
-        let header = headers
-            .get("traceparent")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| ("traceparent".to_owned(), value.to_owned()));
-        let carrier: std::collections::HashMap<_, _> = header.into_iter().collect();
-        CallerTrace {
-            context: opentelemetry_sdk::propagation::TraceContextPropagator::new()
-                .extract_with_context(&opentelemetry::Context::new(), &carrier),
+        #[cfg(feature = "otlp")]
+        {
+            use opentelemetry::propagation::TextMapPropagator as _;
+            // The propagator sees this header alone, so it cannot carry
+            // `tracestate` into the span.
+            let header = headers
+                .get("traceparent")
+                .and_then(|value| value.to_str().ok())
+                .map(|value| ("traceparent".to_owned(), value.to_owned()));
+            let carrier: std::collections::HashMap<_, _> = header.into_iter().collect();
+            CallerTrace {
+                context: opentelemetry_sdk::propagation::TraceContextPropagator::new()
+                    .extract_with_context(&opentelemetry::Context::new(), &carrier),
+            }
         }
-    }
-
-    #[cfg(not(feature = "otlp"))]
-    pub(crate) fn of(_headers: &HeaderMap) -> CallerTrace {
-        CallerTrace::default()
+        #[cfg(not(feature = "otlp"))]
+        {
+            let _ = headers;
+            CallerTrace::default()
+        }
     }
 
     /// Runs `call`, so that a span it opens with no parent of its own is a
