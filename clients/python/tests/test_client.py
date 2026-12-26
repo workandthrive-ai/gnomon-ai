@@ -183,6 +183,31 @@ def test_a_base_url_with_credentials_is_refused_without_repeating_them(credentia
     assert str(raised.value) == message
 
 
+# httpx would raise a TransportError on the first call for some of these, which
+# an adapter retries as a network error. For others its error repeats a part of
+# the URL, which can be a part of a password.
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://user:pa#55@gnomon.test",
+        "user:pa55@gnomon.test",
+        "localhost:8080",
+        "127.0.0.1:8080",
+        "ftp://gnomon.test",
+        "http:/gnomon.test",
+        "http://gnomon.test:99999",
+        "",
+    ],
+)
+def test_a_base_url_that_cannot_be_called_is_refused_without_repeating_it(base_url: str) -> None:
+    message = "base_url is not an http or https URL"
+    with pytest.raises(ValueError, match=message) as raised:
+        Client(base_url)
+    assert str(raised.value) == message
+    # A log prints the context of an error too.
+    assert raised.value.__context__ is None
+
+
 # httpx opens 100 connections at most unless told otherwise. The calls over that
 # would wait unseen behind slow ones, such as an `add_episode` that runs a model.
 def test_a_call_does_not_wait_for_another_calls_connection() -> None:

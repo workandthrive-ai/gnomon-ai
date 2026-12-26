@@ -55,9 +55,25 @@ def _plain_loopback(url: httpx.URL) -> bool:
         return False
 
 
+def _parsed(base_url: str) -> httpx.URL:
+    """The base URL, refused if no call could reach a server with it. httpx
+    refuses some of these only on the first call, with the class of a network
+    error, and can repeat a part of a password in its error. So the URL is
+    checked here, and this error does not hold it."""
+    url: httpx.URL | None
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL:
+        url = None
+    # Raised outside the `except`, so that httpx's error is not its context.
+    if url is None or url.scheme not in ("http", "https") or not url.raw_host or (url.port or 0) > 65535:
+        raise ValueError("base_url is not an http or https URL")
+    return url
+
+
 def _options(base_url: str, timeout: float | None) -> _Options:
     """What both of httpx's clients are made with."""
-    url = httpx.URL(base_url)
+    url = _parsed(base_url)
     # httpx would send them as the authorization header, in place of the token,
     # and log them with the URL.
     if url.userinfo:
@@ -172,10 +188,11 @@ class Client:
     """One per application, for one server."""
 
     def __init__(self, base_url: str, *, timeout: float | None = None) -> None:
-        """`base_url` is the server's URL, such as `http://127.0.0.1:8080`,
-        with any path prefix and no user name or password. `timeout` is in seconds, for each wait on the
-        network: connecting, writing and reading. None, the default, waits
-        without limit, as a call that runs a model can take minutes."""
+        """`base_url` is the server's http or https URL, such as
+        `http://127.0.0.1:8080`, with any path prefix and no user name or
+        password. `timeout` is in seconds, for each wait on the network:
+        connecting, writing and reading. None, the default, waits without
+        limit, as a call that runs a model can take minutes."""
         self._base = base_url.rstrip("/")
         self._options = _options(self._base, timeout)
         self._blocking: httpx.Client | None = None

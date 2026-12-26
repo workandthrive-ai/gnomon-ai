@@ -26,9 +26,9 @@ Each method has a sync twin with the suffix `_sync`, such as `search_sync`. An a
 
 A refused call raises the subclass of `GnomonError` for its code, such as `ForbiddenError`. `code` is the API's stable error code, `message` is the server's detail, `status` is the HTTP status and `retry_after` is the reply's `Retry-After` in seconds, when it has one. `private_detail` is the message again, because the server does not send the full text of an error. A code from a newer server than the client raises `GnomonError` itself, and `BY_CODE` maps each known code to its class. These are this package's classes, not the `gnomon` package's.
 
-A gateway's 502, 503 or 504 with no problem details is `UnavailableError`, and its 429 is `RateLimitedError`. Any other refusal with no problem details raises a `RuntimeError` that names the status. The client follows no redirect, so a redirect is such an error. A call that gets no reply raises what `httpx` raises, a subclass of `httpx.TransportError`.
+A gateway's 502, 503 or 504 with no problem details is `UnavailableError`, and its 429 is `RateLimitedError`. Any other refusal with no problem details raises a `RuntimeError` that names the status. The client follows no redirect, so a redirect is such an error. A call that gets no reply, or whose reply is cut off, raises what `httpx` raises, a subclass of `httpx.TransportError`.
 
-A token that is empty or that a header cannot carry raises a `TypeError` before anything is sent. The error does not repeat the token. A base URL with a user name or a password raises a `ValueError`, because `httpx` would send those in place of the token.
+A token that is empty or that a header cannot carry raises a `TypeError` before anything is sent. The error does not repeat the token. `Client` raises a `ValueError` for a base URL that is not an `http` or `https` URL, and for one with a user name or a password, because `httpx` would send those in place of the token. The error does not repeat the URL.
 
 ## Deadlines, retries and connections
 
@@ -42,6 +42,8 @@ async with asyncio.timeout(3):
 A sync call cannot be cancelled. `Client(url, timeout=30)` limits each wait on the network, in seconds, for both forms, and raises `httpx.TimeoutException`. The server may still finish a call you stopped waiting for.
 
 `client.close()` closes the connections of the sync calls, and `await client.aclose()` those of the running event loop. The client sets no limit on how many calls run at once.
+
+The client accepts plain `http` to any host, and the token then crosses the network unencrypted. Use `https` for any server that is not on this machine.
 
 The client keeps no cookie, because one `Client` serves every user. `httpx` reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from the environment, except for a plain `http` URL on a loopback host, which goes to no proxy, so the token does not leave the machine unencrypted.
 

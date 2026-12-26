@@ -14,7 +14,8 @@ export { OPERATIONS, version, type CallOptions } from './methods.js'
 
 /**
  * The error of a call the server, or a gateway in front of it, refused. A call
- * that got no reply fails with what `fetch` threw instead.
+ * that got no whole reply fails with what `fetch` threw instead: a TypeError
+ * with a `cause`.
  */
 export class GnomonError extends Error {
   static readonly CODES = CODES
@@ -44,7 +45,10 @@ export class GnomonError extends Error {
 export type Token = string | (() => string | Promise<string>)
 
 export interface ClientOptions {
-  /** The server's URL, such as `http://127.0.0.1:8080`, with any path prefix. */
+  /**
+   * The server's http or https URL, such as `http://127.0.0.1:8080`, with any
+   * path prefix and no user name or password.
+   */
   baseUrl: string
 }
 
@@ -94,6 +98,20 @@ function bearer(token: unknown): string {
   return `Bearer ${trimmed}`
 }
 
+// The base URL without a slash at its end. `fetch` refuses a wrong URL only on
+// the first call, and repeats it, with any password, in its error. So the URL is
+// checked here, and these errors do not hold it.
+function base(baseUrl: string): string {
+  const url = URL.parse(baseUrl)
+  if (url?.protocol !== 'http:' && url?.protocol !== 'https:') {
+    throw new TypeError('baseUrl is not an http or https URL')
+  }
+  if (url.username || url.password) {
+    throw new TypeError('baseUrl holds a user name or a password, which fetch does not send')
+  }
+  return url.href.replace(/\/+$/, '')
+}
+
 /** Calls the server with one bearer token. */
 export class Caller extends Methods {
   readonly #base: string
@@ -136,7 +154,7 @@ export class Client {
   readonly #base: string
 
   constructor({ baseUrl }: ClientOptions) {
-    this.#base = baseUrl.replace(/\/+$/, '')
+    this.#base = base(baseUrl)
   }
 
   /** A caller that runs each call as the user the access token names. */

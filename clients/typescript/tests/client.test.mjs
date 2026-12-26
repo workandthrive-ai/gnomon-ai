@@ -8,8 +8,8 @@ import { test } from 'node:test'
 import { Caller, Client, GnomonError, OPERATIONS, version } from 'gnomon-ai-client'
 
 // Runs `body` with a server that records each request and answers with
-// `reply(request)`: { status, headers, body, open }. With `open` the reply
-// never ends.
+// `reply(request)`: { status, headers, body, open, cut }. With `open` the reply
+// never ends, and with `cut` the connection closes before it does.
 async function withStub(reply, body) {
   const requests = []
   const server = http.createServer((req, res) => {
@@ -21,8 +21,8 @@ async function withStub(reply, body) {
       const answer = reply(request)
       if (!answer) return
       res.writeHead(answer.status ?? 200, answer.headers)
-      res.write(answer.body ?? '{}')
-      if (!answer.open) res.end()
+      res.write(answer.body ?? '{}', () => answer.cut && res.destroy())
+      if (!answer.open && !answer.cut) res.end()
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -76,6 +76,38 @@ test('a method posts its request to the route under the base URL', async () => {
       assert.equal(second.headers.authorization, 'Bearer token-2')
     },
   )
+})
+
+// `fetch` refuses such a URL only when it is called, and its error repeats the
+// URL. An adapter retries a network error, which a wrong URL would look like.
+test('a base URL that cannot be called is refused without repeating it', () => {
+  const credentials = 'baseUrl holds a user name or a password, which fetch does not send'
+  const invalid = 'baseUrl is not an http or https URL'
+  for (const [baseUrl, message] of [
+    ['http://user:pa55@gnomon.test', credentials],
+    ['https://user@gnomon.test', credentials],
+    ['https://:pa55@gnomon.test', credentials],
+    ['https://user:pa55@gnomon.test:99999', invalid],
+    ['https://user:pa#55@gnomon.test', invalid],
+    ['user:pa55@gnomon.test', invalid],
+    ['localhost:8080', invalid],
+    ['127.0.0.1:8080', invalid],
+    ['ftp://gnomon.test', invalid],
+    ['', invalid],
+    [undefined, invalid],
+  ]) {
+    assert.throws(
+      () => new Client({ baseUrl }),
+      (error) => {
+        assert.equal(error.name, 'TypeError')
+        assert.equal(error.message, message)
+        // The error of `new URL` holds its input, and a log prints a cause.
+        assert.equal(error.cause, undefined)
+        return true
+      },
+      String(baseUrl),
+    )
+  }
 })
 
 // The error of a bad header repeats the header, and applications log errors.
@@ -202,4 +234,36 @@ test('a signal ends the wait for the body of an error', async () => {
       await assert.rejects(caller.search({}, { signal: AbortSignal.timeout(200) }), { name: 'TimeoutError' })
     },
   )
+})
+
+// The README tells an adapter to recognise a network error, which it may retry,
+// by its cause. The errors of a wrong token or base URL have none.
+test('a network error is a TypeError with a cause', async () => {
+  let closed
+  await withStub(
+    () => ({}),
+    async (url) => (closed = url),
+  )
+  await assert.rejects(new Client({ baseUrl: closed }).asUser('t').search({}), (error) => {
+    assert.equal(error.name, 'TypeError')
+    assert.equal(error.cause?.code, 'ECONNREFUSED')
+    return true
+  })
+  for (const answer of [{}, { status: 503, headers: { 'content-type': 'application/problem+json' } }]) {
+    await withStub(
+      () => ({ ...answer, body: '{', cut: true }),
+      async (url) => {
+        await assert.rejects(new Client({ baseUrl: url }).asUser('t').search({}), (error) => {
+          assert.equal(error.name, 'TypeError')
+          assert.equal(error.cause?.code, 'UND_ERR_SOCKET')
+          return true
+        })
+      },
+    )
+  }
+  await assert.rejects(new Client({ baseUrl: closed }).asUser('').search({}), (error) => {
+    assert.equal(error.name, 'TypeError')
+    assert.equal(error.cause, undefined)
+    return true
+  })
 })
