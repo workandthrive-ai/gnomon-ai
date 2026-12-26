@@ -12,6 +12,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../gnomon/tests/support/erasure_checks.rs"]
+mod erasure_checks;
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;
@@ -23,6 +25,7 @@ mod telemetry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use erasure_checks::Erasures;
 use gnomon::api::{Operation, REGISTRY};
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{EmbedderConfig, McpConfig, WorkerConfig};
@@ -1222,6 +1225,7 @@ async fn grant(db: &support::TestDb, grants: &[String]) {
 #[tokio::test]
 async fn every_case_passes_over_mcp() {
     let telemetry = Capture::install();
+    let erasures = Erasures::default();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     let mut over_mcp = HashSet::new();
@@ -1230,6 +1234,7 @@ async fn every_case_passes_over_mcp() {
         grant(&db, &case.grants).await;
         let surface = Mcp::start(&db.login_url()).await;
         let tenant = support::tenant();
+        let surface = erasures.checking(&surface);
         let report = match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => report,
             Err(e) => panic!("{file}: {e}"),
@@ -1258,6 +1263,14 @@ async fn every_case_passes_over_mcp() {
             .iter()
             .any(|e| e.target == "gnomon::pipeline::usage"),
         "the capture missed the usage events"
+    );
+    erasures.assert_all_four_ran();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::valid_time"),
+        "no case reached the warning for a Valid-time bound"
     );
 }
 

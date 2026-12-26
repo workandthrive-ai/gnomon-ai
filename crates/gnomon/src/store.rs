@@ -906,6 +906,10 @@ impl Caller<'_> {
     /// It runs under
     /// [`ConnectOptions::long_statement_timeout`](crate::ConnectOptions::long_statement_timeout),
     /// which has no limit by default, and so do the other three Erasures.
+    ///
+    /// Once it commits it emits an event, and so do the other three
+    /// (ADR-0051), at `info` with the target `gnomon::erasure`. The consumer
+    /// guide's "Observing gnomon" lists its fields.
     pub async fn erase_episode(
         &self,
         tenant: impl Into<Option<TenantId>>,

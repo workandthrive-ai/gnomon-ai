@@ -305,6 +305,7 @@ These are the main lines, with the fields of each.
 | `a call failed` | warn or error | `operation`, `code`, `sqlstate` | A call on the HTTP API or MCP failed with `database`, `invalid_connection`, `forbidden` or `conflict`. Other codes are not logged |
 | `a call was refused` | info | `reason`, `route`, `operation` | gnomon did not accept the caller's token, or could not check it |
 | `a call ended at the request deadline` | warn | `operation`, `deadline` | `server.request_deadline_seconds` passed |
+| `an Erasure committed` | info | `operation`, `tenant`, `erased_episodes`, `erased_nodes`, `erased_edges`, `recomputed_nodes`, `recomputed_edges`, `outcome`, `duration` | An [Erasure](#erasure-events) committed |
 | `the queue call failed` | warn | `code`, `sqlstate` | The queue worker's call failed, and it runs again |
 | `a Valid-time bound disagrees with its precision, so it is stored as unknown` | warn | `episode`, `bound`, `precision`, `value_length`, `reason` | A model's reply held a date that could not be used |
 | `the traces could not be exported` | warn | none | A batch of spans did not reach the collector |
@@ -337,7 +338,19 @@ Each attempt on a chat model, the embedder or the reranker is a span too, a chil
 
 One attempt can send more than one request, when the embedder or the reranker splits a long list into batches. The span holds no prompt, reply, query or document, and not yet the tokens or cost of the reply, which `stage usage` and the stage records hold.
 - The server does not read `traceparent` yet, so its spans do not join your caller's trace.
-- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the Operation spans and the usage events are dropped from both.
+- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the Operation spans, the usage events and the [Erasure events](#erasure-events) are dropped from both.
+
+### Erasure events
+
+Each of the four Erasures emits one event, `an Erasure committed`, so that you can show it ran. The database keeps no receipt of one. The event has the target `gnomon::erasure`, and over OTLP it is exported with the Operation's span.
+
+- `operation` is `erase_episode`, `erase_node`, `erase_edge` or `erase_scope`, and `tenant` the Tenant ID.
+- `erased_episodes`, `erased_nodes`, `erased_edges`, `recomputed_nodes` and `recomputed_edges` count what the call's result names, so they leave out what the caller cannot read. `erase_episode` has 1 in `erased_episodes`. The other three recompute nothing.
+- `outcome` is always `ok`, because only an Erasure that committed has an event.
+- `duration` is in seconds, from the start of the Erasure's call until COMMIT was answered. In a Store transaction that you hold, it counts what the transaction did after the Erasure too.
+- It names no actor. Your application logs who ran the Erasure.
+
+The event is emitted after COMMIT is answered. A Rust caller that holds a Store transaction gets one for each Erasure in it when `commit` succeeds. An Erasure that fails, is rolled back or is dropped emits none, and the Operation's span holds the error code of a call that failed. Nor does one whose COMMIT got no answer, because the connection was lost (`unavailable`) or the call was dropped while it waited, though that Erasure may have committed. Raw SQL that calls an Erasure emits nothing.
 
 ### Metrics and Prometheus
 
@@ -369,7 +382,7 @@ service:
 
 ### In your own process
 
-The Python and Node packages set up no tracing subscriber, so gnomon's events and spans go nowhere in them. Take what you need from each call's result, and time calls yourself.
+The Python and Node packages set up no tracing subscriber, so gnomon's events and spans go nowhere in them, the [Erasure events](#erasure-events) among them. Take what you need from each call's result, and time calls yourself. Log the result of each Erasure with who ran it.
 
 - **Errors.** An exception carries its `code`, which is safe to count. Its full text is on `private_detail` ([Errors](#errors)). Log that on purpose, knowing that it can name a host, a table or a value and that your log is outside Erasure.
 - **Usage.** `maintain` returns `usage`, by model, and lists the codes of what failed in `failures` and `failed_permanently`. `add_episode` returns each stage's `status` with no Usage or error code, and `context` returns no Usage.

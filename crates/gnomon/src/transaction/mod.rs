@@ -28,6 +28,7 @@
 mod columns;
 mod edge;
 mod episode;
+mod erasure;
 mod gap;
 mod graph;
 mod kind;
@@ -44,6 +45,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use columns::{ColumnSource, Columns, scalar};
+use erasure::Erased;
 
 use crate::connect::Limits;
 use crate::{DatabaseError, Error, Scope, TenantId, TimeLimit, UnavailableReason};
@@ -437,6 +439,8 @@ pub struct Transaction {
     conn: Conn,
     tenant: TenantId,
     failed: bool,
+    /// The Erasures to report once the transaction commits.
+    erased: Vec<Erased>,
 }
 
 impl std::fmt::Debug for Transaction {
@@ -454,6 +458,7 @@ impl Transaction {
             conn,
             tenant,
             failed: false,
+            erased: Vec::new(),
         }
     }
 
@@ -475,12 +480,20 @@ impl Transaction {
     /// [`UnavailableReason::LostDuringCommit`](crate::UnavailableReason::LostDuringCommit)
     /// when the connection is lost before COMMIT is answered: the
     /// transaction may or may not have committed.
+    ///
+    /// Once COMMIT is answered, each Erasure of the transaction emits its
+    /// event (ADR-0051), at `info` with the target `gnomon::erasure`. A
+    /// commit that fails emits none.
     pub async fn commit(mut self) -> Result<(), Error> {
         if self.failed {
             // Dropping the connection with its transaction open closes it.
             return Err(Error::RolledBack);
         }
-        self.conn.commit().await
+        self.conn.commit().await?;
+        for erased in &self.erased {
+            erased.committed(self.tenant);
+        }
+        Ok(())
     }
 
     /// Rolls the transaction back, saving nothing, and returns its

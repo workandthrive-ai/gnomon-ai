@@ -13,6 +13,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../gnomon/tests/support/erasure_checks.rs"]
+mod erasure_checks;
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;
@@ -25,6 +27,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use erasure_checks::Erasures;
 use gnomon::auth::Route;
 use gnomon::config::WorkerConfig;
 use gnomon_conformance::{
@@ -88,6 +91,7 @@ async fn grant(db: &TestDb, grants: &[String]) {
 #[tokio::test]
 async fn every_case_passes_over_http() {
     let telemetry = Capture::install();
+    let erasures = Erasures::default();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
@@ -95,6 +99,7 @@ async fn every_case_passes_over_http() {
         grant(&db, &case.grants).await;
         let surface = Http(Running::start(&db.login_url(), Components::all()).await);
         let tenant = support::tenant();
+        let surface = erasures.checking(&surface);
         match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => assert_eq!(
                 report,
@@ -112,6 +117,14 @@ async fn every_case_passes_over_http() {
             .iter()
             .any(|e| e.target == "gnomon::operation"),
         "the capture missed the Operation spans"
+    );
+    erasures.assert_all_four_ran();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::valid_time"),
+        "no case reached the warning for a Valid-time bound"
     );
 }
 

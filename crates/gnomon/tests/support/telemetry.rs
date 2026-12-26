@@ -7,6 +7,9 @@
 //! in the test process among them. It keeps everything from then on, so a
 //! check covers every test that ran before it in the same binary.
 //!
+//! It keeps names only, never values, except for the event of an Erasure,
+//! whose values [`Capture::erasures`] reads back.
+//!
 //! This module is not part of `support`: a test binary declares it with
 //! `#[path]`, and its crate then needs `tracing`, `opentelemetry` with
 //! `metrics`, and `opentelemetry_sdk` with `metrics` and `testing`.
@@ -14,7 +17,7 @@
 #![allow(dead_code)] // Each test binary uses a different part.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -22,6 +25,7 @@ use gnomon::telemetry::{DEPENDENCY_TARGETS, admits};
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
@@ -44,6 +48,12 @@ pub const FIELDS: &[&str] = &[
     "input_tokens",
     "output_tokens",
     "cost_usd",
+    // What an Erasure removed, and what it worked out again.
+    "erased_episodes",
+    "erased_nodes",
+    "erased_edges",
+    "recomputed_nodes",
+    "recomputed_edges",
     // The model and the build.
     "model",
     // A model attempt's span, under OpenTelemetry's GenAI names where there
@@ -128,6 +138,24 @@ impl Emitted {
     }
 }
 
+/// The target of the event of an Erasure.
+pub const ERASURE_TARGET: &str = "gnomon::erasure";
+
+/// The values of one event of an Erasure, by field name.
+pub type Erasure = BTreeMap<&'static str, String>;
+
+struct Values(Erasure);
+
+impl Visit for Values {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name(), value.to_owned());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name(), format!("{value:?}"));
+    }
+}
+
 /// The events and spans, as the subscriber that collects them. A clone
 /// collects into the same place.
 #[derive(Clone)]
@@ -136,6 +164,7 @@ pub struct Traces {
     dependencies: &'static [(&'static str, Level)],
     emitted: Arc<Mutex<BTreeSet<Emitted>>>,
     spans: Arc<AtomicU64>,
+    erasures: Arc<Mutex<Vec<Erasure>>>,
 }
 
 impl Traces {
@@ -165,6 +194,11 @@ impl Subscriber for Traces {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
     fn event(&self, event: &Event<'_>) {
         self.keep(Kind::Event, event.metadata());
+        if event.metadata().target() == ERASURE_TARGET {
+            let mut values = Values(Erasure::new());
+            event.record(&mut values);
+            self.erasures.lock().unwrap().push(values.0);
+        }
     }
     fn enter(&self, _: &Id) {}
     fn exit(&self, _: &Id) {}
@@ -193,6 +227,7 @@ impl Capture {
                 dependencies,
                 emitted: Arc::default(),
                 spans: Arc::default(),
+                erasures: Arc::default(),
             },
             meters: SdkMeterProvider::builder()
                 .with_periodic_exporter(metrics.clone())
@@ -220,6 +255,18 @@ impl Capture {
 
     pub fn meters(&self) -> &SdkMeterProvider {
         &self.meters
+    }
+
+    /// The events of an Erasure captured so far that name `tenant`, in the
+    /// order they were emitted. A test reads by a Tenant of its own, so that
+    /// it sees none of the tests running beside it.
+    pub fn erasures(&self, tenant: &str) -> Vec<Erasure> {
+        let erasures = self.traces.erasures.lock().unwrap();
+        erasures
+            .iter()
+            .filter(|e| e.get("tenant").is_some_and(|t| t == tenant))
+            .cloned()
+            .collect()
     }
 
     /// Everything captured so far.

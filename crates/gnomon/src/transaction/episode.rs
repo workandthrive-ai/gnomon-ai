@@ -1,11 +1,14 @@
 //! Episodes: recording, reading, Episode Retraction and Erasure.
 
+use std::time::Instant;
+
 use jiff::Timestamp;
 
 use tokio_postgres::types::Type;
 
 use super::Transaction;
 use super::columns::{ColumnSource, Columns, only_row, scalar};
+use super::erasure::Erased;
 use crate::{
     EdgeId, Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
     NewEpisode, NodeId, Scope, TenantId, VersionId,
@@ -106,22 +109,30 @@ impl Transaction {
     /// As [`Caller::erase_episode`](crate::Caller::erase_episode), in this
     /// transaction.
     pub async fn erase_episode(&mut self, episode: EpisodeId) -> Result<EpisodeErasure, Error> {
-        self.under_long_statement_timeout(async |tx| {
-            let call = tx.call();
-            let rows = tx
-                .query(
-                    &format!(
-                        "select {} from gnomon.erase_episode($1, $2)",
-                        ERASURE.join(", ")
-                    ),
-                    &[(&tx.tenant.0, Type::UUID), (&episode.0, Type::UUID)],
-                )
-                .await?;
-            let row = only_row(&rows, "gnomon.erase_episode")?;
-            let erasure = erasure(&Columns::new(row, 0, &ERASURE, "gnomon.erase_episode"))?;
-            tx.done(call, erasure)
-        })
-        .await
+        let started = Instant::now();
+        let erasure = self
+            .under_long_statement_timeout(async |tx| {
+                let call = tx.call();
+                let rows = tx
+                    .query(
+                        &format!(
+                            "select {} from gnomon.erase_episode($1, $2)",
+                            ERASURE.join(", ")
+                        ),
+                        &[(&tx.tenant.0, Type::UUID), (&episode.0, Type::UUID)],
+                    )
+                    .await?;
+                let row = only_row(&rows, "gnomon.erase_episode")?;
+                let erasure = erasure(&Columns::new(row, 0, &ERASURE, "gnomon.erase_episode"))?;
+                tx.done(call, erasure)
+            })
+            .await?;
+        self.erased.push(Erased::episode(
+            crate::api::ERASE_EPISODE,
+            started,
+            &erasure,
+        ));
+        Ok(erasure)
     }
 }
 
