@@ -53,7 +53,7 @@ The project asks eve's maintainers for a listing once the adapter is published a
 
 ## Consequences
 
-None of this is built.
+The HTTP clients, their release under gnomon's version number and the macOS builds with their smoke test are built. The adapters, their release workflow and their tests are not.
 
 - Each gnomon minor release is followed by a release of each adapter.
 - The server rejects a request field it does not know. A patch release that adds one needs the server upgraded before the client.

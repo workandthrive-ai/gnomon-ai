@@ -9,7 +9,7 @@ Report it privately through GitHub's private vulnerability reporting:
 
 Do not open a public issue, pull request or discussion about it. Include what you can of:
 
-- the version or commit, and the artifact: the Python or npm package, the server binary, the container image, or the Rust crate built from source;
+- the version or commit, and the artifact: the Python or npm package, an HTTP client, the server binary, the container image, or the Rust crate built from source;
 - the PostgreSQL version and host, such as Supabase, DigitalOcean or a self-managed server;
 - the steps or code that show the problem, and what a caller gains from it.
 
@@ -54,6 +54,6 @@ A database built from migration files that no `v*` tag has released gets no fixe
 
 ## How fixes are released
 
-A fix ships as a new release of every artifact at once: the wheels, the npm packages, the server binary and the image share one version (`docs/releasing.md`). The maintainer publishes a GitHub security advisory with the release. It names the affected versions and artifacts, and requests a CVE where one applies.
+A fix ships as a new release of every artifact at once: the wheels, the npm packages, the HTTP clients, the server binary and the image share one version (`docs/releasing.md`). The maintainer publishes a GitHub security advisory with the release. It names the affected versions and artifacts, and requests a CVE where one applies.
 
 A fix to the schema ships as a new migration file. A released migration file never changes (ADR-0006), so you apply the new file through your own migration chain as you applied the others, and the release notes name it. Until 1.0 each release accepts one schema version, so stop every binary of the older release before you apply it, then start the fixed release (README, Upgrading).

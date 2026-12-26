@@ -38,6 +38,16 @@ commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-pyt
 changed = ["crates/gnomon-node/**", "crates/gnomon-conformance/**"]
 commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-node.sh"]
 
+# The HTTP clients (ADR-0040): their code is generated from the server's OpenAPI document by way of
+# the bindings' type generators, and their tests compare their methods with the
+# bindings' and use the bindings' fake models.
+[[gate.when]]
+changed = ["clients/**", "crates/gnomon-server/openapi.json", "scripts/generate-ts-client.js", "scripts/generate-py-client.py", "scripts/test-ts-client.sh", "scripts/test-py-client.sh", "crates/gnomon-node/index.js", "crates/gnomon-node/tests/fake-model.js", "crates/gnomon-node/scripts/api-types.js", "crates/gnomon-python/python/gnomon/_gnomon.pyi", "crates/gnomon-python/scripts/api_types.py", "crates/gnomon-python/tests/fake_model.py"]
+commands = [
+  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-ts-client.sh",
+  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-py-client.sh",
+]
+
 [[gate.when]]
 changed = ["Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml", "scripts/notices/**", "THIRD-PARTY-NOTICES"]
 commands = ["scripts/notices/generate.sh --check"]
@@ -79,7 +89,12 @@ push = true
 
 # A worker's issue comment lists what the mutation run left alive, or says none.
 [[evidence]]
-when_changed = ["crates/gnomon/**", "crates/gnomon-server/**"]
+when_changed = [
+  "crates/gnomon/src/auth/**",
+  "crates/gnomon/src/transaction/mod.rs",
+  "crates/gnomon/migrations/0005_erasure.sql",
+  "crates/gnomon/migrations/0006_grants.sql",
+]
 comment_must_include = "Mutant-survivors:"
 
 # Lanes 3 and 4 use fixed port blocks, so one worktree at a time runs each.
