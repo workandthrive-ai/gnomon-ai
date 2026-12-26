@@ -25,7 +25,9 @@ use crate::{CommunityId, EdgeId, NodeId, VersionId};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Gap {
-    /// An Edge Version, open or closed, with no Sentence.
+    /// An Edge Version, open or closed, with no Sentence, of an Edge whose two
+    /// Nodes the caller sees. A caller who does not see both cannot read the
+    /// Version to state what it says, so neither listing gives it (ADR-0057).
     Sentence {
         /// The Edge Version's ID.
         version: VersionId,
