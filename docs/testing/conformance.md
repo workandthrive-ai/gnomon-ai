@@ -57,7 +57,9 @@ that ran over MCP and not as setup, so a new tool cannot ship untested on MCP.
 `crates/gnomon/tests/support/telemetry.rs` defines the field names and metric labels that Telemetry
 may carry (ADR-0051), and captures in memory the events, spans and metric attributes that gnomon
 emits. A name outside the list fails the test. The capture reads names only, never values. It
-checks events and spans whose target or module is gnomon's, not those of a dependency.
+checks events and spans whose target or module is gnomon's, and those of a dependency target that
+`gnomon::telemetry::DEPENDENCY_TARGETS` lets in, as the server's filter does. The list is empty, so
+the server drops every dependency's events.
 
 The Rust, HTTP and MCP runners check after every case, the token cases included, and after the
 isolation run. They add no case of their own. The server runs in the test process, so the capture

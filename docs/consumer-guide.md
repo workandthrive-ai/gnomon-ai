@@ -1,6 +1,6 @@
 # Using gnomon from an application
 
-This guide helps you pick the way your application reaches gnomon and use it safely. It assumes the schema is installed (see "Installing the schema" in the [README](../README.md#installing-the-schema)) and uses the words of the [glossary](../GLOSSARY.md): Tenant, Scope, Episode, Version and so on.
+This guide helps you pick the way your application reaches gnomon and use it safely. It assumes the schema is installed (see "Installing the schema" in the [README](../README.md#installing-the-schema)) and uses the words of the [glossary](../GLOSSARY.md): Tenant, Scope, Episode, Version and so on. To set up logs, traces and metrics, see [Observing gnomon](#observing-gnomon).
 
 ## The interfaces
 
@@ -269,10 +269,144 @@ Every failed call carries one of the stable error codes, such as `forbidden`, `t
 
 The message of an error is its public detail, which is safe to show to your own users. `database`, `invalid_connection`, `forbidden` and `conflict` get a fixed text, because the full text can name a host, a table or a value (ADR-0030). Every other code keeps its own text.
 
-In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users.
+In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users. [Observing gnomon](#observing-gnomon) covers what to log and count.
 
 A call that reaches the statement timeout, the long statement timeout or the idle timeout ([Connections and the pool](#connections-and-the-pool)) fails with `database`, and the transaction that reached it saves nothing. `private_detail` says which limit it was, and a Rust caller gets `Error::Timeout`, which names it. With `idle_in_transaction_timeout` at 0, a session that the login role's own idle timeout ends usually fails with `unavailable` instead, as a lost connection does.
 
 Only the server's Surfaces raise the codes `unauthenticated` and `rate_limited`, so an in-process client never sees them. The Python package keeps `UnauthenticatedError` and `RateLimitedError` so that every code has a class.
 
 A call that conflicts with a concurrent transaction fails with `conflict` (HTTP 409). The Store runs a single call again, up to 8 times, before it returns `conflict`, so a call that returns it has lost each time. Run the call again. An Erasure and a write, or two writes, that share a stored text can deadlock on its full vector and cause this, and PostgreSQL rolls one back in full (ADR-0007, #131). Two Erasures do not, because one waits for the other at the erasure count of the text's Scope (ADR-0054). By reading, no erased value is left. A Rust caller that holds a Store transaction gets `conflict` from the transaction and must run the whole transaction again. A caller of raw SQL gets the deadlock error, SQLSTATE 40P01, and must do the same.
+
+## Observing gnomon
+
+Telemetry is what gnomon sends out of a call besides its response: logs, spans, metrics and events. This section says what it holds, how to collect it, and what it leaves to your application.
+
+### The rule for Telemetry
+
+Telemetry carries only fields on an allowlist ([ADR-0051](adr/0051-telemetry-carries-only-fields-on-an-allowlist-and-erasure-does-not-reach-it.md)). The list is [`FIELDS`](../crates/gnomon/tests/support/telemetry.rs), and a test fails on any field of an event or span that is not on it.
+
+- It holds no Episode text or recalled text, no token or claim, no model API key, and no text of a database or model error. An error is named by its code and, from the database, its SQLSTATE.
+- It holds no name you chose, such as a Scope, Speaker, Conversation or Kind name, and no `sub`. A Scope such as `user:<sub>` can identify a person.
+- It does hold the Tenant ID and the IDs gnomon generates, such as an Episode's. You can join one to its row in Postgres, under row-level security. To trace by Scope, put the Scope in your application's own spans.
+
+The rule covers what gnomon emits. It does not cover what your application logs.
+
+### Logs and traces from the server
+
+`gnomon serve` and `gnomon mcp` write the log to standard error, filtered by `RUST_LOG` (default `info`).
+
+The server drops every event and span of a library it uses, and `RUST_LOG` cannot let one back in, because a library can log what a client or a database chose. So you will not see, for example, a warning from the MCP library that it refused a request's `Host` header.
+
+These are the main lines, with the fields of each.
+
+| Message | Level | Fields | Means |
+|---|---|---|---|
+| `stage usage` | info | `episode`, `stage`, `model`, `calls`, `input_tokens`, `output_tokens`, `cost_usd` | What one stage attempt used of one model |
+| `a call failed` | warn or error | `code`, `sqlstate` | A call on the HTTP API or MCP failed with `database`, `invalid_connection`, `forbidden` or `conflict`. Other codes are not logged |
+| `a call was refused` | info | `reason`, `route`, `operation` | gnomon did not accept the caller's token, or could not check it |
+| `a call ended at the request deadline` | warn | `operation`, `deadline` | `server.request_deadline_seconds` passed |
+| `the queue call failed` | warn | `code`, `sqlstate` | The queue worker's call failed, and it runs again |
+| `a Valid-time bound disagrees with its precision, so it is stored as unknown` | warn | `episode`, `bound`, `precision`, `value_length`, `reason` | A model's reply held a date that could not be used |
+| `the traces could not be exported` | warn | none | A batch of spans did not reach the collector |
+
+To export traces, set `server.otlp`:
+
+```toml
+[server.otlp]
+endpoint = "http://collector:4318"
+```
+
+`gnomon serve` then sends spans over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces`, under the service name `gnomon`. The released container image is built with this. A build from source needs `--features otlp`. `gnomon mcp` exports nothing. An `http` endpoint sends the spans unencrypted, so use one only on a network you trust.
+
+- Each HTTP API request runs in a span named `request` with its `operation`. The events of that call are exported with it.
+- MCP calls and the queue worker have no span yet, so their events are in the log only.
+- The server does not read `traceparent` yet, so its spans do not join your caller's trace.
+- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the `request` spans and the usage events are dropped from both.
+
+### Metrics and Prometheus
+
+gnomon sends no metrics yet, and it has no scrape route: there is no `/metrics` for Prometheus to read. Prometheus can take metrics over OTLP, the protocol gnomon exports over, so your application can send it the timings [below](#in-your-own-process) in one of these two ways.
+
+- **Its OTLP receiver.** Start Prometheus with `--web.enable-otlp-receiver`. It then takes OTLP/HTTP metrics at `/api/v1/otlp/v1/metrics`. The receiver is off by default because it accepts writes without authentication unless you add it, so keep it off public networks. It takes metrics only, so do not point `server.otlp.endpoint` at it: the server sends traces, and they would fail to export.
+- **An OpenTelemetry Collector.** The Collector receives OTLP and sends each signal on. Point `server.otlp.endpoint` at it, and let it send metrics to Prometheus's receiver:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  otlphttp/traces:
+    endpoint: https://traces.example.com:4318 # your trace backend
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlphttp/traces]
+    metrics:
+      receivers: [otlp]
+      exporters: [otlphttp/prometheus]
+```
+
+### In your own process
+
+The Python and Node packages set up no tracing subscriber, so gnomon's events and spans go nowhere in them. Take what you need from each call's result, and time calls yourself.
+
+- **Errors.** An exception carries its `code`, which is safe to count. Its full text is on `private_detail` ([Errors](#errors)). Log that on purpose, knowing that it can name a host, a table or a value and that your log is outside Erasure.
+- **Usage.** `maintain` returns `usage`, by model, and lists the codes of what failed in `failures` and `failed_permanently`. `add_episode` returns each stage's `status` with no Usage or error code, and `context` returns no Usage.
+- **Stage records.** They hold the Usage of each stage and the code of its latest failure. Python and Node have no call that reads them. Query `gnomon.read_stage_records(tenant, episode)` and `gnomon.read_stage_usage(tenant, episode)` in SQL, as the caller's role with its claims.
+- **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work waits.
+
+```python
+import logging
+import time
+
+import gnomon
+
+log = logging.getLogger("memory")
+
+
+async def repair(caller: gnomon.Caller, scope: str):
+    start = time.monotonic()
+    outcome = "interrupted"  # what stays if the task is cancelled
+    try:
+        report = await caller.maintain(scope)
+        outcome = "ok"
+    except gnomon.GnomonError as error:
+        outcome = error.code
+        log.warning("maintain failed: %s: %s", error.code, error.private_detail)
+        raise
+    finally:
+        log.info("maintain outcome=%s seconds=%.3f", outcome, time.monotonic() - start)
+    for used in report["usage"]:
+        log.info(
+            "usage model=%s calls=%d input_tokens=%d output_tokens=%d cost_usd=%s",
+            used["model"],
+            used["calls"],
+            used["input_tokens"],
+            used["output_tokens"],
+            used["cost_usd"],
+        )
+    return report
+```
+
+A Rust application installs its own subscriber, which receives gnomon's events. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.
+
+### Erasure and retention
+
+An Erasure removes rows from the database, the stage records and Usage counts of an erased Episode among them. So a total you take from those tables drops when you erase. Keep your own totals if you must report what was spent.
+
+It does not reach Telemetry: a log or trace that already left gnomon keeps its Tenant ID and generated IDs, though afterwards they point at no row. It does not reach your application's own logs and traces either, nor WAL, backups and replicas (ADR-0024). gnomon has no call that purges any of these.
+
+So keep logs and traces for the shortest time that still lets you find a fault, such as 30 days, and set that in your log and trace stores. gnomon records nothing about who ran an Erasure, so log that in your application.
+
+### What stage rows cost
+
+An Episode gets one stage record for each stage it reaches: `graph`, `sentences` and, with an embedder configured, `embeddings`. Each stage also has one usage row for each model it called, and the `graph` stage can call more than one.
+
+Nothing prunes these rows. They live as long as their Episode, and only an Erasure removes them.
+
+Count about 200 bytes for a stage record with its index, and 350 bytes for a usage row with its two indexes. An Episode with three stages and one model each then holds about 1.7 kB of them, or 1.7 GB for a million Episodes. These figures are worked out from the column widths with a Scope name of about 40 characters. They are not measured, and leave out the dead rows that autovacuum has yet to reclaim.

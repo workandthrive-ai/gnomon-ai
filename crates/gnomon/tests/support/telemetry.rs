@@ -18,11 +18,12 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use gnomon::telemetry::{DEPENDENCY_TARGETS, admits};
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Metadata, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
 
 /// The names a field of an event or a span may have (ADR-0051). A name that
 /// is not here fails the tests: adding one changes the ADR's list too.
@@ -113,17 +114,12 @@ impl Emitted {
     }
 }
 
-/// Whether an event or a span is gnomon's, by its target or by the module
-/// that emits it: the driver, the HTTP stack and the container library log
-/// through tracing too.
-pub fn is_gnomons(target: &str, module_path: Option<&str>) -> bool {
-    target.starts_with("gnomon") || module_path.is_some_and(|m| m.starts_with("gnomon"))
-}
-
 /// The events and spans, as the subscriber that collects them. A clone
 /// collects into the same place.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Traces {
+    /// The dependency targets let in beside gnomon's own.
+    dependencies: &'static [(&'static str, Level)],
     emitted: Arc<Mutex<BTreeSet<Emitted>>>,
     spans: Arc<AtomicU64>,
 }
@@ -140,7 +136,12 @@ impl Traces {
 
 impl Subscriber for Traces {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        is_gnomons(metadata.target(), metadata.module_path())
+        admits(
+            self.dependencies,
+            metadata.target(),
+            metadata.module_path(),
+            *metadata.level(),
+        )
     }
     fn new_span(&self, span: &Attributes<'_>) -> Id {
         self.keep(Kind::Span, span.metadata());
@@ -166,9 +167,19 @@ impl Capture {
     /// A capture that sees only what is sent to it: its
     /// [`subscriber`](Self::subscriber) and its [`meters`](Self::meters).
     pub fn new() -> Capture {
+        Capture::admitting(DEPENDENCY_TARGETS)
+    }
+
+    /// As [`new`](Self::new), with `dependencies` as the dependency targets
+    /// let in, in place of the server's list.
+    pub fn admitting(dependencies: &'static [(&'static str, Level)]) -> Capture {
         let metrics = InMemoryMetricExporter::default();
         Capture {
-            traces: Traces::default(),
+            traces: Traces {
+                dependencies,
+                emitted: Arc::default(),
+                spans: Arc::default(),
+            },
             meters: SdkMeterProvider::builder()
                 .with_periodic_exporter(metrics.clone())
                 .build(),
