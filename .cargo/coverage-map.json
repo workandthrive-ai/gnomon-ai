@@ -711,6 +711,7 @@
       "crates/gnomon/tests/embed.rs",
       "crates/gnomon/tests/embedding_stage.rs",
       "crates/gnomon/tests/maintain.rs",
+      "crates/gnomon/tests/model_spans.rs",
       "crates/gnomon/tests/models.rs",
       "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/work_tenant.rs"
@@ -1946,6 +1947,7 @@
       "crates/gnomon/src/lib.rs",
       "crates/gnomon/tests/config.rs",
       "crates/gnomon/tests/context.rs",
+      "crates/gnomon/tests/model_spans.rs",
       "crates/gnomon/tests/models.rs",
       "crates/gnomon/tests/rerank.rs",
       "crates/gnomon/tests/work_tenant.rs"
@@ -5056,7 +5058,6 @@
     ],
     "gnomon.end_community": [
       "crates/gnomon/tests/communities.rs",
-      "crates/gnomon/tests/no_residue_pipeline.rs",
       "crates/gnomon/tests/scope_locks.rs",
       "crates/gnomon/tests/sql_boundary/main.rs",
       "crates/gnomon/tests/summaries.rs"
