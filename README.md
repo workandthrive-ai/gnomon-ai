@@ -15,11 +15,11 @@ The name fits on both counts. A gnomon tells the time by the shadow it casts, an
 
 ## Status
 
-The data model is in place, and so is the packaging of the Python package, the npm package, the server binary and its container image. No `v*` tag exists yet, so nothing is released. Until the first tag the schema's migration files may still be rewritten, and a database built from them has to be rebuilt at 0.1 ([Upgrading](#upgrading)).
+The data model is in place, and so is the packaging of the Python package, the npm package, the two HTTP clients, the server binary and its container image. No `v*` tag exists yet, so nothing is released. Until the first tag the schema's migration files may still be rewritten, and a database built from them has to be rebuilt at 0.1 ([Upgrading](#upgrading)).
 
 ## Using gnomon
 
-An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings.
+An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings. An application that calls the server over HTTP can use `gnomon-ai-client`, in TypeScript ([`clients/typescript`](clients/typescript)) or Python ([`clients/python`](clients/python)). Upgrade the server before the client: the server refuses a request field it does not know.
 
 ## Installing the schema
 
@@ -381,4 +381,4 @@ Report a vulnerability privately, as `SECURITY.md` describes. It also says which
 
 ## Licence
 
-gnomon is copyright 2026 Matt Gordon and licensed under the Apache License, Version 2.0, in `LICENSE`. The licences of the third-party code compiled into its artifacts are in `THIRD-PARTY-NOTICES`. Every wheel, npm package, container image and GitHub release carries a copy of both.
+gnomon is copyright 2026 Matt Gordon and licensed under the Apache License, Version 2.0, in `LICENSE`. The licences of the third-party code compiled into its artifacts are in `THIRD-PARTY-NOTICES`. The wheels, npm packages, container image and GitHub release of a gnomon version each carry a copy of both. The two HTTP clients, `gnomon-ai-client`, compile no third-party code in, so they carry `LICENSE` alone.

@@ -34,11 +34,48 @@ Beyond the calls, the bindings and the server differ in what they trust and what
   - It ends a call of an Operation with no bound of its own after `server.request_deadline_seconds`, 60 by default, with `unavailable`, and rolls back what the call had not committed.
 - A server that takes traffic from outside its host sits behind a TLS-terminating proxy that you run. The proxy owns TLS and the limits per client (README, Running the server).
 
+## The HTTP clients
+
+Each client is generated from the server's OpenAPI document. Both release under gnomon's version number, so one version names one API.
+
+Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.
+
+### TypeScript
+
+`gnomon-ai-client` on npm, in [`clients/typescript`](../clients/typescript/README.md), calls the HTTP API from TypeScript or JavaScript. Its methods have the names of the npm package's: `addEpisode`, `search`, `context`, `runQueue` and the rest.
+
+```ts
+import { Client } from 'gnomon-ai-client'
+
+const client = new Client({ baseUrl: 'https://gnomon.internal.example' })
+const caller = client.asUser(accessToken)
+const found = await caller.context({ query: 'billing', max_tokens: 500 }, { signal: AbortSignal.timeout(3000) })
+```
+
+### Python
+
+`gnomon-ai-client` on PyPI, imported as `gnomon_client` and kept in [`clients/python`](../clients/python/README.md), calls the HTTP API from Python 3.12 or later. Its methods have the names and arguments of the `gnomon` package's, each with a `_sync` twin.
+
+```python
+import asyncio
+
+from gnomon_client import Client
+
+client = Client("https://gnomon.internal.example")  # once, at module scope
+
+
+async def billing(access_token: str) -> str:
+    async with asyncio.timeout(3):
+        found = await client.as_user(access_token).context("billing", max_tokens=500)
+    return found["text"]
+```
+
 ## Where each interface runs
 
 The bindings are native modules. They load where the host runs a normal Python or Node process on a platform the packages are built for:
 
 - Linux on x86_64 and arm64, with glibc 2.28 or later (manylinux_2_28) or with musl (musllinux_1_2, such as Alpine)
+- macOS 11 or later on Apple silicon (arm64), for local development. The server binary is Linux only
 
 The Python package needs Python 3.12 or later. The npm package needs Node 24 or later.
 
