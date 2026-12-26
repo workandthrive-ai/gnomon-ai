@@ -91,7 +91,9 @@ impl Failure {
     /// fail the same way. It holds no text a model or an Episode wrote.
     pub(super) fn record(&self) -> (StageError, bool) {
         let (code, status, permanent) = match self {
-            Failure::Model(ModelError::Network { .. }) => ("model.network", None, false),
+            Failure::Model(ModelError::Network { .. } | ModelError::Timeout { .. }) => {
+                ("model.network", None, false)
+            }
             Failure::Model(ModelError::Status { status, .. }) => {
                 ("model.status", Some(i32::from(*status)), false)
             }
@@ -101,7 +103,9 @@ impl Failure {
             Failure::Model(ModelError::UnexpectedResponse(_)) => {
                 ("model.unexpected_response", None, false)
             }
-            Failure::Embed(EmbedError::Network { .. }) => ("embedder.network", None, false),
+            Failure::Embed(EmbedError::Network { .. } | EmbedError::Timeout { .. }) => {
+                ("embedder.network", None, false)
+            }
             Failure::Embed(EmbedError::Status { status, .. }) => {
                 ("embedder.status", Some(i32::from(*status)), false)
             }

@@ -13,6 +13,7 @@
 #![allow(dead_code)] // Each test binary uses a different part.
 #![allow(clippy::unwrap_used)]
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 
@@ -20,11 +21,14 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-/// One span: its name and every value set on it, when it opened and after.
+/// One span: its name, the span it opened in, and every value set on it,
+/// when it opened and after.
 #[derive(Debug, Clone)]
 pub struct Span {
     pub name: &'static str,
     pub target: String,
+    /// The name of the span it is a child of.
+    pub parent: Option<&'static str>,
     thread: ThreadId,
     values: Vec<(&'static str, String)>,
 }
@@ -69,22 +73,42 @@ impl Subscriber for Spans {
         let mut span = Span {
             name: attributes.metadata().name(),
             target: attributes.metadata().target().to_owned(),
+            parent: None,
             thread: std::thread::current().id(),
             values: Vec::new(),
         };
         attributes.record(&mut span);
         let mut spans = self.0.lock().unwrap();
+        let parent = match attributes.parent() {
+            Some(id) => Some(id.clone()),
+            None if attributes.is_contextual() => ENTERED.with_borrow(|e| e.last().cloned()),
+            None => None,
+        };
+        span.parent = parent.map(|id| spans[index(&id)].name);
         spans.push(span);
         Id::from_u64(spans.len() as u64)
     }
     fn record(&self, id: &Id, values: &Record<'_>) {
-        let index = usize::try_from(id.into_u64()).unwrap() - 1;
-        values.record(&mut self.0.lock().unwrap()[index]);
+        values.record(&mut self.0.lock().unwrap()[index(id)]);
     }
     fn record_follows_from(&self, _: &Id, _: &Id) {}
     fn event(&self, _: &Event<'_>) {}
-    fn enter(&self, _: &Id) {}
-    fn exit(&self, _: &Id) {}
+    fn enter(&self, id: &Id) {
+        ENTERED.with_borrow_mut(|entered| entered.push(id.clone()));
+    }
+    fn exit(&self, _: &Id) {
+        ENTERED.with_borrow_mut(Vec::pop);
+    }
+}
+
+thread_local! {
+    /// The spans this thread is in, the innermost last.
+    static ENTERED: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where the span `id` is kept.
+fn index(id: &Id) -> usize {
+    usize::try_from(id.into_u64()).unwrap() - 1
 }
 
 /// The spans opened on the calling thread since it last took them. The first
@@ -117,10 +141,12 @@ fn retired() -> ThreadId {
     })
 }
 
-/// The one span of the calls since [`take`], which must be named `operation`.
+/// The one Operation span of the calls since [`take`], which must be named
+/// `operation`.
 #[track_caller]
 pub fn one(operation: &str) -> Span {
     let mut spans = take();
+    spans.retain(|span| span.target == "gnomon::operation");
     assert_eq!(spans.len(), 1, "one span for {operation}: {spans:#?}");
     let span = spans.remove(0);
     assert_eq!(span.name, operation, "{span:?}");

@@ -80,12 +80,32 @@ pub type RerankFuture<'a> =
 /// A reranker. A consumer may implement it in place of the built-in
 /// adapters.
 pub trait Reranker: Send + Sync {
+    /// The model's name, as an attempt's span has it (ADR-0051). It is the
+    /// configured name of a built-in adapter.
+    fn model_name(&self) -> String {
+        "reranker".to_owned()
+    }
+
+    /// The API format of the model, as an attempt's span names it
+    /// (`gen_ai.provider.name`).
+    fn provider_name(&self) -> &'static str {
+        "_OTHER"
+    }
+
     /// Ranks `documents` against `query`. The result holds each document
     /// once, the most relevant first, and none when `documents` is empty.
     fn rerank<'a>(&'a self, query: &'a str, documents: &'a [String]) -> RerankFuture<'a>;
 }
 
 impl<R: Reranker + ?Sized> Reranker for Arc<R> {
+    fn model_name(&self) -> String {
+        (**self).model_name()
+    }
+
+    fn provider_name(&self) -> &'static str {
+        (**self).provider_name()
+    }
+
     fn rerank<'a>(&'a self, query: &'a str, documents: &'a [String]) -> RerankFuture<'a> {
         (**self).rerank(query, documents)
     }
@@ -125,6 +145,14 @@ impl<R> Limited<R> {
 }
 
 impl<R: Reranker> Reranker for Limited<R> {
+    fn model_name(&self) -> String {
+        self.inner.model_name()
+    }
+
+    fn provider_name(&self) -> &'static str {
+        self.inner.provider_name()
+    }
+
     fn rerank<'a>(&'a self, query: &'a str, documents: &'a [String]) -> RerankFuture<'a> {
         Box::pin(async move {
             let Limits {
@@ -172,25 +200,33 @@ pub(crate) trait RerankApi: Send + Sync {
 /// A [`Reranker`] that calls a [`RerankApi`] over HTTP.
 pub(crate) struct HttpReranker<A> {
     pub api: A,
+    /// The configured model, when one is.
+    pub model: Option<String>,
+    pub provider: &'static str,
     pub http: Http,
 }
 
 impl<A: RerankApi> Reranker for HttpReranker<A> {
+    fn model_name(&self) -> String {
+        self.model.clone().unwrap_or_else(|| "reranker".to_owned())
+    }
+
+    fn provider_name(&self) -> &'static str {
+        self.provider
+    }
+
     fn rerank<'a>(&'a self, query: &'a str, documents: &'a [String]) -> RerankFuture<'a> {
         Box::pin(async move {
             if documents.is_empty() {
                 return Ok(Vec::new());
             }
             let post = self.http.post(self.api.request(query, documents));
-            let network = |e| HttpError::Network {
-                reason: http::network_reason(e),
-            };
-            let response = post.send().await.map_err(network)?;
+            let response = post.send().await.map_err(http::unreached)?;
             let status = response.status().as_u16();
             let asked = http::retry_after(response.headers());
             let body = http::json_body(response, http::RESPONSE_CAP)
                 .await
-                .map_err(network)?
+                .map_err(http::unreached)?
                 .ok_or(HttpError::UnexpectedResponse(http::TOO_LARGE))?;
             let mut ranked = self
                 .api
@@ -250,18 +286,26 @@ pub(crate) fn reranker_with_http(
     let inner: Arc<dyn Reranker> = match config.adapter {
         RerankAdapter::Cohere => Arc::new(HttpReranker {
             api: vendors::Cohere::new(url, model()?, key).map_err(|_| bad_key())?,
+            model: config.model.clone(),
+            provider: "cohere",
             http,
         }),
         RerankAdapter::Voyage => Arc::new(HttpReranker {
             api: vendors::Voyage::new(url, model()?, key).map_err(|_| bad_key())?,
+            model: config.model.clone(),
+            provider: "voyage",
             http,
         }),
         RerankAdapter::Jina | RerankAdapter::Vllm => Arc::new(HttpReranker {
             api: vendors::Jina::new(url, model()?, key).map_err(|_| bad_key())?,
+            model: config.model.clone(),
+            provider: "jina",
             http,
         }),
         RerankAdapter::Tei => Arc::new(HttpReranker {
             api: vendors::Tei::new(url, key).map_err(|_| bad_key())?,
+            model: config.model.clone(),
+            provider: "tei",
             http,
         }),
     };
@@ -277,6 +321,36 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[test]
+    fn a_configured_reranker_names_its_model_and_its_api_format_through_its_wrappers() {
+        for (adapter, model, named, provider) in [
+            ("cohere", Some("rank-1"), "rank-1", "cohere"),
+            ("voyage", Some("rank-1"), "rank-1", "voyage"),
+            ("jina", Some("rank-1"), "rank-1", "jina"),
+            ("vllm", Some("rank-1"), "rank-1", "jina"),
+            ("tei", None, "reranker", "tei"),
+        ] {
+            let mut config = serde_json::json!({
+                "adapter": adapter,
+                "base_url": "https://example.com/v1/",
+                "max_documents": 2,
+                "max_input_tokens": 100
+            });
+            if let Some(model) = model {
+                config["model"] = model.into();
+            }
+            let config = serde_json::json!({"models": {"reranker": config}});
+            let config = crate::config::Config::from_value(config, []).unwrap();
+
+            // `Limited` around the adapter's own `Arc`, in an `Arc`.
+            let built = reranker(&config.models.reranker.unwrap(), |_| None).unwrap();
+            let built = Arc::new(built);
+
+            assert_eq!(built.model_name(), named, "{adapter}");
+            assert_eq!(built.provider_name(), provider, "{adapter}");
+        }
+    }
 
     /// A reranker that scores a document by its length, and keeps each call.
     #[derive(Default)]

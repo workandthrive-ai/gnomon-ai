@@ -37,6 +37,7 @@ use serde_json::{Map, Value};
 use super::format::{Format, Formatter};
 use super::{Pipeline, PipelineError};
 use crate::embed::InputKind;
+use crate::model::attempt::{Model, Task, attempt};
 use crate::model::for_tenant;
 use crate::{
     AsOf, Bound, Community, DIFFERENT_FROM_KIND, Direction, EdgeVersion, Error, NodeId,
@@ -636,7 +637,11 @@ impl Pipeline {
             let texts = [request.query.clone()];
             // The call itself runs inside `for_tenant`, so an embedder or a
             // reranker that reads the Tenant before its future starts sees it.
-            let embed = async { embedder.embed(&texts, InputKind::Query).await };
+            let model = Model::of_embedder(embedder.as_ref());
+            let embed = async {
+                let call = embedder.embed(&texts, InputKind::Query);
+                attempt(Task::Embeddings, &model, 1, call).await
+            };
             if let Ok(mut done) = for_tenant(share, embed).await
                 && done.vectors.len() == 1
             {
@@ -660,7 +665,11 @@ impl Pipeline {
         let mut reranked = false;
         if let (Some(reranker), true) = (&self.reranker, candidates.len() > 1) {
             let texts: Vec<String> = candidates.iter().map(|c| c.text.clone()).collect();
-            let rerank = async { reranker.rerank(&request.query, &texts).await };
+            let model = Model::of_reranker(reranker.as_ref());
+            let rerank = async {
+                let call = reranker.rerank(&request.query, &texts);
+                attempt(Task::Rerank, &model, 1, call).await
+            };
             if let Ok(ranked) = for_tenant(share, rerank).await {
                 order = reordered(&ranked, candidates.len());
                 reranked = true;

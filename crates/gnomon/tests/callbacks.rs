@@ -338,7 +338,7 @@ async fn a_model_callback_that_never_returns_is_cut_off_at_its_deadline() {
 
     assert_eq!(
         failed,
-        Err(ModelError::Network {
+        Err(ModelError::Timeout {
             reason: "the callback did not return within its deadline of 5000 ms".into()
         })
     );
@@ -353,7 +353,7 @@ async fn a_model_callback_cut_off_is_retried_within_the_budget() {
         .call::<Value>(Call::EdgeExtraction, request())
         .await;
 
-    assert!(matches!(failed, Err(ModelError::Network { .. })));
+    assert!(matches!(failed, Err(ModelError::Timeout { .. })));
     let waited = started.elapsed() - DEADLINE * 2;
     assert!(
         waited <= Duration::from_secs(1) + Duration::from_millis(10),
@@ -462,7 +462,7 @@ async fn an_embedder_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
     let failed = embedder(stuck()).embed(&texts, InputKind::Query).await;
     assert_eq!(
         failed,
-        Err(HttpError::Network {
+        Err(HttpError::Timeout {
             reason: "the callback did not return within its deadline of 5000 ms".into()
         })
     );
@@ -531,7 +531,7 @@ async fn a_reranker_callback_error_is_typed_and_a_stuck_one_is_cut_off() {
     let failed = reranker(stuck()).rerank("q", &documents).await;
     assert!(matches!(
         failed,
-        Err(RerankError::Http(HttpError::Network { .. }))
+        Err(RerankError::Http(HttpError::Timeout { .. }))
     ));
     assert_eq!(started.elapsed(), DEADLINE);
 }

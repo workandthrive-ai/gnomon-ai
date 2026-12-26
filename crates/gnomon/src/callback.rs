@@ -23,7 +23,7 @@
 //!
 //! Every call runs under a deadline ([`DEFAULT_DEADLINE`] unless the binding
 //! sets another). A callback that has not returned by then is cut off with a
-//! network error. Neither binding can stop the function itself: the
+//! timeout, which is transient. Neither binding can stop the function itself: the
 //! Pipeline drops the call and goes on, and the function runs to its end in
 //! its own language with its result unread.
 
@@ -138,11 +138,12 @@ fn model_error(failure: Failure) -> ModelError {
         },
         Failure::Raised(CallbackError::NotJson) => ModelError::UnexpectedResponse(NOT_JSON),
         Failure::Shape(what) => ModelError::UnexpectedResponse(what),
-        f @ (Failure::Raised(CallbackError::Raised(_)) | Failure::Deadline(_)) => {
-            ModelError::Network {
-                reason: network(&f),
-            }
-        }
+        f @ Failure::Raised(CallbackError::Raised(_)) => ModelError::Network {
+            reason: network(&f),
+        },
+        f @ Failure::Deadline(_) => ModelError::Timeout {
+            reason: network(&f),
+        },
     }
 }
 
@@ -159,11 +160,12 @@ fn http_error(failure: Failure) -> HttpError {
         }
         Failure::Raised(CallbackError::NotJson) => HttpError::UnexpectedResponse(NOT_JSON),
         Failure::Shape(what) => HttpError::UnexpectedResponse(what),
-        f @ (Failure::Raised(CallbackError::Raised(_)) | Failure::Deadline(_)) => {
-            HttpError::Network {
-                reason: network(&f),
-            }
-        }
+        f @ Failure::Raised(CallbackError::Raised(_)) => HttpError::Network {
+            reason: network(&f),
+        },
+        f @ Failure::Deadline(_) => HttpError::Timeout {
+            reason: network(&f),
+        },
     }
 }
 

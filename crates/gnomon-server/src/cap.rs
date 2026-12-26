@@ -195,6 +195,10 @@ impl Embedder for Capped<dyn Embedder> {
         self.inner.model_name()
     }
 
+    fn provider_name(&self) -> &'static str {
+        self.inner.provider_name()
+    }
+
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
         Box::pin(async move {
             let _slot = self.slots.acquire().await;
@@ -204,6 +208,14 @@ impl Embedder for Capped<dyn Embedder> {
 }
 
 impl Reranker for Capped<dyn Reranker> {
+    fn model_name(&self) -> String {
+        self.inner.model_name()
+    }
+
+    fn provider_name(&self) -> &'static str {
+        self.inner.provider_name()
+    }
+
     fn rerank<'a>(&'a self, query: &'a str, documents: &'a [String]) -> RerankFuture<'a> {
         Box::pin(async move {
             let _slot = self.slots.acquire().await;
@@ -226,6 +238,46 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+
+    /// The span of an attempt names the model the cap stands in front of.
+    #[test]
+    fn a_capped_embedder_and_reranker_name_the_model_they_cap() {
+        struct Named;
+        impl Embedder for Named {
+            fn max_batch(&self) -> usize {
+                1
+            }
+            fn model_name(&self) -> String {
+                "embed-1".to_owned()
+            }
+            fn provider_name(&self) -> &'static str {
+                "openai"
+            }
+            fn embed<'a>(&'a self, _: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+                unreachable!("no call is made")
+            }
+        }
+        impl Reranker for Named {
+            fn model_name(&self) -> String {
+                "rank-1".to_owned()
+            }
+            fn provider_name(&self) -> &'static str {
+                "cohere"
+            }
+            fn rerank<'a>(&'a self, _: &'a str, _: &'a [String]) -> RerankFuture<'a> {
+                unreachable!("no call is made")
+            }
+        }
+        let cap = CallCap::new(1, 1);
+
+        let embedder = cap.embedder(Arc::new(Named));
+        let reranker = cap.reranker(Arc::new(Named));
+
+        assert_eq!(embedder.model_name(), "embed-1");
+        assert_eq!(embedder.provider_name(), "openai");
+        assert_eq!(reranker.model_name(), "rank-1");
+        assert_eq!(reranker.provider_name(), "cohere");
+    }
 
     /// Counts the calls in flight and the most there ever were.
     #[derive(Default)]

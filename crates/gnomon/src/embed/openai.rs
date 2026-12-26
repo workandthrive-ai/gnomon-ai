@@ -211,20 +211,21 @@ impl Embedder for OpenAiEmbedder {
         self.model.clone()
     }
 
+    fn provider_name(&self) -> &'static str {
+        "openai"
+    }
+
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
         Box::pin(async move {
             let mut out = Embedded::default();
             for chunk in texts.chunks(self.limits.max_batch.max(1)) {
                 let post = self.http.post(self.request(chunk, kind));
-                let network = |e| EmbedError::Network {
-                    reason: http::network_reason(e),
-                };
-                let response = post.send().await.map_err(network)?;
+                let response = post.send().await.map_err(http::unreached)?;
                 let status = response.status().as_u16();
                 let asked = http::retry_after(response.headers());
                 let body = http::json_body(response, self.response_cap())
                     .await
-                    .map_err(network)?
+                    .map_err(http::unreached)?
                     .ok_or(EmbedError::UnexpectedResponse(http::TOO_LARGE))?;
                 let part = self
                     .parse(status, &body, chunk.len())

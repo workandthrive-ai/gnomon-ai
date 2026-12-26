@@ -29,7 +29,7 @@
 
 mod operations;
 mod pipeline;
-mod span;
+pub(crate) mod span;
 mod store;
 
 pub use operations::*;

@@ -628,7 +628,14 @@ async fn every_attribute_of_an_exported_span_and_its_events_is_listed() {
             .map(|v| String::from_utf8(v.to_vec()).unwrap())
             .collect()
     };
-    assert!(read(&[1, 2, 2, 5]).contains("add_episode"));
+    let names = read(&[1, 2, 2, 5]);
+    assert!(names.contains("add_episode"));
+    // A model attempt's span is exported under its GenAI name (#497), and
+    // the fields that say so are no attributes of it.
+    assert!(
+        names.iter().any(|name| name.starts_with("chat ")),
+        "{names:?}"
+    );
     assert!(read(&[1, 2, 2, 11, 2]).contains("stage usage"));
     let (span, event) = (read(&[1, 2, 2, 9, 1]), read(&[1, 2, 2, 11, 3, 1]));
     assert!(span.contains("outcome"), "{span:?}");

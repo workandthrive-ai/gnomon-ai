@@ -85,6 +85,16 @@ tokio::task_local! {
     /// starts no task (ADR-0016), and a transaction begun in a task of its
     /// own names none here.
     static RAN_IN: Arc<OnceLock<TenantId>>;
+
+    /// When whoever runs the Operation will drop it.
+    static CUT_OFF: Option<Instant>;
+}
+
+/// When the running Operation will be dropped ([`Caller::cut_off_at`]), for
+/// what it drops with it. `None` outside an Operation and for one with no
+/// such time.
+pub(crate) fn cut_off() -> Option<Instant> {
+    CUT_OFF.try_with(|cut_off| *cut_off).ok().flatten()
 }
 
 /// Tells the running Operation's span which Tenant a transaction of the call
@@ -159,6 +169,7 @@ pub(super) async fn traced<T>(
     call: impl Future<Output = Result<T, ApiError>>,
 ) -> Result<T, ApiError> {
     let mut open = Open::new(span.clone(), caller, named);
+    let call = CUT_OFF.scope(open.cut_off, call);
     let result = RAN_IN
         .scope(open.ran_in.clone(), call)
         .instrument(span)

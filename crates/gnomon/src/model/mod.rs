@@ -5,6 +5,7 @@
 //! [`ModelClient`]. [`RecordedClient`] replays stored replies in tests.
 
 mod anthropic;
+pub(crate) mod attempt;
 mod backoff;
 mod call;
 pub(crate) mod deadline;
@@ -153,11 +154,18 @@ pub struct ReplyUsage {
 #[non_exhaustive]
 pub enum ModelError {
     /// The request did not reach the model, or its response did not come
-    /// back whole: a failed connection, a lost one or a timeout.
+    /// back whole: a failed connection or a lost one.
     #[error("the model could not be reached: {reason}")]
     Network {
         /// What failed, such as `invalid peer certificate`. It holds no key
         /// and nothing the request or the response carried.
+        reason: String,
+    },
+    /// The attempt ran out of time: the model did not answer in the time the
+    /// request or the callback is given.
+    #[error("the model could not be reached: {reason}")]
+    Timeout {
+        /// What timed out, with the limits of [`Network`](Self::Network)'s.
         reason: String,
     },
     /// The vendor answered with an HTTP status that is not a success.
@@ -204,12 +212,12 @@ pub enum ModelError {
 
 impl ModelError {
     /// Whether the same request can succeed if it is sent again: after a
-    /// network error, a 429 that reports no spend or quota cap or a 5xx. A
+    /// network error or a timeout, a 429 that reports no spend or quota cap or a 5xx. A
     /// reply that was cut off is not, because the same limit would likely cut
     /// it off again.
     pub fn is_transient(&self) -> bool {
         match self {
-            ModelError::Network { .. } => true,
+            ModelError::Network { .. } | ModelError::Timeout { .. } => true,
             ModelError::Status { status, code, .. } => {
                 http::is_transient_status(*status, code.as_deref())
             }

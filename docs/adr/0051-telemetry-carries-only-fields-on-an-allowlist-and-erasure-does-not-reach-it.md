@@ -10,9 +10,10 @@ gnomon's rule for logs was a list of things that must not appear: a token, a cla
 
 - The Operation's name, the Surface and route, the error code, the SQLSTATE, the outcome, durations, counts, token counts, the cost the provider reported, the model's configured name, the build version and an instance ID.
 - The Tenant ID.
+- On the span of each attempt at a chat model, an embedder or a reranker: what was asked of the model and the API format of its adapter (`gen_ai.operation.name` and `gen_ai.provider.name`, under the names of OpenTelemetry's GenAI conventions), the model's configured name (`gen_ai.request.model`), the attempt's number (`gnomon.model.attempt`), its outcome and duration (`gnomon.outcome` and `gnomon.duration`), the outcome of a failed one (`error.type`), and `otel.name`, `otel.kind` and `otel.status_code`, which tell an exporter the span's name, its kind and that it failed. gnomon sets each of them, and none holds a consumer's text. `docs/research/otel-genai.md` gives the reasons for the names.
 - The IDs that gnomon generates: of an Episode, Node, Edge, Version and stage record. They appear in logs, spans and events, and never as metric labels, because each is a new series.
 - The other fields of gnomon's own events: a Pipeline stage's name (`stage`), the `bound` and `precision` of a Valid-time bound stored as unknown, the `reason` for that or for a refused call, and the log `message`. The server's events add `error_kind`, the kind of IO failure of a connection that failed or was not accepted, the `file` and `line` of a panic, and `api`, `mcp` and `worker`, the components its startup line says are on. gnomon sets each of them, and none holds a consumer's name or text.
-- A metric label is narrower than a field: only the Operation, Surface, outcome, error code, stage, model name and Tenant ID.
+- A metric label is narrower than a field: only the Operation, Surface, outcome, error code, stage, model name, Tenant ID, `gen_ai.operation.name` and `gen_ai.provider.name`.
 - A test with a capturing subscriber fails on any field of an event or span, and any metric attribute, that is not on this list. The adapters' spans follow the same list and add only the framework's own run ID.
 
 ## What it never carries

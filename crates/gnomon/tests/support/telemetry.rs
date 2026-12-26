@@ -46,6 +46,18 @@ pub const FIELDS: &[&str] = &[
     "cost_usd",
     // The model and the build.
     "model",
+    // A model attempt's span, under OpenTelemetry's GenAI names where there
+    // is one, and the three that tell an exporter how to show it.
+    "gen_ai.operation.name",
+    "gen_ai.provider.name",
+    "gen_ai.request.model",
+    "gnomon.model.attempt",
+    "gnomon.outcome",
+    "gnomon.duration",
+    "error.type",
+    "otel.name",
+    "otel.kind",
+    "otel.status_code",
     "build_version",
     "instance_id",
     // The Tenant, and the IDs gnomon generates.
@@ -81,6 +93,8 @@ pub const METRIC_LABELS: &[&str] = &[
     "stage",
     "model",
     "tenant",
+    "gen_ai.operation.name",
+    "gen_ai.provider.name",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

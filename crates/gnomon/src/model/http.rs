@@ -63,6 +63,13 @@ pub enum HttpError {
         /// carried.
         reason: String,
     },
+    /// The attempt ran out of time: the endpoint did not answer in the time
+    /// the request or the callback is given.
+    #[error("the endpoint could not be reached: {reason}")]
+    Timeout {
+        /// What timed out, with the limits of [`Network`](Self::Network)'s.
+        reason: String,
+    },
     /// The endpoint answered with an HTTP status that is not a success.
     #[error("the endpoint answered with status {status}{}", code.as_ref().map_or_else(String::new, |c| format!(" ({c})")))]
     Status {
@@ -86,7 +93,7 @@ impl HttpError {
     /// network error, a 429 that reports no spend or quota cap, or a 5xx.
     pub fn is_transient(&self) -> bool {
         match self {
-            HttpError::Network { .. } => true,
+            HttpError::Network { .. } | HttpError::Timeout { .. } => true,
             HttpError::Status { status, code, .. } => is_transient_status(*status, code.as_deref()),
             HttpError::UnexpectedResponse(_) => false,
         }
@@ -96,7 +103,9 @@ impl HttpError {
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             HttpError::Status { retry_after, .. } => *retry_after,
-            HttpError::Network { .. } | HttpError::UnexpectedResponse(_) => None,
+            HttpError::Network { .. }
+            | HttpError::Timeout { .. }
+            | HttpError::UnexpectedResponse(_) => None,
         }
     }
 
@@ -285,7 +294,7 @@ pub(super) fn messages(request: &ModelRequest) -> impl Iterator<Item = Value> {
 
 /// A failed exchange, with each cause in turn, such as a refused certificate.
 /// The URL is left out.
-pub(crate) fn network_reason(error: reqwest::Error) -> String {
+fn network_reason(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut reason = error.to_string();
     let mut source = error.source();
@@ -297,8 +306,24 @@ pub(crate) fn network_reason(error: reqwest::Error) -> String {
 }
 
 fn network(error: reqwest::Error) -> ModelError {
-    ModelError::Network {
-        reason: network_reason(error),
+    let timeout = error.is_timeout();
+    let reason = network_reason(error);
+    if timeout {
+        ModelError::Timeout { reason }
+    } else {
+        ModelError::Network { reason }
+    }
+}
+
+/// [`HttpError::Network`], or [`HttpError::Timeout`] when the attempt ran out
+/// of time.
+pub(crate) fn unreached(error: reqwest::Error) -> HttpError {
+    let timeout = error.is_timeout();
+    let reason = network_reason(error);
+    if timeout {
+        HttpError::Timeout { reason }
+    } else {
+        HttpError::Network { reason }
     }
 }
 
@@ -719,7 +744,7 @@ mod tests {
             .expect("the attempt ended");
 
         assert!(
-            matches!(reply, Err(ModelError::Network { .. })),
+            matches!(reply, Err(ModelError::Timeout { .. })),
             "{reply:?}"
         );
         // The configured timeout is 60 seconds.
