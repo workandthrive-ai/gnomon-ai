@@ -44,8 +44,9 @@ The coordinator settles these before it launches the ticket's worker:
 A ticket is database-touching when a check it needs starts Postgres, which includes every ticket
 whose diff makes the gate run the suite.
 
-- Run at most two database-touching tickets at once. This is a trial: if a failure traces to the two
-  sharing the machine, go back to one at a time and tell the human.
+- Run at most four database-touching tickets at once, counted across every coordinator on the
+  machine. This is a trial: if a failure traces to tickets sharing the machine, go back to two at a
+  time and tell the human.
 - Two tickets that edit the same migration file run one after the other.
 - A worker that runs the suite itself sets its own `GNOMON_TEST_CONTAINER_PREFIX`, as the gate does.
 - Lanes 3 and 4 are the `lane3` and `lane4` stacks. Run them with `GNOMON_TEST_CONTAINER_PREFIX`
