@@ -51,6 +51,7 @@ mod search;
 mod stage;
 mod store;
 mod summary;
+pub mod telemetry;
 mod tokens;
 mod transaction;
 

@@ -12,6 +12,8 @@ mod support;
 mod telemetry;
 
 use std::process::Stdio;
+#[cfg(feature = "otlp")]
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use issuer::TestIssuer;
@@ -19,6 +21,7 @@ use serde_json::{Value, json};
 use support::TestDb;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_gnomon");
 
@@ -58,6 +61,17 @@ database_tls = "plaintext"
 /// The binary, started with `args` after `serve --config <file>`, and the
 /// address it listens on, read from its log.
 async fn start(file: &std::path::Path, url: &str, args: &[&str]) -> (Child, String) {
+    let (child, address, _) = start_logging(file, url, args).await;
+    (child, address)
+}
+
+/// As [`start`], with the lines the server logs after it listens, as they
+/// come. The channel closes when the server ends.
+async fn start_logging(
+    file: &std::path::Path,
+    url: &str,
+    args: &[&str],
+) -> (Child, String, UnboundedReceiver<String>) {
     let mut child = Command::new(BINARY)
         .arg("serve")
         .arg("--config")
@@ -86,8 +100,14 @@ async fn start(file: &std::path::Path, url: &str, args: &[&str]) -> (Child, Stri
     .await
     .expect("the server listens within 30 s");
     // Keep reading its log, so a full pipe never blocks it.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    (child, address)
+    let (kept, log) = unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            // A test that does not read the log drops the receiver.
+            let _ = kept.send(line);
+        }
+    });
+    (child, address, log)
 }
 
 /// The fields of the startup line, one `name=value` a word, are on the
@@ -539,6 +559,148 @@ async fn with_the_otlp_feature_it_exports_the_spans_of_a_request() {
         .expect("the collector got the spans")
         .unwrap();
     assert!(head.starts_with("POST /v1/traces "), "{head}");
+}
+
+/// A collector that cannot be reached is reported while the server runs, by
+/// gnomon's own line: the exporter's events are a dependency's and are
+/// dropped (ADR-0051).
+#[cfg(feature = "otlp")]
+#[tokio::test]
+async fn with_the_otlp_feature_a_failed_export_is_logged() {
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    // Nothing listens on port 1.
+    let with_otlp = format!(
+        "{}\n[server.otlp]\nendpoint = \"http://127.0.0.1:1\"\n",
+        config(&issuer)
+    );
+    std::fs::write(&file, with_otlp).unwrap();
+    let db = TestDb::migrated().await;
+    let (_child, base, mut log) = start_logging(&file, &db.login_url(), &[]).await;
+    let token = issuer.token("expired", &support::tenant().to_string(), &[]);
+    let (status, _) = post(&base, "get_as_of", &token, &json!({})).await;
+    assert_eq!(status, 401);
+
+    let reported = async {
+        while let Some(line) = log.recv().await {
+            if line.contains("the traces could not be exported") {
+                return line;
+            }
+        }
+        panic!("the server ended before it reported the export");
+    };
+    let line = tokio::time::timeout(Duration::from_secs(30), reported)
+        .await
+        .expect("the failed export is logged");
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.ends_with("the traces could not be exported"), "{line}");
+}
+
+/// What an MCP client chooses, its own info, a tool's name and a
+/// cancellation's reason, reaches neither the log nor an exported span
+/// (ADR-0051).
+#[tokio::test]
+async fn what_an_mcp_client_chose_reaches_neither_the_log_nor_a_span() {
+    use rmcp::model::{
+        CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
+        Implementation, NumberOrString, ProtocolVersion,
+    };
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use rmcp::{ClientLifecycleMode, ClientServiceExt};
+
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    #[cfg(feature = "otlp")]
+    let (endpoint, exported) = collector().await;
+    #[cfg(feature = "otlp")]
+    let config = format!(
+        "{}\n[server.otlp]\nendpoint = \"{endpoint}\"\n",
+        config(&issuer)
+    );
+    #[cfg(not(feature = "otlp"))]
+    let config = config(&issuer);
+    std::fs::write(&file, config).unwrap();
+    let db = TestDb::migrated().await;
+    let (mut child, base, mut log) = start_logging(&file, &db.login_url(), &[]).await;
+
+    let tenant = db.default_tenant().await.to_string();
+    let scopes = ["support".to_owned()];
+    let token = issuer.token("valid", &tenant, &scopes);
+    let (status, _) = post(&base, "get_as_of", &token, &json!({})).await;
+    assert_eq!(status, 400);
+    let client_info = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("zq_marker_client", "1"),
+    );
+    let transport = StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
+        .auth_header(issuer.mcp_token("valid", &tenant, &scopes));
+    let client = client_info
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(transport),
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .unwrap();
+    client
+        .call_tool(CallToolRequestParams::new("zq_marker_tool"))
+        .await
+        .expect_err("there is no such tool");
+    client
+        .notify_cancelled(CancelledNotificationParam::new(
+            Some(NumberOrString::Number(99)),
+            Some("zq_marker_reason".to_owned()),
+        ))
+        .await
+        .unwrap();
+    client.cancel().await.unwrap();
+
+    let pid = child.id().unwrap().to_string();
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut lines = Vec::new();
+    while let Some(line) = log.recv().await {
+        lines.push(line);
+    }
+    let log = lines.join("\n");
+    assert!(!log.contains("zq_marker"), "{log}");
+    assert!(!log.contains("rmcp"), "{log}");
+    #[cfg(feature = "otlp")]
+    {
+        // What the collector was posted, as text: protobuf keeps each
+        // string as its bytes.
+        let exported = String::from_utf8_lossy(&exported.lock().unwrap()).into_owned();
+        assert!(exported.contains("get_as_of"), "no span was exported");
+        // The resource the exporter is told of names the service.
+        assert!(exported.contains("service.name"), "{exported}");
+        assert!(!exported.contains("zq_marker"), "{exported}");
+        assert!(!exported.contains("rmcp"), "{exported}");
+    }
+}
+
+/// Stands in for a collector: accepts every export and keeps what was
+/// posted. Returns its endpoint.
+#[cfg(feature = "otlp")]
+async fn collector() -> (String, Arc<Mutex<Vec<u8>>>) {
+    let exported: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let kept = exported.clone();
+    let app = axum::Router::new().fallback(move |body: axum::body::Bytes| async move {
+        kept.lock().unwrap().extend_from_slice(&body);
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (endpoint, exported)
 }
 
 #[test]

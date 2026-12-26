@@ -13,6 +13,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use issuer::TestIssuer;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
@@ -20,6 +21,7 @@ use rmcp::service::{RoleClient, RunningService};
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde_json::{Value, json};
 use support::TestDb;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_gnomon");
@@ -48,6 +50,11 @@ model = "unused"
 
 /// `gnomon mcp --config <file>` with `token` in the environment, or none.
 fn spawn(config: &Path, database: &str, token: Option<&str>) -> Child {
+    command(config, database, token).spawn().unwrap()
+}
+
+/// The command [`spawn`] starts.
+fn command(config: &Path, database: &str, token: Option<&str>) -> Command {
     let mut command = Command::new(BINARY);
     command
         .arg("mcp")
@@ -63,7 +70,7 @@ fn spawn(config: &Path, database: &str, token: Option<&str>) -> Child {
     if let Some(token) = token {
         command.env(TOKEN_VARIABLE, token);
     }
-    command.spawn().unwrap()
+    command
 }
 
 type Client = RunningService<RoleClient, ()>;
@@ -231,4 +238,65 @@ async fn gnomon_mcp_refuses_a_worker_token() {
     assert!(!out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("set GNOMON_MCP_TOKEN"), "{stderr}");
+}
+
+/// What a client chooses reaches no line of the log, whatever `RUST_LOG`
+/// asks for: the client's info, a tool's name and a cancellation's reason
+/// (ADR-0051). The MCP library logs all three.
+#[tokio::test]
+async fn gnomon_mcp_logs_nothing_a_client_chose_and_no_dependency_event() {
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &issuer, "");
+    let tenant = support::tenant().to_string();
+    let token = issuer.mcp_token("valid", &tenant, &["support".to_owned()]);
+    let mut command = command(&config, NO_DATABASE, Some(&token));
+    command.env("RUST_LOG", "trace,rmcp=trace");
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    // Each request of the 2026-07-28 revision names its client.
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "zq_marker_client", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    // Each request is sent once the one before it is answered, so the
+    // notification comes after the handshake and is read.
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
+            "params": {"_meta": meta}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "_meta": meta, "name": "zq_marker_tool", "arguments": {}
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {
+            "requestId": 99, "reason": "zq_marker_reason"
+        }}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list",
+            "params": {"_meta": meta}}),
+    ];
+    for message in messages {
+        stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+        let Some(id) = message.get("id") else {
+            continue;
+        };
+        let line = tokio::time::timeout(Duration::from_secs(30), stdout.next_line())
+            .await
+            .expect("an answer within 30 s")
+            .unwrap();
+        let answer: Value = serde_json::from_str(&line.expect("the server answers")).unwrap();
+        assert_eq!(&answer["id"], id, "{answer}");
+    }
+    drop(stdin);
+    let output = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
+        .await
+        .expect("the server ends with its input")
+        .unwrap();
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(!log.contains("zq_marker"), "{log}");
+    assert!(!log.contains("rmcp"), "{log}");
 }

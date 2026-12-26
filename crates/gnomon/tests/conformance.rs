@@ -26,6 +26,7 @@ mod support;
 mod telemetry;
 
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 
 use gnomon::api::{self, ApiError};
 use gnomon::auth::Route;
@@ -335,14 +336,30 @@ fn check_metric(record: impl FnOnce(&Meter)) {
     capture.assert_only_allowed("a test emitter");
 }
 
-/// An event of gnomon's with a target of its own is still checked, and a
-/// dependency's is not.
+/// The capture takes what the server's filter takes: a dependency's event is
+/// checked once its target is let in, and is not captured before.
 #[test]
-fn the_capture_checks_what_gnomon_names_by_target_or_by_module() {
-    assert!(telemetry::is_gnomons("gnomon::pipeline::usage", None));
-    assert!(telemetry::is_gnomons("audit", Some("gnomon::pipeline")));
-    assert!(!telemetry::is_gnomons("sqlx::query", Some("sqlx::query")));
-    assert!(!telemetry::is_gnomons("audit", None));
+fn the_capture_checks_a_dependency_that_is_let_in_and_no_other() {
+    let capture = Capture::admitting(&[("driver", tracing::Level::INFO)]);
+    tracing::subscriber::with_default(capture.subscriber(), || {
+        tracing::info!(target: "other", statement = "x", "not let in");
+        tracing::debug!(target: "driver", statement = "x", "too verbose");
+    });
+    capture.assert_only_allowed("a test emitter");
+    assert!(capture.emitted().is_empty());
+
+    tracing::subscriber::with_default(capture.subscriber(), || {
+        tracing::info!(target: "driver::pool", statement = "x", "let in");
+    });
+    let failure = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        capture.assert_only_allowed("a test emitter");
+    }))
+    .expect_err("a field outside the list fails");
+    let failure = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        failure.contains("event of driver::pool: field `statement`"),
+        "{failure}"
+    );
 }
 
 /// The server runners need what a spawned task emits, on another thread,

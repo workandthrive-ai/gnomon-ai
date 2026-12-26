@@ -21,6 +21,14 @@ gnomon's rule for logs was a list of things that must not appear: a token, a cla
 - A name that a consumer chooses: a Scope, Speaker, Conversation or Kind name, and the `sub`. A Scope can be `user:<sub>` (ADR-0033), so its name can identify a person.
 - gnomon has no mode that exports text. The database holds the content and an ID reaches it under row-level security. The application's own agent tracing already holds the conversation.
 
+## Dependencies
+
+The server drops every event and span of a dependency, from the log and from the trace export, unless its target is let in by name. `RUST_LOG` cannot let one in. A target is let in only after its events and spans have been read at every level it is let in at, and this section records what they carry. The list is `gnomon::telemetry::DEPENDENCY_TARGETS`, which the server's filter and the capturing subscriber both read, so a field outside the allowlist from a target on it fails a test.
+
+No target is let in. `rmcp`, for one, logs strings a client chose at `info` and `warn`: its own info, an unknown tool's name and a cancellation's reason. The OpenTelemetry crates are built without their own logs, so a batch of spans that cannot be exported is reported by gnomon's own `warn` event, which has a message and no other field.
+
+The alternative was to keep dependency events and block the known offenders. A dependency upgrade could then add a leak that no test sees. The price is that an operator loses a dependency's warnings.
+
 ## Erasure
 
 Telemetry is outside Erasure, as WAL, backups and replicas are (ADR-0024). Erasure leaves no tombstone, so an ID in a log points at no row afterwards. gnomon offers no call to purge Telemetry, and the consumer guide tells an operator to keep it for a short time of their choosing.

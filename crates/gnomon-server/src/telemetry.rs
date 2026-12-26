@@ -3,29 +3,31 @@
 //! Logs go to standard error, filtered by `RUST_LOG` (default `info`).
 //! gnomon's own events hold no key, no Episode text and no token: an error
 //! names its code, and a model error leaves out what the endpoint wrote. A
-//! dependency can log what passes through it at `debug` or `trace`, such as
-//! the parameters of a database statement, so every target outside gnomon
-//! is held at `info`, whatever `RUST_LOG` asks for.
+//! dependency's events and spans are dropped unless its target is on
+//! [`gnomon::telemetry::DEPENDENCY_TARGETS`], whatever `RUST_LOG` asks for,
+//! because what they carry is not gnomon's to promise: the MCP library logs
+//! strings a client chose (ADR-0051).
 //!
 //! Each HTTP request runs in a span named `request` with its operation, so
 //! the events of a call, the model usage and cost among them, go together.
 //!
 //! With the `otlp` feature, `server.otlp` sends the spans and their events
-//! to a collector over OTLP/HTTP. Without it, nothing leaves the process,
-//! and a configuration that sets `server.otlp` is refused.
+//! to a collector over OTLP/HTTP. A batch that cannot be sent is logged at
+//! `warn`, by gnomon and with no text of the error, since the exporter's own
+//! events are dropped like any dependency's. Without the feature, nothing
+//! leaves the process, and a configuration that sets `server.otlp` is
+//! refused.
 //!
 //! A panic is logged with its file and line and with no message
 //! ([`log_panic_location`]), because a message can hold a stored value or a
 //! value from a request.
 
 use gnomon::config::OtlpConfig;
+use gnomon::telemetry::{DEPENDENCY_TARGETS, admits};
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-
-/// The targets that may log below `info`: gnomon's own crates.
-const OWN_TARGETS: [&str; 2] = ["gnomon", "gnomon_server"];
 
 /// What [`init`] set up. [`Telemetry::shutdown`] sends the spans not yet
 /// exported.
@@ -70,15 +72,18 @@ pub fn log_panic_location() {
 /// `otlp` is given, OTLP export. Call it once, outside the async runtime.
 pub fn init(otlp: Option<&OtlpConfig>) -> Result<Telemetry, String> {
     let requested = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let held = OWN_TARGETS
-        .iter()
-        .fold(Targets::new().with_default(LevelFilter::INFO), |t, own| {
-            t.with_target(*own, LevelFilter::TRACE)
-        });
+    let admitted = filter_fn(|metadata| {
+        admits(
+            DEPENDENCY_TARGETS,
+            metadata.target(),
+            metadata.module_path(),
+            *metadata.level(),
+        )
+    });
     let log = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
     let registry = tracing_subscriber::registry()
         .with(requested)
-        .with(held)
+        .with(admitted)
         .with(log);
     match otlp {
         None => {
@@ -120,7 +125,39 @@ fn exporter(config: &OtlpConfig) -> Result<opentelemetry_sdk::trace::SdkTracerPr
         .with_service_name("gnomon")
         .build();
     Ok(opentelemetry_sdk::trace::SdkTracerProvider::builder()
-        .with_batch_exporter(exporter)
+        .with_batch_exporter(Reported(exporter))
         .with_resource(resource)
         .build())
+}
+
+/// An exporter whose failures gnomon logs itself (ADR-0051). The error's text
+/// is the library's and is left out.
+#[cfg(feature = "otlp")]
+#[derive(Debug)]
+struct Reported<E>(E);
+
+#[cfg(feature = "otlp")]
+impl<E: opentelemetry_sdk::trace::SpanExporter> opentelemetry_sdk::trace::SpanExporter
+    for Reported<E>
+{
+    async fn export(
+        &self,
+        batch: Vec<opentelemetry_sdk::trace::SpanData>,
+    ) -> opentelemetry_sdk::error::OTelSdkResult {
+        let result = self.0.export(batch).await;
+        if result.is_err() {
+            tracing::warn!("the traces could not be exported");
+        }
+        result
+    }
+
+    // The batch processor calls `shutdown`, which the HTTP exporter
+    // implements and the trait's default would not reach.
+    fn shutdown(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+        self.0.shutdown()
+    }
+
+    fn set_resource(&mut self, resource: &opentelemetry_sdk::Resource) {
+        self.0.set_resource(resource);
+    }
 }
