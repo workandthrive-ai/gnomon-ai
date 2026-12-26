@@ -419,7 +419,7 @@ pub async fn traverse(
     request: &TraverseRequest,
 ) -> Result<TraverseResponse, ApiError> {
     let span = operation_span!(TRAVERSE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
         let at = offset_of(request.cursor.as_deref())?;
         let as_of = if request.cursor.is_some() {
@@ -661,7 +661,7 @@ pub async fn search(
     request: &SearchRequest,
 ) -> Result<SearchResponse, ApiError> {
     let span = operation_span!(SEARCH, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let limit = page_size(request.limit, DEFAULT_SEARCH_LIMIT)?;
         let defaults = SearchWeights::default();
         let w = request.weights;
@@ -784,7 +784,7 @@ pub async fn citations(
     request: &CitationsRequest,
 ) -> Result<CitationsResponse, ApiError> {
     let span = operation_span!(CITATIONS, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
         let at = offset_of(request.cursor.as_deref())?;
         let all = caller
@@ -856,7 +856,7 @@ pub async fn list_node_episodes(
     request: &ListNodeEpisodesRequest,
 ) -> Result<ListNodeEpisodesResponse, ApiError> {
     let span = operation_span!(LIST_NODE_EPISODES, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let size = page_size(request.limit, DEFAULT_PAGE_SIZE)?;
         let at = offset_of(request.cursor.as_deref())?;
         let all = caller
@@ -914,7 +914,7 @@ pub async fn retract_episode(
     request: &RetractEpisodeRequest,
 ) -> Result<RetractEpisodeResponse, ApiError> {
     let span = operation_span!(RETRACT_EPISODE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let r = caller
             .retract_episode(request.tenant.map(TenantId), EpisodeId(request.episode_id))
             .await?;
@@ -973,7 +973,7 @@ pub async fn erase_episode(
     request: &EraseEpisodeRequest,
 ) -> Result<EraseEpisodeResponse, ApiError> {
     let span = operation_span!(ERASE_EPISODE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let e = caller
             .erase_episode(request.tenant.map(TenantId), EpisodeId(request.episode_id))
             .await?;
@@ -1070,7 +1070,7 @@ pub async fn erase_node(
     request: &EraseNodeRequest,
 ) -> Result<GraphErasureResponse, ApiError> {
     let span = operation_span!(ERASE_NODE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let tenant = request.tenant.map(TenantId);
         Ok(graph_erasure(
             caller.erase_node(tenant, NodeId(request.node_id)).await?,
@@ -1085,7 +1085,7 @@ pub async fn erase_edge(
     request: &EraseEdgeRequest,
 ) -> Result<GraphErasureResponse, ApiError> {
     let span = operation_span!(ERASE_EDGE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let tenant = request.tenant.map(TenantId);
         Ok(graph_erasure(
             caller.erase_edge(tenant, EdgeId(request.edge_id)).await?,
@@ -1100,7 +1100,7 @@ pub async fn erase_scope(
     request: &EraseScopeRequest,
 ) -> Result<GraphErasureResponse, ApiError> {
     let span = operation_span!(ERASE_SCOPE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let tenant = request.tenant.map(TenantId);
         let scope = Scope::new(request.scope.clone());
         Ok(graph_erasure(caller.erase_scope(tenant, &scope).await?))
@@ -1233,7 +1233,7 @@ pub async fn register_kind(
     request: &RegisterKindRequest,
 ) -> Result<KindView, ApiError> {
     let span = operation_span!(REGISTER_KIND, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let kind = NewKind {
             tenant: request.tenant.map(TenantId),
             name: request.name.clone(),
@@ -1259,7 +1259,7 @@ pub async fn read_kind(
     request: &ReadKindRequest,
 ) -> Result<ReadKindResponse, ApiError> {
     let span = operation_span!(READ_KIND, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let kind = caller
             .read_kind(request.tenant.map(TenantId), &request.name)
             .await?;
@@ -1335,7 +1335,7 @@ pub async fn kind_schemas(
     request: &KindSchemasRequest,
 ) -> Result<KindSchemasResponse, ApiError> {
     let span = operation_span!(KIND_SCHEMAS, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let kinds = caller.list_kinds(request.tenant.map(TenantId)).await?;
         Ok(KindSchemasResponse {
             kinds: kinds

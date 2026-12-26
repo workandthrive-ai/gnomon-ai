@@ -320,7 +320,8 @@ endpoint = "http://collector:4318"
 `gnomon serve` then sends spans over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces`, under the service name `gnomon`. The released container image is built with this. A build from source needs `--features otlp`. `gnomon mcp` exports nothing. An `http` endpoint sends the spans unencrypted, so use one only on a network you trust.
 
 - Each Operation call over the HTTP API or MCP runs in one span named for the Operation, such as `search`. The events the call makes while it runs are exported with it. An exported event has its message as its name and its fields as its attributes, without its level or its target.
-- The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the Tenant ID, left out when the call ended before it named or reached one; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
+- The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
+- When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
 - A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
 - The queue worker has no Operation span yet, so its events are in the log only, and the attempt spans of its model calls have no parent.
 

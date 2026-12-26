@@ -21,8 +21,9 @@
 //! through [`call`], [`Operation::run`] or the Operation's function here. The
 //! span is named for the Operation, its target is `gnomon::operation`, and it
 //! holds `operation`; `surface`, the [`Surface`] that served the call;
-//! `tenant`, the Tenant ID, unset when the call ended before it named or
-//! reached one; `outcome`, `ok`, the error's code, or `cancelled` for a call
+//! `tenant`, the ID of the Tenant the database ran the call in or, when the
+//! call ended before that, the one its caller's claims bind, unset when they
+//! bind none; `outcome`, `ok`, the error's code, or `cancelled` for a call
 //! dropped before it answered; and `duration`, in seconds. A call a server's
 //! gate refuses before it runs the Operation emits none. A host process that
 //! installs a `tracing` subscriber reads them; gnomon installs none here.
@@ -707,7 +708,7 @@ pub async fn add_episode(
     request: &AddEpisodeRequest,
 ) -> Result<AddEpisodeResponse, ApiError> {
     let span = operation_span!(ADD_EPISODE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let mut call = AddEpisode::new(
             Scope::new(request.scope.clone()),
             request.content.clone(),
@@ -741,7 +742,7 @@ pub async fn get_as_of(
     request: &GetAsOfRequest,
 ) -> Result<GetAsOfResponse, ApiError> {
     let span = operation_span!(GET_AS_OF, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let tenant = request.tenant.map(TenantId);
         let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
         let mut response = GetAsOfResponse {
@@ -783,7 +784,7 @@ pub async fn context(
     request: &ContextRequest,
 ) -> Result<ContextResponse, ApiError> {
     let span = operation_span!(CONTEXT, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let as_of = store::as_of(request.valid_at.as_deref(), request.known_at.as_deref())?;
         let mut call =
             crate::pipeline::ContextRequest::new(request.query.clone(), request.max_tokens);

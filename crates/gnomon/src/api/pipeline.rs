@@ -347,7 +347,7 @@ pub async fn maintain(
     request: &MaintainRequest,
 ) -> Result<MaintainResponse, ApiError> {
     let span = operation_span!(MAINTAIN, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let valid_at = match &request.valid_at {
             Some(t) => parse_time("valid_at", t)?,
             None => Timestamp::now(),
@@ -511,7 +511,7 @@ pub async fn run_queue(
     request: &RunQueueRequest,
 ) -> Result<RunQueueResponse, ApiError> {
     let span = operation_span!(RUN_QUEUE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         let (deadline, max_stages) = queue_bounds(request)?;
         let report = pipeline
             .run_queue(caller, request.tenant.map(TenantId), deadline, max_stages)
@@ -541,7 +541,7 @@ pub async fn count_due(
     request: &CountDueRequest,
 ) -> Result<DueView, ApiError> {
     let span = operation_span!(COUNT_DUE, caller);
-    traced(span, caller, request.tenant, async {
+    traced(span, caller, async {
         Ok(due_view(
             caller.count_due(request.tenant.map(TenantId)).await?,
         ))
