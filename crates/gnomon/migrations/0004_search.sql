@@ -2953,11 +2953,15 @@ create function gnomon.store_sentence(
 -- embedding has the hash of the text to embed, `text_hash`, and that text,
 -- `embed_text`, and no ID. Every other kind has an ID and neither of those.
 --
--- The Edge Kind of a `sentence` gap is looked up before the limit, so a
--- `different_from` Edge takes no place on a page. It is looked up only for
--- the Versions with no Sentence, and only until the page is full. Without the
--- `offset 0` of the Edge's subquery, the planner may read every Edge of the
--- Scope. Without the inner `order by`, a page looks up the Edge of every
+-- A `sentence` gap of a `different_from` Edge is never listed, since no
+-- Sentence is written for one (ADR-0012). Any other is listed only to a
+-- caller who sees both Nodes of the Edge, the rule Edge reads follow
+-- (ADR-0057): `gnomon.read_edge_version` gives any other caller no Version to
+-- write a Sentence from. The Edge Kind and the Nodes are looked up before the
+-- limit, so a gap left out takes no place on a page. They are looked up only
+-- for the Versions with no Sentence, and only until the page is full. Without
+-- the `offset 0` of the Edge's subquery, the planner may join every Edge of
+-- the Scope. Without the inner `order by`, a page looks up the Edge of every
 -- Version with no Sentence. `gnomon.list_episode_gaps` does the same.
 create function gnomon.list_gaps(
   p_tenant_id uuid,
@@ -3027,8 +3031,10 @@ create function gnomon.list_gaps(
              select from gnomon.edge e
              where e.tenant_id = u.tenant_id and e.id = u.edge_id
                and e.kind <> 'different_from'
+               and gnomon.sees_node(e.tenant_id, e.source_id)
+               and gnomon.sees_node(e.tenant_id, e.target_id)
              offset 0
-           ) sentenced
+           ) seen
            order by u.id
            limit p_limit)
           union all
@@ -3135,7 +3141,8 @@ create function gnomon.list_gaps(
 -- Episode, and an Edge stated with no property value cites its Episode under
 -- `holds`. The result holds at most `p_limit` gaps of each kind, in the order
 -- of `gnomon.list_gaps` (`sentence`, then `embedding`), and names a gap as it
--- does. An embedding gap is a text of a Version of the Episode, or a current
+-- does, a `sentence` gap only to a caller who sees both Nodes of its Edge.
+-- An embedding gap is a text of a Version of the Episode, or a current
 -- name or Alias of one, with no bits. A Summary or a Community is never the
 -- Episode's. The listing is an invoker under RLS and names one Scope of the
 -- caller's.
@@ -3195,8 +3202,10 @@ create function gnomon.list_episode_gaps(
              select from gnomon.edge e
              where e.tenant_id = u.tenant_id and e.id = u.edge_id
                and e.kind <> 'different_from'
+               and gnomon.sees_node(e.tenant_id, e.source_id)
+               and gnomon.sees_node(e.tenant_id, e.target_id)
              offset 0
-           ) sentenced
+           ) seen
            order by u.id
            limit p_limit)
           union all

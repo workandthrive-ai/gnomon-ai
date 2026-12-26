@@ -241,8 +241,7 @@ async fn a_mention_that_gained_a_match_under_the_lock_is_judged_again_with_no_lo
     let w = World::new().await;
     let watch = Watch::new(&w).await;
     let gate = Arc::new(Barrier::new(2));
-    let judged_same =
-        json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 0 }] });
+    let judged_same = json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 0, "confusable": [] }] });
     let a = Script::new(
         &watch,
         Some(&gate),
@@ -578,8 +577,7 @@ async fn the_write_queues_behind_a_running_erasure() {
         json!({ "name": "Acme Limited" }),
     )
     .await;
-    let judged_same =
-        json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 0 }] });
+    let judged_same = json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 0, "confusable": [] }] });
     let model = Script::new(
         &watch,
         None,

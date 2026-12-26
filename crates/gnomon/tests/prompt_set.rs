@@ -1,7 +1,7 @@
 //! The prompt set (#47): hand-labelled cases run through the real Pipeline
 //! against real models, scored for Valid-time bounds and precision,
-//! Resolution decisions, contradiction labels and whether a statement
-//! repeats a root Edge.
+//! Resolution decisions, contradiction labels, whether a statement repeats a
+//! root Edge and whether it replaces one.
 //!
 //! It is on demand. The `prompt-set` feature builds it, and `scripts/prompt-set.sh`
 //! runs it with the key in the environment. See `docs/testing/prompt-set.md`.
@@ -52,8 +52,9 @@ use gnomon::{
     AsOf, Bound, EdgeId, KindOf, NewEdge, NewKind, NodeId, Patch, Precision, Scope, ValidTime,
 };
 use grade::{
-    ContradictionCase, ContradictionRecord, Record, RelationCase, RelationRecord, ResolutionCase,
-    ResolutionRecord, ValidTimeCase, ValidTimeRecord,
+    ContradictionCase, ContradictionRecord, Record, RelationCase, RelationRecord, ReplacementCase,
+    ReplacementRecord, ResolutionCase, ResolutionRecord, SeededRootEdge, ValidTimeCase,
+    ValidTimeRecord,
 };
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -592,10 +593,9 @@ async fn relation() {
     }
 }
 
-/// Runs the Episode with no registered Kinds, over one seeded root Edge.
-async fn run_relation(live: &Arc<Models>, case: &RelationCase) -> RelationRecord {
+/// A World holding one root Edge, seeded with its Sentence.
+async fn seeded_root_edge(s: &SeededRootEdge, reference_time: &str) -> (World, EdgeId, NodeId) {
     let w = world().await;
-    let s = &case.seeded;
     let old_episode = w.episode(ts("2020-01-01T00:00:00Z"), None).await;
     let mut ends = Vec::new();
     for name in [&s.source, &s.target] {
@@ -631,20 +631,33 @@ async fn run_relation(live: &Arc<Models>, case: &RelationCase) -> RelationRecord
         )
         .await
         .unwrap();
-    let held_at = s
-        .from
-        .as_ref()
-        .map_or(ts(&case.reference_time), |b| ts(&b.at));
+    let held_at = s.from.as_ref().map_or(ts(reference_time), |b| ts(&b.at));
     let version = w.current_edge_version(old, held_at).await;
     w.store_sentence(version, &s.sentence).await;
+    (w, old, ends[1])
+}
 
-    let tap = tap(live, &case.id);
-    let mut request = AddEpisode::new(Scope::new(SCOPE), &case.text, ts(&case.reference_time));
+/// Adds the Episode with no registered Kinds.
+async fn add_with_no_kinds(
+    live: &Arc<Models>,
+    w: &World,
+    case: &str,
+    text: &str,
+    reference_time: &str,
+) -> Result<gnomon::pipeline::AddEpisodeResult, gnomon::pipeline::PipelineError> {
+    let tap = tap(live, case);
+    let mut request = AddEpisode::new(Scope::new(SCOPE), text, ts(reference_time));
     request.tenant = Some(w.tenant);
     let models = Models::new(tap.clone(), tap.clone());
-    let result = Pipeline::new(models, Ontology::default())
+    Pipeline::new(models, Ontology::default())
         .add_episode(&w.caller(), request)
-        .await;
+        .await
+}
+
+/// Runs the Episode with no registered Kinds, over one seeded root Edge.
+async fn run_relation(live: &Arc<Models>, case: &RelationCase) -> RelationRecord {
+    let (w, old, _) = seeded_root_edge(&case.seeded, &case.reference_time).await;
+    let result = add_with_no_kinds(live, &w, &case.id, &case.text, &case.reference_time).await;
     let written = result.as_ref().map(written_edges).unwrap_or_default();
     let actual = if written.iter().any(|e| *e != old) {
         "new"
@@ -671,13 +684,77 @@ async fn run_relation(live: &Arc<Models>, case: &RelationCase) -> RelationRecord
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn replacement() {
+    let live = live_models();
+    for case in selected(grade::load_cases().replacement, |c| &c.id, "replacement") {
+        let record = run_replacement(&live, &case).await;
+        append(
+            "replacement.jsonl",
+            &grade::to_line(&Record::Replacement(record)),
+        );
+    }
+}
+
+/// The new Edge is the one the Episode wrote to a target other than the seeded
+/// one. Whether an Edge holds is read a day after the Reference time.
+async fn run_replacement(live: &Arc<Models>, case: &ReplacementCase) -> ReplacementRecord {
+    let (w, old, old_target) = seeded_root_edge(&case.seeded, &case.reference_time).await;
+    let result = add_with_no_kinds(live, &w, &case.id, &case.text, &case.reference_time).await;
+    let mut new = None;
+    for edge in result.as_ref().map(written_edges).unwrap_or_default() {
+        let admin = w.db.admin().await;
+        let row = admin
+            .query_one(
+                "select target_id from gnomon.edge where id = $1",
+                &[&edge.0],
+            )
+            .await
+            .unwrap();
+        if edge != old && row.get::<_, uuid::Uuid>(0) != old_target.0 {
+            new = Some(edge);
+            break;
+        }
+    }
+    let after = ts(&case.reference_time) + jiff::SignedDuration::from_hours(24);
+    let holds = async |edge| {
+        w.caller()
+            .read_edge(w.tenant, edge, AsOf::current(after))
+            .await
+            .unwrap()
+            .is_some()
+    };
+    let new_from = match new {
+        Some(edge) => stored_bounds(&w, edge).await.and_then(|(from, _)| from),
+        None => None,
+    };
+    ReplacementRecord {
+        id: case.id.clone(),
+        ends: case.ends,
+        reference_time: case.reference_time.clone(),
+        old_to: stored_bounds(&w, old).await.and_then(|(_, to)| to),
+        new_from,
+        old_holds: holds(old).await,
+        new_holds: match new {
+            Some(edge) => holds(edge).await,
+            None => false,
+        },
+    }
+}
+
 /// Scores every record in the output directory, prints the verdicts and
-/// writes `report.md` beside them. Run it after the four sections.
+/// writes `report.md` beside them. Run it after the five sections.
 #[test]
 fn report() {
     let dir = out_dir();
     let mut records = Vec::new();
-    for section in ["valid_time", "resolution", "contradiction", "relation"] {
+    for section in [
+        "valid_time",
+        "resolution",
+        "contradiction",
+        "relation",
+        "replacement",
+    ] {
         let text =
             std::fs::read_to_string(dir.join(format!("{section}.jsonl"))).unwrap_or_default();
         records.extend(text.lines().map(|l| grade::from_line(l).unwrap()));

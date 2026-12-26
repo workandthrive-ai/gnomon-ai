@@ -14,8 +14,8 @@ use std::collections::HashSet;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, Caller, CommunityId, DerivedCitation, Direction,
-    EpisodeId, Gap, GapPage, NewCommunity, NewEdge, NewSummary, NodeId, Patch, Precision, Scope,
-    Traversal, ValidTime, VersionId,
+    EdgeId, EpisodeId, Gap, GapPage, NewCommunity, NewEdge, NewSummary, NodeId, Patch, Precision,
+    Scope, Traversal, ValidTime, VersionId,
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
@@ -1363,6 +1363,175 @@ async fn a_different_from_edge_with_no_sentence_is_listed_by_neither_listing() {
     );
 }
 
+/// An Edge of `support` with no Sentence, between a Node there and a Node of
+/// `billing`, and its Version. `source_hidden` says which end is in
+/// `billing`.
+async fn edge_to_billing(
+    w: &World,
+    episode: EpisodeId,
+    source_hidden: bool,
+) -> (EdgeId, VersionId) {
+    let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
+    let source_scope = if source_hidden { "billing" } else { SCOPE };
+    let target_scope = if source_hidden { SCOPE } else { "billing" };
+    let [source_episode, target_episode] =
+        [source_scope, target_scope].map(|scope| if scope == SCOPE { episode } else { billing });
+    let source = w
+        .node_in(
+            source_scope,
+            "account",
+            source_episode,
+            json!({ "name": "source" }),
+        )
+        .await;
+    let target = w
+        .node_in(
+            target_scope,
+            "company",
+            target_episode,
+            json!({ "name": "target" }),
+        )
+        .await;
+    let edge = w.edge_in(SCOPE, source, target, episode, json!({})).await;
+    let version = w
+        .seeing(&[SCOPE, "billing"])
+        .read_edge(w.tenant, edge, AsOf::current(at(2024, 6, 1)))
+        .await
+        .unwrap()
+        .expect("a caller of both Scopes reads the Edge")
+        .id;
+    (edge, version)
+}
+
+async fn episode_gaps(caller: &Caller<'_>, w: &World, episode: EpisodeId, limit: i32) -> Vec<Gap> {
+    caller
+        .list_episode_gaps(w.tenant, &Scope::new(SCOPE), episode, limit)
+        .await
+        .unwrap()
+}
+
+fn sentence_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
+    gaps.into_iter()
+        .filter(|g| matches!(g, Gap::Sentence { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sentence_gap_is_not_listed_to_a_worker_that_does_not_see_both_nodes() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    edge_to_billing(&w, f, false).await;
+    edge_to_billing(&w, f, true).await;
+
+    assert_eq!(sentence_gaps(gaps(&w).await), vec![]);
+    assert_eq!(
+        sentence_gaps(episode_gaps(&w.caller(), &w, f, 100).await),
+        vec![]
+    );
+}
+
+#[tokio::test]
+async fn a_worker_whose_claims_hold_both_scopes_is_listed_the_gap_and_repairs_it() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let (_, version) = edge_to_billing(&w, f, false).await;
+
+    // The Store's worker holds one Scope, so this one calls the SQL.
+    let claims = json!({
+        "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": w.tenant.0.to_string(), "scopes": [SCOPE, "billing"] }
+    })
+    .to_string();
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+    tx.query_typed(
+        "select set_config('request.jwt.claims', $1, true)",
+        &[(&claims, Type::TEXT)],
+    )
+    .await
+    .unwrap();
+    let listed = async || -> [Vec<Uuid>; 2] {
+        let all = tx
+            .query_typed(
+                "select id from gnomon.list_gaps($1, $2, null, null, null, 100)
+                 where kind = 'sentence'",
+                &[(&w.tenant.0, Type::UUID), (&SCOPE, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        let episode = tx
+            .query_typed(
+                "select id from gnomon.list_episode_gaps($1, $2, $3, 100)
+                 where kind = 'sentence'",
+                &[
+                    (&w.tenant.0, Type::UUID),
+                    (&SCOPE, Type::TEXT),
+                    (&f.0, Type::UUID),
+                ],
+            )
+            .await
+            .unwrap();
+        [all, episode].map(|rows| rows.iter().map(|r| r.get(0)).collect())
+    };
+    assert_eq!(listed().await, [vec![version.0], vec![version.0]]);
+
+    tx.execute_typed(
+        "select gnomon.store_sentence($1, $2, 'source owns target')",
+        &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed().await, [const { Vec::<Uuid>::new() }; 2]);
+}
+
+#[tokio::test]
+async fn a_gap_left_out_takes_no_place_on_a_page_or_under_a_limit() {
+    // Each Version the worker cannot read is older than one it can, so it
+    // would come first and fill a page of one, or a limit of one.
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let a = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "a" }))
+        .await;
+    let mut readable = Vec::new();
+    for source_hidden in [false, true] {
+        edge_to_billing(&w, f, source_hidden).await;
+        let c = w
+            .node(
+                "company",
+                f,
+                ValidTime::UNKNOWN,
+                json!({ "name": format!("c {source_hidden}") }),
+            )
+            .await;
+        let edge = w.edge(a, c, f, ValidTime::UNKNOWN, json!({})).await;
+        let version = w.current_edge_version(edge, at(2024, 6, 1)).await;
+        readable.push(Gap::Sentence { version, edge });
+    }
+
+    let full = gaps(&w).await;
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let page = w
+            .caller()
+            .list_gaps(w.tenant, &Scope::new(SCOPE), after.as_ref(), 1)
+            .await
+            .unwrap();
+        paged.extend(page.gaps);
+        assert!(paged.len() <= full.len(), "a gap listed twice: {paged:?}");
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(sentence_gaps(paged), readable);
+    assert_eq!(
+        sentence_gaps(episode_gaps(&w.caller(), &w, f, 1).await),
+        readable[..1]
+    );
+}
+
 /// Asserts that each listing, asked for 10 gaps of each kind, gives `listed`
 /// Sentence gaps and looks up at most `lookups` Edges, each by its key.
 async fn assert_edges_looked_up(w: &World, episode: EpisodeId, listed: i64, lookups: i64) {
@@ -1388,6 +1557,57 @@ async fn assert_edges_looked_up(w: &World, episode: EpisodeId, listed: i64, look
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_listing_looks_up_the_edges_of_the_versions_with_no_sentence_alone() {
+    // 1,000 Edge Versions have a Sentence and one has none. Written as
+    // `exists`, the check of the Nodes is one PostgreSQL may run before it
+    // drops the Versions with a Sentence: for every Edge of the Scope.
+    let w = World::new().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, SCOPE, 1_000).await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let a = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "a" }))
+        .await;
+    let c = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "c" }))
+        .await;
+    w.edge(a, c, f, ValidTime::UNKNOWN, json!({})).await;
+
+    assert_edges_looked_up(&w, f, 1, 1).await;
+}
+
+#[tokio::test]
+async fn a_page_of_a_backlog_looks_up_no_more_edges_than_it_lists() {
+    // No Edge Version has a Sentence. Unless the Versions come in the page's
+    // order before their Edges are looked up, a page looks up every Edge.
+    let w = World::new().await;
+    support::texts::load_edges_with_sentences(&w.db, w.tenant, SCOPE, 1_000).await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute(
+        "set local session_replication_role = replica;
+         delete from gnomon.sentence",
+    )
+    .await
+    .unwrap();
+    let cited = tx
+        .execute_typed(
+            "insert into gnomon.citation (tenant_id, scope, version_id, episode_id, property,
+                                          episode_reference_time, episode_recorded_at)
+             select v.tenant_id, v.scope, v.id, e.id, 'holds', e.reference_time, e.recorded_at
+             from gnomon.version v, gnomon.episode e
+             where v.edge_id is not null and e.id = $1",
+            &[(&f.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(cited, 1_000);
+    tx.commit().await.unwrap();
+
+    assert_edges_looked_up(&w, f, 10, 10).await;
 }
 
 #[tokio::test]
