@@ -13,8 +13,15 @@
 //! go together. `gnomon::api` opens it and says what it holds (ADR-0051). A
 //! call the gate refuses before it runs the Operation has none.
 //!
+//! [`init`] logs the build's version, once for the process.
+//!
 //! With the `otlp` feature, `server.otlp` sends the spans and their events
-//! to a collector over OTLP/HTTP. A batch that cannot be sent is logged at
+//! to a collector over OTLP/HTTP. The resource of each batch has the service
+//! name `gnomon`, the build's version as `service.version` and, as
+//! `service.instance.id`, a random UUID made when the process started, so
+//! two replicas of one build differ. A request's `traceparent` header makes
+//! the span of its call a child of the caller's span, with the sampling
+//! decision it states ([`CallerTrace`]). A batch that cannot be sent is logged at
 //! `warn`, by gnomon and with no text of the error, since the exporter's own
 //! events are dropped like any dependency's. Without the feature, nothing
 //! leaves the process, and a configuration that sets `server.otlp` is
@@ -24,6 +31,9 @@
 //! ([`log_panic_location`]), because a message can hold a stored value or a
 //! value from a request.
 
+use std::future::Future;
+
+use axum::http::HeaderMap;
 use gnomon::config::OtlpConfig;
 use gnomon::telemetry::{DEPENDENCY_TARGETS, admits};
 use tracing_subscriber::EnvFilter;
@@ -70,9 +80,58 @@ pub fn log_panic_location() {
     }));
 }
 
+/// The place of a call in its caller's trace, as the request's `traceparent`
+/// header states it. No other header is read, `tracestate` and `baggage`
+/// among them, and a malformed one is ignored (ADR-0051). Without the `otlp`
+/// feature nothing is exported, and it holds nothing.
+#[derive(Default)]
+pub(crate) struct CallerTrace {
+    #[cfg(feature = "otlp")]
+    context: opentelemetry::Context,
+}
+
+impl CallerTrace {
+    #[cfg(feature = "otlp")]
+    pub(crate) fn of(headers: &HeaderMap) -> CallerTrace {
+        use opentelemetry::propagation::TextMapPropagator as _;
+        // The propagator sees this header alone, so it cannot carry
+        // `tracestate` into the span.
+        let header = headers
+            .get("traceparent")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| ("traceparent".to_owned(), value.to_owned()));
+        let carrier: std::collections::HashMap<_, _> = header.into_iter().collect();
+        CallerTrace {
+            context: opentelemetry_sdk::propagation::TraceContextPropagator::new()
+                .extract_with_context(&opentelemetry::Context::new(), &carrier),
+        }
+    }
+
+    #[cfg(not(feature = "otlp"))]
+    pub(crate) fn of(_headers: &HeaderMap) -> CallerTrace {
+        CallerTrace::default()
+    }
+
+    /// Runs `call`, so that a span it opens with no parent of its own is a
+    /// child of the caller's span. The library opens the span of an
+    /// Operation, and takes its parent from the context current as it does.
+    pub(crate) async fn around<F: Future>(self, call: F) -> F::Output {
+        #[cfg(feature = "otlp")]
+        let call = opentelemetry::context::FutureExt::with_context(call, self.context);
+        call.await
+    }
+}
+
 /// Installs the process's subscriber: the log on standard error and, when
-/// `otlp` is given, OTLP export. Call it once, outside the async runtime.
+/// `otlp` is given, OTLP export. Then logs the build's version. Call it once,
+/// outside the async runtime.
 pub fn init(otlp: Option<&OtlpConfig>) -> Result<Telemetry, String> {
+    let telemetry = install(otlp)?;
+    tracing::info!(build_version = gnomon::VERSION, "gnomon is starting");
+    Ok(telemetry)
+}
+
+fn install(otlp: Option<&OtlpConfig>) -> Result<Telemetry, String> {
     let requested = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let admitted = filter_fn(|metadata| {
         admits(
@@ -134,6 +193,10 @@ fn exporter(config: &OtlpConfig) -> Result<opentelemetry_sdk::trace::SdkTracerPr
         .map_err(|e| format!("the OTLP exporter cannot be built: {e}"))?;
     let resource = opentelemetry_sdk::Resource::builder()
         .with_service_name("gnomon")
+        .with_attributes([
+            opentelemetry::KeyValue::new("service.version", gnomon::VERSION),
+            opentelemetry::KeyValue::new("service.instance.id", uuid::Uuid::new_v4().to_string()),
+        ])
         .build();
     Ok(opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_batch_exporter(Reported(exporter))

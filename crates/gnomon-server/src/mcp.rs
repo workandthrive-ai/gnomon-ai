@@ -94,6 +94,7 @@ use uuid::Uuid;
 use crate::app::{Body, Handler, Token};
 use crate::http::{bearer, read};
 use crate::problem::Problem;
+use crate::telemetry::CallerTrace;
 use crate::{App, StartError};
 
 /// The path of the endpoint.
@@ -563,6 +564,12 @@ impl ServerHandler for Tools {
             ));
         };
         let token = self.token(&context)?;
+        // Standard input and output have no headers to carry one.
+        let trace = context
+            .extensions
+            .get::<Parts>()
+            .map(|parts| CallerTrace::of(&parts.headers))
+            .unwrap_or_default();
         let call = ToolCall {
             tools: self,
             operation,
@@ -572,7 +579,7 @@ impl ServerHandler for Tools {
         // here, with the code HTTP's 401 carries.
         Ok(self
             .app
-            .invoke(Route::Mcp, token, &call, Body::Json(arguments))
+            .invoke(Route::Mcp, token, &call, Body::Json(arguments), trace)
             .await
             .unwrap_or_else(tool_error)
             .into())

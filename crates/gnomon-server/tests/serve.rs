@@ -67,8 +67,8 @@ async fn start(file: &std::path::Path, url: &str, args: &[&str]) -> (Child, Stri
     (child, address)
 }
 
-/// As [`start`], with the lines the server logs after it listens, as they
-/// come. The channel closes when the server ends.
+/// As [`start`], with the lines the server logs, but for the one that says
+/// it listens, as they come. The channel closes when the server ends.
 async fn start_logging(
     file: &std::path::Path,
     url: &str,
@@ -88,6 +88,7 @@ async fn start_logging(
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let (kept, log) = unbounded_channel();
     let address = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(line) = lines.next_line().await.unwrap() {
             if let Some((_, rest)) = line.split_once("listening on ") {
@@ -96,13 +97,13 @@ async fn start_logging(
                 assert_startup_fields(words);
                 return address;
             }
+            kept.send(line).unwrap();
         }
         panic!("the server ended before it listened");
     })
     .await
     .expect("the server listens within 30 s");
     // Keep reading its log, so a full pipe never blocks it.
-    let (kept, log) = unbounded_channel();
     tokio::spawn(async move {
         while let Ok(Some(line)) = lines.next_line().await {
             // A test that does not read the log drops the receiver.
@@ -869,6 +870,212 @@ async fn collector() -> (String, Arc<Mutex<Vec<u8>>>) {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (endpoint, exported)
+}
+
+/// The server says which build it is once, as it starts.
+#[tokio::test]
+async fn it_logs_its_version_once_at_startup() {
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gnomon.toml");
+    std::fs::write(&file, config(&issuer)).unwrap();
+    let db = TestDb::migrated().await;
+    let (child, _, mut log) = start_logging(&file, &db.login_url(), &[]).await;
+    terminate(child).await;
+
+    let version = format!(r#"build_version="{}""#, gnomon::VERSION);
+    let mut said = 0;
+    while let Some(line) = log.recv().await {
+        said += usize::from(line.contains(&version));
+    }
+    assert_eq!(said, 1);
+    assert!(telemetry::FIELDS.contains(&"build_version"));
+}
+
+/// Stops the server and waits for it to end, which is when it has exported
+/// what it had left.
+async fn terminate(mut child: Child) {
+    let pid = child.id().unwrap().to_string();
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The configuration of [`config`] with export to `endpoint`, written to a
+/// file.
+#[cfg(feature = "otlp")]
+fn exporting_config(
+    dir: &std::path::Path,
+    issuer: &TestIssuer,
+    endpoint: &str,
+) -> std::path::PathBuf {
+    let file = dir.join("gnomon.toml");
+    let with_otlp = format!(
+        "{}\n[server.otlp]\nendpoint = \"{endpoint}\"\n",
+        config(issuer)
+    );
+    std::fs::write(&file, with_otlp).unwrap();
+    file
+}
+
+/// A caller's `traceparent` makes the span of its call a child of the
+/// caller's span, over HTTP and MCP. A malformed one is ignored, and no
+/// other header's value is exported.
+#[cfg(feature = "otlp")]
+#[tokio::test]
+async fn an_incoming_traceparent_is_the_parent_of_the_operation_span() {
+    use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use rmcp::{ClientLifecycleMode, ClientServiceExt};
+
+    let (endpoint, exported) = collector().await;
+    let issuer = TestIssuer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = exporting_config(dir.path(), &issuer, &endpoint);
+    let db = TestDb::migrated().await;
+    let (child, base) = start(&file, &db.login_url(), &[]).await;
+    let tenant = db.default_tenant().await.to_string();
+    let scopes = ["support".to_owned()];
+    let token = issuer.token("valid", &tenant, &scopes);
+
+    let call = async |operation: &str, traceparent: &str| {
+        reqwest::Client::new()
+            .post(format!("{base}/v1/{operation}"))
+            .bearer_auth(&token)
+            .header("traceparent", traceparent)
+            .header("tracestate", "zq=zq_marker_state")
+            .header("baggage", "zq=zq_marker_baggage")
+            .header("x-request-id", "zq_marker_request")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let http = "00-11111111111111111111111111111111-2222222222222222-01";
+    assert_eq!(call("kind_schemas", http).await, 200);
+    // A request that does not read as its request type has its span too.
+    let refused = "00-33333333333333333333333333333333-4444444444444444-01";
+    assert_eq!(call("get_as_of", refused).await, 400);
+    let malformed = "00-zq_marker_parent-6666666666666666-01";
+    assert_eq!(call("traverse", malformed).await, 400);
+    let not_sampled = "00-99999999999999999999999999999999-aaaaaaaaaaaaaaaa-00";
+    assert_eq!(call("citations", not_sampled).await, 400);
+
+    let mcp = "00-77777777777777777777777777777777-8888888888888888-01";
+    let transport = StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp"))
+        .auth_header(issuer.mcp_token("valid", &tenant, &scopes))
+        .custom_headers(
+            [("traceparent", mcp), ("baggage", "zq=zq_marker_mcp")]
+                .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()))
+                .into(),
+        );
+    let client = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("client", "1"),
+    )
+    .serve_with_lifecycle(
+        StreamableHttpClientTransport::from_config(transport),
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+        },
+    )
+    .await
+    .unwrap();
+    let arguments = json!({ "query": "who left", "scopes": ["support"] });
+    client
+        .call_tool(
+            CallToolRequestParams::new("search")
+                .with_arguments(arguments.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    client.cancel().await.unwrap();
+    terminate(child).await;
+
+    // A span's trace ID, parent span ID and trace state are its fields 1, 4
+    // and 3, and its name field 5.
+    let exported = exported.lock().unwrap().clone();
+    let spans = protobuf_at(&exported, &[1, 2, 2]);
+    let span = |name: &str| {
+        let named = |span: &&&[u8]| protobuf_at(span, &[5]) == [name.as_bytes()];
+        let found: Vec<_> = spans.iter().filter(named).collect();
+        assert_eq!(found.len(), 1, "one span of {name}");
+        let hex = |field| {
+            let bytes = protobuf_at(found[0], &[field]).concat();
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        assert_eq!(hex(3), "", "the trace state of {name}");
+        (hex(1), hex(4))
+    };
+    let of = |traceparent: &str| {
+        let mut parts = traceparent.split('-').skip(1).map(str::to_owned);
+        (parts.next().unwrap(), parts.next().unwrap())
+    };
+    assert_eq!(span("kind_schemas"), of(http));
+    assert_eq!(span("get_as_of"), of(refused));
+    assert_eq!(span("search"), of(mcp));
+    // The call with a malformed one starts a trace of its own.
+    let (trace, parent) = span("traverse");
+    assert_eq!(parent, "");
+    assert_eq!(trace.len(), 32);
+    // The caller's trace is not sampled, so neither is its call.
+    assert!(
+        !spans
+            .iter()
+            .any(|span| protobuf_at(span, &[5]) == [b"citations"])
+    );
+    let exported = String::from_utf8_lossy(&exported);
+    assert!(!exported.contains("zq_marker"), "{exported}");
+}
+
+/// Every export names the build and the process that made it, in the
+/// attributes of its resource.
+#[cfg(feature = "otlp")]
+#[tokio::test]
+async fn an_export_names_the_build_and_the_instance() {
+    let issuer = TestIssuer::start().await;
+    let db = TestDb::migrated().await;
+    let tenant = db.default_tenant().await.to_string();
+    let token = issuer.token("valid", &tenant, &[]);
+
+    let mut instances = Vec::new();
+    for _ in 0..2 {
+        let (endpoint, exported) = collector().await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = exporting_config(dir.path(), &issuer, &endpoint);
+        let (child, base) = start(&file, &db.login_url(), &[]).await;
+        let (status, body) = post(&base, "kind_schemas", &token, &json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        terminate(child).await;
+
+        // A batch's resource is its field 1, and the resource's attributes
+        // its field 1: a key, field 1, and a value, field 2, whose string is
+        // field 1.
+        let exported = exported.lock().unwrap().clone();
+        let attribute = |key: &str| {
+            let attributes = protobuf_at(&exported, &[1, 1, 1]);
+            let values: std::collections::BTreeSet<_> = attributes
+                .into_iter()
+                .filter(|a| protobuf_at(a, &[1]) == [key.as_bytes()])
+                .flat_map(|a| protobuf_at(a, &[2, 1]))
+                .map(|v| String::from_utf8(v.to_vec()).unwrap())
+                .collect();
+            assert_eq!(values.len(), 1, "one {key}: {values:?}");
+            values.into_iter().next().unwrap()
+        };
+        assert_eq!(attribute("service.name"), "gnomon");
+        assert_eq!(attribute("service.version"), gnomon::VERSION);
+        instances.push(uuid::Uuid::parse_str(&attribute("service.instance.id")).unwrap());
+    }
+    assert_ne!(instances[0], instances[1]);
 }
 
 #[test]

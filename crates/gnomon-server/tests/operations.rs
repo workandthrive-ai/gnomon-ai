@@ -288,11 +288,15 @@ async fn healthz_reports_liveness_without_a_database() {
     let server = Running::without_database().await;
     let reply = server.get("/healthz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert_eq!(reply.body["status"], "ok");
+    // The whole body: a probe says nothing of the build or the replica.
+    assert_eq!(reply.body, json!({"status": "ok"}));
 
     let reply = server.get("/readyz").await;
     assert_eq!(reply.status, 503, "{}", reply.body);
-    assert_eq!(reply.body["database"], "unavailable");
+    assert_eq!(
+        reply.body,
+        json!({"status": "not_ready", "database": "unavailable", "keys": "loaded"})
+    );
 }
 
 #[tokio::test]
@@ -316,7 +320,10 @@ async fn readyz_needs_the_database_the_schema_version_and_each_issuers_keys() {
     assert_eq!(reply.body["database"], "ok");
     let reply = server.get_after_the_cache("/readyz").await;
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert_eq!(reply.body["status"], "ready");
+    assert_eq!(
+        reply.body,
+        json!({"status": "ready", "database": "ok", "keys": "loaded"})
+    );
 
     // A refresh that fails later leaves it ready: the cached keys still
     // verify.

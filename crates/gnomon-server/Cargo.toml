@@ -20,11 +20,11 @@ path = "src/main.rs"
 # release binary builds with it, and `server.otlp` turns export on at run
 # time. The wheels and npm packages do not depend on this crate, so they
 # build without it.
-otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "uuid/v4"]
 
 [dependencies]
 gnomon = { path = "../gnomon" }
-opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry = { version = "0.33", default-features = false, features = ["futures", "trace"], optional = true }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"], optional = true }
 # The blocking client runs on the batch exporter's own thread. Its TLS is
 # reqwest's rustls, on the aws-lc-rs provider `main` installs (ADR-0021).
