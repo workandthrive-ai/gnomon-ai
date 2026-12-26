@@ -83,25 +83,30 @@ async fn an_erasure_of_an_edge_emits_one_event_with_its_counts() {
     telemetry.assert_only_allowed("an Erasure of an Edge");
 }
 
-/// Each count of an event, from a call that erases and recomputes a
-/// different number of each.
+/// Each count of an event, from a call whose five counts all differ, so that
+/// no two of them can change places.
 #[tokio::test]
 async fn an_erasure_of_an_episode_counts_what_it_erased_and_recomputed() {
     let telemetry = Capture::install();
     let w = World::new().await;
     let tenant = w.tenant.to_string();
-    let (account, company, edge) = joined(&w).await;
+    let before = [joined(&w).await, joined(&w).await];
     let e = w.episode(at(2024, 1, 2), None).await;
-    let plan = json!({ "plan": "gold" });
-    w.write(account, e, ValidTime::UNKNOWN, plan).await;
-    let name = json!({ "name": "Acme Ltd" });
-    w.write(company, e, ValidTime::UNKNOWN, name).await;
-    w.write_edge(edge, e, ValidTime::UNKNOWN, json!({ "share": 8 }))
-        .await;
-    // Only this Episode describes these three Nodes and two Edges.
+    // Four Nodes and two Edges that other Episodes describe too.
+    for (account, company, edge) in before {
+        let plan = json!({ "plan": "gold" });
+        w.write(account, e, ValidTime::UNKNOWN, plan).await;
+        let name = json!({ "name": "Acme Ltd" });
+        w.write(company, e, ValidTime::UNKNOWN, name).await;
+        w.write_edge(edge, e, ValidTime::UNKNOWN, json!({ "share": 8 }))
+            .await;
+    }
+    // Only this Episode describes these five Nodes and three Edges.
+    let alone = json!({ "name": "Alone" });
+    w.node("company", e, ValidTime::UNKNOWN, alone).await;
     let owner = json!({ "plan": "free" });
     let owner = w.node("account", e, ValidTime::UNKNOWN, owner).await;
-    for name in ["One", "Two"] {
+    for name in ["One", "Two", "Three"] {
         let values = json!({ "name": name });
         let owned = w.node("company", e, ValidTime::UNKNOWN, values).await;
         let values = json!({ "share": 1 });
@@ -112,7 +117,7 @@ async fn an_erasure_of_an_episode_counts_what_it_erased_and_recomputed() {
 
     let events = telemetry.erasures(&tenant);
     assert_eq!(events.len(), 1, "{events:?}");
-    let expected = erased("erase_episode", ["1", "3", "2"], ["2", "1"]);
+    let expected = erased("erase_episode", ["1", "5", "3"], ["4", "2"]);
     assert_eq!(counts(&events[0]), expected);
     telemetry.assert_only_allowed("an Erasure of an Episode");
 }
