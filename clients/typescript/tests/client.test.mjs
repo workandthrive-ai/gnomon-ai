@@ -1,0 +1,127 @@
+// What the client sends and how it reads a reply, against a local HTTP stub,
+// for the replies a test cannot make a real server give. No database.
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import { test } from 'node:test'
+import { Caller, Client, GnomonError, OPERATIONS, version } from 'gnomon-ai-client'
+
+// Runs `body` with a server that records each request and answers with
+// `reply(request)`: { status, headers, body }.
+async function withStub(reply, body) {
+  const requests = []
+  const server = http.createServer((req, res) => {
+    let data = ''
+    req.on('data', (chunk) => (data += chunk))
+    req.on('end', () => {
+      const request = { method: req.method, url: req.url, headers: req.headers, body: data }
+      requests.push(request)
+      const answer = reply(request)
+      if (!answer) return
+      res.writeHead(answer.status ?? 200, answer.headers)
+      res.end(answer.body ?? '{}')
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    await body(`http://127.0.0.1:${server.address().port}`, requests)
+  } finally {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
+test('the method names are the Node binding’s', () => {
+  const source = fs.readFileSync(new URL('../../../crates/gnomon-node/index.js', import.meta.url), 'utf8')
+  const table = source.match(/const OPERATIONS = Object\.freeze\(\{([\s\S]*?)\}\)/)[1]
+  const binding = Object.fromEntries([...table.matchAll(/(\w+): '(\w+)'/g)].map((m) => [m[1], m[2]]))
+  assert.deepEqual({ ...OPERATIONS }, binding)
+  for (const method of Object.keys(binding)) {
+    assert.equal(typeof Caller.prototype[method], 'function', method)
+  }
+})
+
+test('the package states its release', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(version, manifest.version)
+})
+
+test('a method posts its request to the route under the base URL', async () => {
+  await withStub(
+    () => ({ body: '{"results":[]}' }),
+    async (url, requests) => {
+      let calls = 0
+      const caller = new Client({ baseUrl: `${url}/memory/` }).asUser(async () => `token-${++calls}`)
+      assert.deepEqual(await caller.search({ text: 'Jo' }), { results: [] })
+      await caller.listNodeEpisodes({ node_id: 'n' })
+
+      const [first, second] = requests
+      assert.equal(first.method, 'POST')
+      assert.equal(first.url, '/memory/v1/search')
+      assert.equal(first.headers.authorization, 'Bearer token-1')
+      assert.equal(first.headers['content-type'], 'application/json')
+      assert.deepEqual(JSON.parse(first.body), { text: 'Jo' })
+      // A token function is asked on each call, so it can refresh.
+      assert.equal(second.url, '/memory/v1/list_node_episodes')
+      assert.equal(second.headers.authorization, 'Bearer token-2')
+    },
+  )
+})
+
+test('a problem carries its Retry-After', async () => {
+  const problem = JSON.stringify({ code: 'rate_limited', detail: 'too many calls', status: 429 })
+  await withStub(
+    () => ({ status: 429, headers: { 'retry-after': '1' }, body: problem }),
+    async (url) => {
+      await assert.rejects(new Client({ baseUrl: url }).asUser('t').search({}), (error) => {
+        assert.ok(error instanceof GnomonError)
+        assert.equal(error.code, 'rate_limited')
+        assert.equal(error.message, 'too many calls')
+        assert.equal(error.private_detail, 'too many calls')
+        assert.equal(error.retryAfter, 1)
+        return true
+      })
+    },
+  )
+})
+
+// A proxy in front of the server answers in its own words.
+test('a gateway error with no problem details is unavailable', async () => {
+  for (const status of [502, 503, 504]) {
+    await withStub(
+      () => ({ status, body: '<html>Bad gateway</html>' }),
+      async (url) => {
+        await assert.rejects(new Client({ baseUrl: url }).asUser('t').search({}), {
+          name: 'GnomonError',
+          code: 'unavailable',
+          status,
+        })
+      },
+    )
+  }
+})
+
+test('any other error with no problem details states its status', async () => {
+  await withStub(
+    () => ({ status: 404, body: 'not found' }),
+    async (url) => {
+      await assert.rejects(new Client({ baseUrl: url }).asUser('t').search({}), {
+        name: 'Error',
+        message: 'gnomon answered HTTP 404 with no problem details',
+      })
+    },
+  )
+})
+
+test('a signal ends the wait for a reply', async () => {
+  await withStub(
+    () => null,
+    async (url) => {
+      const caller = new Client({ baseUrl: url }).asUser('t')
+      await assert.rejects(caller.context({ query: 'Jo' }, { signal: AbortSignal.timeout(50) }), {
+        name: 'TimeoutError',
+      })
+    },
+  )
+})

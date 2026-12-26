@@ -1,0 +1,35 @@
+{
+  "name": "gnomon-ai-client",
+  "version": "0.0.0",
+  "description": "The HTTP client of gnomon serve, a bi-temporal knowledge graph for agentic AI systems.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/workandthrive-ai/gnomon-ai.git",
+    "directory": "clients/typescript"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "generate": "node ../../scripts/generate-ts-client.js",
+    "prepack": "npm run build",
+    "lint": "eslint --config ../../crates/gnomon-node/eslint.config.js tests/*.mjs"
+  },
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "typescript": "7.0.2"
+  }
+}

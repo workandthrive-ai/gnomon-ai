@@ -64,6 +64,7 @@ description = "Install the project's dependencies"
 run = [
   "cargo fetch --locked",
   "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
+  "npm ci --prefix clients/typescript --ignore-scripts --no-audit --no-fund",
 ]
 
 [tasks.lint]
@@ -101,3 +102,10 @@ description = "Build the Node addon and test it"
 # crates/gnomon-node/package.json), as in the test-node job.
 tools = { node = "24.0.0" }
 run = "scripts/test-node.sh"
+
+[tasks."test:client-typescript"]
+description = "Build the TypeScript HTTP client and test it against gnomon serve"
+# The oldest Node the npm package supports (engines in
+# clients/typescript/package.json), as in the test-clients job.
+tools = { node = "24.0.0" }
+run = "scripts/test-ts-client.sh"

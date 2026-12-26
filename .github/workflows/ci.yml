@@ -132,6 +132,35 @@ jobs:
       # The task runs on Node 24.0.0, the oldest the npm package supports.
       - run: mise run test:node
 
+  # The HTTP clients (ADR-0040), a step for each. scripts/test-ts-client.sh
+  # fails when the checked-in TypeScript client differs from what the OpenAPI
+  # document generates, then builds it and runs its tests against `gnomon
+  # serve` and the test database, on the oldest Node the package supports.
+  test-clients:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MISE_ENABLE_TOOLS: node
+      TEST_IMAGE_REF: pgvector/pgvector:pg17
+      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          cache: false
+
+      - name: Pull the test database image
+        run: scripts/pull-test-image.sh
+
+      - run: mise run test:client-typescript
+
   # Mutation testing of the lines the pull request changes (ADR-0027, #205).
   # scripts/mutants.py takes the changed source files of gnomon, gnomon-server
   # and gnomon-model, and their test files from the committed coverage map. The
