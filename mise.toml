@@ -65,6 +65,7 @@ run = [
   "cargo fetch --locked",
   "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
   "npm ci --prefix clients/typescript --ignore-scripts --no-audit --no-fund",
+  "uv sync --locked --project clients/python",
 ]
 
 [tasks.lint]
@@ -109,3 +110,7 @@ description = "Build the TypeScript HTTP client and test it against gnomon serve
 # clients/typescript/package.json), as in the test-clients job.
 tools = { node = "24.0.0" }
 run = "scripts/test-ts-client.sh"
+
+[tasks."test:client-python"]
+description = "Test the Python HTTP client against gnomon serve"
+run = "scripts/test-py-client.sh"

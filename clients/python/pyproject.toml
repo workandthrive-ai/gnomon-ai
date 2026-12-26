@@ -1,0 +1,34 @@
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "gnomon-ai-client"
+version = "0.0.0"
+description = "The HTTP client of gnomon serve, a bi-temporal knowledge graph for agentic AI systems."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["httpx>=0.28,<1"]
+
+[project.urls]
+Repository = "https://github.com/workandthrive-ai/gnomon-ai"
+
+[dependency-groups]
+# What scripts/test-py-client.sh checks and tests the client with.
+dev = ["mypy==2.4.1", "pytest>=9,<10"]
+
+[tool.uv.build-backend]
+module-name = "gnomon_client"
+
+[tool.mypy]
+# The tests use the binding's fake chat endpoint.
+mypy_path = "$MYPY_CONFIG_FILE_DIR/../../crates/gnomon-python/tests"
+
+[[tool.mypy.overrides]]
+# The binding's file, which the binding's own checks cover.
+module = "fake_model"
+follow_imports = "silent"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -34,9 +34,15 @@ Beyond the calls, the bindings and the server differ in what they trust and what
   - It ends a call of an Operation with no bound of its own after `server.request_deadline_seconds`, 60 by default, with `unavailable`, and rolls back what the call had not committed.
 - A server that takes traffic from outside its host sits behind a TLS-terminating proxy that you run. The proxy owns TLS and the limits per client (README, Running the server).
 
-## The TypeScript HTTP client
+## The HTTP clients
 
-`gnomon-ai-client`, in [`clients/typescript`](../clients/typescript/README.md), calls the HTTP API from TypeScript or JavaScript. It is not published yet. Its types and methods are generated from the server's OpenAPI document, and its methods have the names of the npm package's: `addEpisode`, `search`, `context`, `runQueue` and the rest.
+Each client is generated from the server's OpenAPI document, and neither is published yet. Both release under gnomon's version number, so one version names one API.
+
+Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.
+
+### TypeScript
+
+`gnomon-ai-client` on npm, in [`clients/typescript`](../clients/typescript/README.md), calls the HTTP API from TypeScript or JavaScript. Its methods have the names of the npm package's: `addEpisode`, `search`, `context`, `runQueue` and the rest.
 
 ```ts
 import { Client } from 'gnomon-ai-client'
@@ -46,9 +52,23 @@ const caller = client.asUser(accessToken)
 const found = await caller.context({ query: 'billing', max_tokens: 500 }, { signal: AbortSignal.timeout(3000) })
 ```
 
-The client releases under gnomon's version number, so one version names one API.
+### Python
 
-Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.
+`gnomon-ai-client` on PyPI, imported as `gnomon_client` and kept in [`clients/python`](../clients/python/README.md), calls the HTTP API from Python 3.12 or later. Its methods have the names and arguments of the `gnomon` package's, each with a `_sync` twin.
+
+```python
+import asyncio
+
+from gnomon_client import Client
+
+client = Client("https://gnomon.internal.example")  # once, at module scope
+
+
+async def billing(access_token: str) -> str:
+    async with asyncio.timeout(3):
+        found = await client.as_user(access_token).context("billing", max_tokens=500)
+    return found["text"]
+```
 
 ## Where each interface runs
 
