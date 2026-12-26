@@ -53,6 +53,14 @@ jobs:
         env:
           GNOMON_TEST_SUPABASE_CLI: supabase
 
+      # The otlp feature is off by default, and the release binary builds with
+      # it. test-supabase shares these steps and skips this one.
+      - name: Test gnomon-server with the otlp feature
+        if: github.job == 'test-pg17'
+        run: cargo nextest run -p gnomon-server --features otlp
+        env:
+          GNOMON_TEST_SUPABASE_CLI: supabase
+
     env:
       MISE_ENABLE_TOOLS: cargo-nextest,uv,supabase
       GNOMON_TEST_IMAGE: pgvector
