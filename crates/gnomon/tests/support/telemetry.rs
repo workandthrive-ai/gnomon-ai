@@ -315,9 +315,11 @@ impl Capture {
     }
 }
 
-/// The codes of a refusal that comes before any Operation runs: the token's,
-/// and that of a Tenant the token does not carry (ADR-0018). Such a call has
-/// no span.
+/// The codes the cases expect of a call refused before any Operation runs:
+/// the token's, and that of a Tenant the token does not carry (ADR-0018).
+/// Such a call has no span. The database can answer `tenant_mismatch` too,
+/// inside an Operation that has its span. No case does that, and one that did
+/// would fail the count here.
 const REFUSED_BEFORE_THE_OPERATION: [&str; 2] = ["unauthenticated", "tenant_mismatch"];
 
 /// A conformance runner's Surface, failing a step unless each Surface that

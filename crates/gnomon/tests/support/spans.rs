@@ -1,6 +1,7 @@
 //! A subscriber that keeps gnomon's spans with their field values, for the
 //! tests of the span each Operation call emits. The capture of
-//! `telemetry.rs` reads names only.
+//! `telemetry.rs` reads names, and of the values only an Operation span's
+//! `operation` and `surface`.
 //!
 //! It is installed for the process, because tracing caches whether a callsite
 //! is enabled, and it files each span under the thread that opened it. A

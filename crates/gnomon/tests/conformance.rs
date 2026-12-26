@@ -338,30 +338,40 @@ fn check_metric(record: impl FnOnce(&Meter)) {
 }
 
 // The tests below prove the count of Operation spans fails on a step that
-// emits none, two or another Surface's.
+// emits none, two or another Surface's, and on a refused one that emits the
+// wrong count for its code.
 
-/// A Surface that emits the spans of `emits`, by name and `surface`, and
-/// answers that the call ran on the Rust API.
-struct Emits(&'static [(&'static str, &'static str)]);
+/// A Surface that emits `spans`, by `operation` and `surface`, and answers
+/// `outcome` as the Rust API.
+struct Emits {
+    spans: &'static [(&'static str, &'static str)],
+    outcome: Outcome,
+}
 
 impl Surface for Emits {
     fn call(&self, _: &Caller, _: &str, _: Value) -> impl Future<Output = Reply> {
-        for &(operation, surface) in self.0 {
+        for &(operation, surface) in self.spans {
             tracing::info_span!(target: "gnomon::operation", "a call", operation, surface);
         }
-        std::future::ready(Outcome::Ok(json!({})).on(SurfaceName::Rust))
+        std::future::ready(self.outcome.clone().on(SurfaceName::Rust))
     }
 }
 
-/// Runs one `search` step on a Surface that emits `spans`.
+/// Runs one `search` step that succeeds on a Surface that emits `spans`.
 async fn check_step(spans: &'static [(&'static str, &'static str)]) {
+    check_step_giving(Outcome::Ok(json!({})), spans).await;
+}
+
+/// Runs one `search` step on a Surface that emits `spans` and answers
+/// `outcome`.
+async fn check_step_giving(outcome: Outcome, spans: &'static [(&'static str, &'static str)]) {
     Capture::install();
     let caller = Caller {
         tenant: String::new(),
         scopes: Vec::new(),
         token: None,
     };
-    OneSpanEach(Emits(spans))
+    OneSpanEach(Emits { spans, outcome })
         .call(&caller, "search", json!({}))
         .await;
 }
@@ -387,6 +397,27 @@ async fn a_step_with_two_spans_fails() {
 #[should_panic(expected = "the Operation spans of a `search` step")]
 async fn a_step_with_the_span_of_another_surface_fails() {
     check_step(&[("search", "http")]).await;
+}
+
+#[tokio::test]
+async fn a_step_refused_before_its_operation_passes_with_no_span() {
+    for code in ["unauthenticated", "tenant_mismatch"] {
+        check_step_giving(Outcome::Error(code.into()), &[]).await;
+    }
+}
+
+/// An Operation that ran is not excused by the code it answered.
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_refused_with_tenant_mismatch_after_its_operation_ran_fails() {
+    let refused = Outcome::Error("tenant_mismatch".into());
+    check_step_giving(refused, &[("search", "rust")]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_refused_with_any_other_code_and_no_span_fails() {
+    check_step_giving(Outcome::Error("forbidden".into()), &[]).await;
 }
 
 /// Under `cargo test` the tests of a binary share the capture, so a step
