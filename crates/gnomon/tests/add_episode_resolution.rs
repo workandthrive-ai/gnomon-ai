@@ -70,6 +70,9 @@ impl ModelClient for Script {
             self.judgement.lock().unwrap().clone()
         } else if request.schema["properties"].get("nodes").is_some() {
             json!({ "nodes": [] })
+        } else if !request.schema.to_string().contains("\"owns\"") {
+            // With no registered Kinds, the Episode states no Edge.
+            json!({ "edges": [] })
         } else {
             // Every Node the Episode names is owned by the first account.
             json!({ "edges": [{
@@ -150,6 +153,19 @@ async fn different_from(w: &World, node: NodeId) -> Vec<NodeId> {
     steps.into_iter().map(|s| s.neighbour).collect()
 }
 
+/// The names of the candidates the judgement call offered for one mention,
+/// in the order of their indexes.
+fn offered(call: &ModelRequest, mention: usize) -> Vec<String> {
+    let input = call.messages[0].text.split("The mentions:\n").nth(1);
+    let sent: Value = serde_json::from_str(input.unwrap()).unwrap();
+    sent[mention]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn node_ids(report: &StageReport) -> Vec<NodeId> {
     let StageReport::Written(write) = report else {
         panic!("{report:?}")
@@ -219,7 +235,7 @@ async fn other_mentions_are_judged_in_one_call_with_their_top_candidates_aliases
             ("Initech", "company"),
             ("Jo", "account"),
         ],
-        json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 0 }] }),
+        json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": 0, "confusable": [] }] }),
     );
     let pipeline = Pipeline::new(model.models(), ontology())
         .with_resolution(gnomon::pipeline::ResolutionSettings {
@@ -262,7 +278,7 @@ async fn a_doubtful_answer_creates_a_new_node_and_records_nothing() {
     let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
     let model = Script::new(
         vec![("Acme Ltd", "company"), ("Jo", "account")],
-        json!({ "judgements": [{ "mention": 0, "decision": "unsure", "candidate": 0 }] }),
+        json!({ "judgements": [{ "mention": 0, "decision": "unsure", "candidate": 0, "confusable": [] }] }),
     );
     let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
 
@@ -286,7 +302,7 @@ async fn a_reply_that_names_no_such_candidate_is_doubt() {
         let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
         let model = Script::new(
             vec![("Acme Ltd", "company")],
-            json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": candidate }] }),
+            json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": candidate, "confusable": [] }] }),
         );
         let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
 
@@ -316,7 +332,7 @@ async fn a_judged_match_that_already_holds_the_mention_as_its_name_or_an_alias_g
         .await;
         let model = Script::new(
             vec![("Acme", "company")],
-            json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": candidate }] }),
+            json!({ "judgements": [{ "mention": 0, "decision": "same", "candidate": candidate, "confusable": [] }] }),
         );
         let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
 
@@ -347,13 +363,12 @@ async fn a_judged_match_that_already_holds_the_mention_as_its_name_or_an_alias_g
 }
 
 #[tokio::test]
-async fn a_rejected_candidate_above_the_threshold_is_recorded_different_from_and_not_proposed_again()
- {
+async fn a_candidate_named_confusable_is_recorded_different_from_and_not_proposed_again() {
     let w = World::new().await;
     let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
     let model = Script::new(
         vec![("Acme Ltd", "company")],
-        json!({ "judgements": [{ "mention": 0, "decision": "different", "candidate": 0 }] }),
+        json!({ "judgements": [{ "mention": 0, "decision": "different", "candidate": 0, "confusable": [0] }] }),
     );
     let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
 
@@ -383,7 +398,7 @@ async fn a_rejected_candidate_above_the_threshold_is_recorded_different_from_and
     // the model is shown only the one the mention is closer to.
     let third = Script::new(
         vec![("Acme Ltd.", "company"), ("Zed", "account")],
-        json!({ "judgements": [{ "mention": 0, "decision": "unsure", "candidate": 0 }] }),
+        json!({ "judgements": [{ "mention": 0, "decision": "unsure", "candidate": 0, "confusable": [] }] }),
     );
     let pipeline = Pipeline::new(third.models(), ontology()).with_timing(fast());
     // "Acme Ltd." normalises to no exact match: the trailing dot differs.
@@ -405,29 +420,102 @@ async fn a_rejected_candidate_above_the_threshold_is_recorded_different_from_and
 }
 
 #[tokio::test]
-async fn a_rejected_candidate_below_the_threshold_is_not_recorded() {
+async fn the_two_episodes_of_issue_592_record_no_different_from_when_no_candidate_is_named() {
     let w = World::new().await;
-    let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
-    let model = Script::new(
-        vec![("Acme Ltd", "company")],
-        json!({ "judgements": [{ "mention": 0, "decision": "different", "candidate": 0 }] }),
-    );
-    let pipeline = Pipeline::new(model.models(), ontology())
-        .with_resolution(gnomon::pipeline::ResolutionSettings {
-            different_from_score: 1.0,
-            ..Default::default()
-        })
-        .with_timing(fast());
+    let pipeline = |model: &Arc<Script>| {
+        Pipeline::new(model.models(), Ontology::default())
+            .with_timing(fast())
+            .with_embedder(Names::new(false))
+    };
+    // No Kind narrows the candidates, so a person is one for a company.
+    let first = Script::new(vec![("Ana", "node"), ("Acme", "node")], json!({}));
+    let one = pipeline(&first)
+        .add_episode(&w.caller(), request(&w, "Ana: I work at Acme."))
+        .await
+        .unwrap();
+    let before = node_ids(&one.stages[0].report);
 
-    let result = pipeline
-        .add_episode(&w.caller(), request(&w, "Acme Ltd."))
+    let second = Script::new(
+        vec![("Ana", "node"), ("Initech", "node")],
+        json!({ "judgements": [
+            { "mention": 1, "decision": "different", "candidate": 0, "confusable": [] }
+        ] }),
+    );
+    let two = pipeline(&second)
+        .add_episode(&w.caller(), request(&w, "Ana: I work at Initech now."))
         .await
         .unwrap();
 
-    assert_eq!(nodes(&w).await, 2);
-    assert!(different_from(&w, a).await.is_empty());
+    // Both earlier Nodes were offered for "Initech".
+    let calls = second.judgements();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(offered(&calls[0], 0).len(), 2);
+    let initech = node_ids(&two.stages[0].report)[1];
+    assert!(!before.contains(&initech));
+    assert!(different_from(&w, initech).await.is_empty());
+    for node in before {
+        assert!(different_from(&w, node).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn only_the_candidate_the_judgement_names_is_recorded() {
+    let w = World::new().await;
+    let mut seeded = Vec::new();
+    for name in ["Acme Limited", "Acme Holdings", "Acme Partners"] {
+        seeded.push((name, seed(&w, "company", json!({ "name": name })).await));
+    }
+    // 1 is named twice. No candidate offered has any of the other indexes.
+    let model = Script::new(
+        vec![("Acme", "company")],
+        json!({ "judgements": [
+            { "mention": 0, "decision": "different", "candidate": 0, "confusable": [1, 3, 64, -1, 1] }
+        ] }),
+    );
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w, "Acme."))
+        .await
+        .unwrap();
+
+    // An index that was never offered does not send the reply to repair.
+    assert_eq!(model.judgements().len(), 1);
+    let sent = offered(&model.judgements()[0], 0);
+    assert_eq!(sent.len(), 3);
+    let named = seeded.iter().find(|(name, _)| *name == sent[1]).unwrap().1;
     let new = node_ids(&result.stages[0].report)[0];
-    assert!(different_from(&w, new).await.is_empty());
+    assert_eq!(different_from(&w, new).await, vec![named]);
+    for (_, node) in seeded {
+        let expected = if node == named { vec![new] } else { vec![] };
+        assert_eq!(different_from(&w, node).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_same_or_unsure_answer_records_nothing_though_it_names_a_candidate() {
+    for decision in ["same", "unsure"] {
+        let w = World::new().await;
+        let a = seed(&w, "company", json!({ "name": "Acme Limited" })).await;
+        let b = seed(&w, "company", json!({ "name": "Acme Holdings" })).await;
+        let model = Script::new(
+            vec![("Acme", "company")],
+            json!({ "judgements": [
+                { "mention": 0, "decision": decision, "candidate": 0, "confusable": [0, 1] }
+            ] }),
+        );
+        let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+        let result = pipeline
+            .add_episode(&w.caller(), request(&w, "Acme."))
+            .await
+            .unwrap();
+
+        let node = node_ids(&result.stages[0].report)[0];
+        for n in [a, b, node] {
+            assert!(different_from(&w, n).await.is_empty(), "{decision}");
+        }
+    }
 }
 
 const DIM: usize = support::DEFAULT_DIMENSION as usize;
@@ -517,7 +605,7 @@ async fn a_company_only_a_vector_finds(w: &World) -> NodeId {
 fn hooli_script() -> Arc<Script> {
     Script::new(
         vec![("Jo", "account"), ("Hooli", "company")],
-        json!({ "judgements": [{ "mention": 1, "decision": "same", "candidate": 0 }] }),
+        json!({ "judgements": [{ "mention": 1, "decision": "same", "candidate": 0, "confusable": [] }] }),
     )
 }
 
