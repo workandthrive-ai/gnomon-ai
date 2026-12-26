@@ -11,8 +11,9 @@
 //! written for, `as_of_valid`. Regenerating one closes the old row and adds a
 //! new one, so a read at an earlier known-at instant still finds the old row
 //! (ADR-0015). Erasure removes every row, closed or open, that cites an erased
-//! Episode, and every Summary of an erased Node and Community that holds one
-//! (ADR-0003).
+//! Episode, every Summary of an erased Node and of the Nodes at both ends of
+//! an erased Edge, and every Community that holds one of those Nodes
+//! (ADR-0003, ADR-0054).
 
 use jiff::Timestamp;
 

@@ -192,6 +192,7 @@ async fn in_single_tenant_mode_claims_that_bind_no_tenant_reach_only_the_default
 async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_of_every_table() {
     let db = TestDb::migrated().await;
     db.grant_kind_registration("authenticated").await;
+    db.grant_erasure("authenticated").await;
     let first = db.default_tenant().await.0;
     // A single-tenant deployment writes a row into every table through the
     // Store, naming no Tenant.
@@ -204,6 +205,12 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .unwrap(),
     );
+    // An Erasure writes the Scope's erasure count. Before anything else is
+    // written, it erases nothing.
+    single
+        .erase_scope(None, &Scope::new("support"))
+        .await
+        .unwrap();
     single
         .register_kind(&gnomon::NewKind {
             tenant: None,
@@ -372,6 +379,10 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
     .await;
     // A Summary of the Node and a Community holding it, each citing the
     // Episode (ADR-0014, `0003_reads_and_writes.sql`).
+    let count = single
+        .erasure_count(None, &Scope::new("support"))
+        .await
+        .unwrap();
     single
         .write_summary(
             None,
@@ -382,6 +393,8 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
                 as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            count,
+            count,
         )
         .await
         .unwrap();
@@ -397,6 +410,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
                 as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
+            count,
         )
         .await
         .unwrap();
@@ -428,6 +442,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "episode_retraction",
         "retracted_version_episode",
         "sentence",
+        "erasure_count",
         "stage_record",
         "stage_usage",
         "statement",

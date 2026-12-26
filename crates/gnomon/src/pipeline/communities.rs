@@ -32,6 +32,14 @@
 //! An Edge between members with no Sentence yet puts its group off, as it
 //! puts a Node's Summary off (#37): the Sentence stage writes it first, so no
 //! Community leaves an Edge out.
+//!
+//! A refresh reads the Scope's erasure count before it reads the graph, and
+//! passes it with each Community (ADR-0054). Once an Erasure has reached the
+//! Scope, the Store refuses a group's writes, and the group's transaction
+//! commits nothing. The refresh then reads the count and the graph again and
+//! decides again, as often as a conflict runs a transaction again. A group it
+//! has committed is found up to date and costs no further model call. Past
+//! that bound the groups still to be written are left for the next refresh.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -42,7 +50,7 @@ use serde_json::{Value, json};
 
 use super::Pipeline;
 use super::graph::with_deployment;
-use super::rerun::rerun_on_conflict;
+use super::rerun::{Reruns, refused_by_erasure, rerun_on_conflict};
 use super::summaries::{CitableScopes, Refresh};
 use super::usage::Metered;
 use crate::leiden::{GraphDataBuilder, Leiden, LeidenConfig, Partition};
@@ -232,6 +240,11 @@ pub enum CommunityOutcome {
     SentencesPending,
     /// A model call failed. Nothing of its linked group was committed.
     Failed(ModelError),
+    /// An Erasure reached the Scope each time it was read and written, so
+    /// nothing of its linked group was committed (ADR-0054). The next refresh
+    /// takes it up. The HTTP API reports it as the error
+    /// `store.erasure_count_moved`.
+    ErasureCountMoved,
 }
 
 /// One Community the new partition holds, and what the refresh did for it.
@@ -342,6 +355,8 @@ struct Group {
 
 /// Everything decided before the first model call.
 struct Plan {
+    /// The Scope's erasure count, read before the graph.
+    erasure_count: i64,
     candidates: Vec<Candidate>,
     groups: Vec<Group>,
     stored: Vec<Community>,
@@ -389,12 +404,9 @@ impl Pipeline {
         minimum: usize,
     ) -> Result<CommunityRefresh, Error> {
         let minimum = minimum.max(1);
-        let mut tx = caller.transaction(tenant).await?;
-        let tenant = tx.tenant();
-        let planned = self.plan(&mut tx, scope, as_of_valid, minimum).await;
-        let closed = tx.rollback().await;
-        let plan = planned?;
-        closed?;
+        let probe = caller.transaction(tenant).await?;
+        let tenant = probe.tenant();
+        probe.rollback().await?;
 
         let metered = Metered::new(&self.models);
         let on = Refresh {
@@ -404,17 +416,67 @@ impl Pipeline {
             as_of_valid,
         };
         let mut out = CommunityRefresh::default();
-        let mut reports: Vec<CommunityReport> = Vec::new();
-        for group in &plan.groups {
-            let settled = self.settle(&on, &metered, &plan, group, minimum).await?;
-            out.ended.extend(settled.ended);
-            for (n, outcome) in settled.outcomes {
-                reports.push(CommunityReport {
-                    members: plan.candidates[n].members.iter().copied().collect(),
-                    outcome,
+        let mut reruns = Reruns::new(&self.timing);
+        // What any reading of this run wrote, by members. While it still
+        // stands, a later reading finds it stored, and the report says that
+        // this run wrote it.
+        let mut written: HashMap<Vec<NodeId>, CommunityId> = HashMap::new();
+        // Whether no rerun is left, so no further group of this reading can
+        // be written.
+        let mut outdated = false;
+        let mut reports = loop {
+            let mut tx = caller.transaction(tenant).await?;
+            let planned = self.plan(&mut tx, scope, as_of_valid, minimum).await;
+            let closed = tx.rollback().await;
+            let plan = planned?;
+            closed?;
+
+            let mut reports: Vec<CommunityReport> = Vec::new();
+            let mut again = false;
+            for group in &plan.groups {
+                let settled = self
+                    .settle(&on, &metered, &plan, group, minimum, outdated)
+                    .await?;
+                if settled.is_none() && !outdated {
+                    if reruns.another().await {
+                        again = true;
+                        break;
+                    }
+                    outdated = true;
+                }
+                let settled = settled.unwrap_or_else(|| Settled {
+                    outcomes: group
+                        .news
+                        .iter()
+                        .map(|&n| (n, CommunityOutcome::ErasureCountMoved))
+                        .collect(),
+                    ended: Vec::new(),
                 });
+                out.ended.extend(settled.ended);
+                for (n, mut outcome) in settled.outcomes {
+                    let candidate = &plan.candidates[n];
+                    let members: Vec<NodeId> = candidate.members.iter().copied().collect();
+                    match outcome {
+                        CommunityOutcome::Written(id) => {
+                            written.insert(members.clone(), id);
+                        }
+                        CommunityOutcome::Fresh | CommunityOutcome::Deferred { .. } => {
+                            let stands = candidate.matched.map(|s| plan.stored[s].id);
+                            if let Some(id) = stands
+                                && written.get(&members) == Some(&id)
+                            {
+                                outcome = CommunityOutcome::Written(id);
+                            }
+                        }
+                        _ => {}
+                    }
+                    reports.push(CommunityReport { members, outcome });
+                }
             }
-        }
+            if !again {
+                break reports;
+            }
+        };
         reports.sort_by_key(|r| r.members[0]);
         out.communities = reports;
         out.usage = metered.usage();
@@ -430,6 +492,9 @@ impl Pipeline {
         as_of_valid: Timestamp,
         minimum: usize,
     ) -> Result<Plan, Error> {
+        // Before every input, so an Erasure that falls between two reads of
+        // them moves the count.
+        let erasure_count = tx.erasure_count(scope).await?;
         let now = CommunityInputs::read(tx, scope, AsOf::current(as_of_valid)).await?;
         let graph = build_graph(&now.edges);
         let stored = tx.read_scope_communities(scope).await?;
@@ -525,6 +590,7 @@ impl Pipeline {
             })
             .collect();
         Ok(Plan {
+            erasure_count,
             candidates,
             groups,
             stored,
@@ -532,7 +598,9 @@ impl Pipeline {
     }
 
     /// Finishes a linked group's model calls, then commits its writes and its
-    /// ends in one transaction.
+    /// ends in one transaction. `None` when an Erasure had the Store refuse
+    /// it. An `outdated` reading has been refused already, so a group with a
+    /// Community to write is refused with no model call.
     async fn settle(
         &self,
         on: &Refresh<'_>,
@@ -540,7 +608,8 @@ impl Pipeline {
         plan: &Plan,
         group: &Group,
         minimum: usize,
-    ) -> Result<Settled, Error> {
+        outdated: bool,
+    ) -> Result<Option<Settled>, Error> {
         let Refresh {
             caller,
             tenant,
@@ -557,10 +626,18 @@ impl Pipeline {
                 .iter()
                 .any(|&n| matches!(&candidates[n].decision, Decision::Write(i) if i.pending))
         {
-            return Ok(Settled {
+            return Ok(Some(Settled {
                 outcomes: all(CommunityOutcome::SentencesPending),
                 ended: Vec::new(),
-            });
+            }));
+        }
+        if outdated
+            && group
+                .news
+                .iter()
+                .any(|&n| matches!(candidates[n].decision, Decision::Write(_)))
+        {
+            return Ok(None);
         }
 
         // The model calls come first, with no transaction open.
@@ -572,10 +649,10 @@ impl Pipeline {
                         texts.insert(n, text);
                     }
                     Err(e) => {
-                        return Ok(Settled {
+                        return Ok(Some(Settled {
                             outcomes: all(CommunityOutcome::Failed(e)),
                             ended: Vec::new(),
-                        });
+                        }));
                     }
                 }
             }
@@ -619,8 +696,20 @@ impl Pipeline {
         let written = if ends.is_empty() && writes.is_empty() {
             Vec::new()
         } else {
-            self.commit_group(caller, tenant, scope, &ends, &writes)
-                .await?
+            let count = plan.erasure_count;
+            let committed = self
+                .commit_group(caller, tenant, scope, &ends, &writes, count)
+                .await;
+            match committed {
+                Ok(written) => written,
+                Err(e) => {
+                    return if refused_by_erasure(caller, tenant, &e, &[(scope, count)]).await? {
+                        Ok(None)
+                    } else {
+                        Err(e)
+                    };
+                }
+            }
         };
         let mut ids = written.into_iter();
         let mut outcomes = Vec::new();
@@ -642,10 +731,10 @@ impl Pipeline {
         }
         // The ends that a Missing replacement caused are in `ends` too: a
         // stored Community that no kept new one matches.
-        Ok(Settled {
+        Ok(Some(Settled {
             outcomes,
             ended: ends,
-        })
+        }))
     }
 
     async fn write_community_prose(
@@ -683,7 +772,7 @@ impl Pipeline {
         Ok(content.to_owned())
     }
 
-    /// Ends and writes one group's Communities in one transaction, which runs
+    /// Writes and ends one group's Communities in one transaction, which runs
     /// again after a conflict. It returns the new rows' IDs in the order of
     /// `writes`.
     async fn commit_group(
@@ -693,9 +782,10 @@ impl Pipeline {
         scope: &Scope,
         ends: &[CommunityId],
         writes: &[(usize, NewCommunity)],
+        erasure_count: i64,
     ) -> Result<Vec<CommunityId>, Error> {
         rerun_on_conflict(&self.timing, || {
-            self.commit_once(caller, tenant, scope, ends, writes)
+            self.commit_once(caller, tenant, scope, ends, writes, erasure_count)
         })
         .await
     }
@@ -707,17 +797,21 @@ impl Pipeline {
         scope: &Scope,
         ends: &[CommunityId],
         writes: &[(usize, NewCommunity)],
+        erasure_count: i64,
     ) -> Result<Vec<CommunityId>, Error> {
         let mut tx = caller.transaction(tenant).await?;
         // The Scope's lock keeps another writer of the Scope from taking Node
         // locks between ours, which are not in one order across the calls.
         tx.lock_scope(scope, self.scope_lock_timeout).await?;
-        for end in ends {
-            tx.end_community(scope, *end).await?;
-        }
+        // The writes come first: each takes the Scope's erasure count before
+        // any Node lock, which is the order an Erasure takes them in, and an
+        // end takes Node locks without the count.
         let mut ids = Vec::new();
         for (_, community) in writes {
-            ids.push(tx.write_community(community).await?);
+            ids.push(tx.write_community(community, erasure_count).await?);
+        }
+        for end in ends {
+            tx.end_community(scope, *end).await?;
         }
         tx.commit().await?;
         Ok(ids)

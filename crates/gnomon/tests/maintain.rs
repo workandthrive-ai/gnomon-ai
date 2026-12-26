@@ -567,6 +567,182 @@ async fn after_an_erasure_it_rebuilds_only_from_the_remaining_episodes() {
     assert!(!communities[0].members.contains(&spy));
 }
 
+/// Every Sentence, Summary and Community of the Scope `support`, current and
+/// closed, each after the name of its table, past RLS.
+async fn texts(w: &World) -> Vec<String> {
+    w.db.admin()
+        .await
+        .query(
+            "select 'sentence: ' || sentence from gnomon.sentence where scope = $1
+             union all
+             select 'summary: ' || content from gnomon.summary where scope = $1
+             union all
+             select 'community: ' || content from gnomon.community where scope = $1
+             order by 1",
+            &[&SCOPE],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// How many Sentences, Summaries and Communities are among `texts`.
+fn kinds(texts: &[String]) -> [usize; 3] {
+    ["sentence: ", "summary: ", "community: "]
+        .map(|kind| texts.iter().filter(|t| t.starts_with(kind)).count())
+}
+
+/// Checks what follows an Erasure of what gave the texts `before` the words
+/// `erased`: no text holds them, the Scope is due for `maintain`, and the run
+/// the queue makes writes the removed texts again without them. `rebuilt` is
+/// how many Sentences, Summaries and Communities stand after it.
+async fn assert_the_queue_rebuilds(
+    w: &World,
+    rig: &Rig,
+    before: &[String],
+    erased: &str,
+    rebuilt: [usize; 3],
+) {
+    let held: Vec<String> = before
+        .iter()
+        .filter(|t| t.contains(erased))
+        .cloned()
+        .collect();
+    assert!(
+        kinds(&held).iter().all(|n| *n > 0),
+        "each kind of text held it: {held:?}"
+    );
+    let left = texts(w).await;
+    assert!(left.iter().all(|t| !t.contains(erased)), "{left:?}");
+    let missing = kinds(&left);
+    assert!(
+        missing[1] < rebuilt[1] && missing[2] < rebuilt[2],
+        "a Summary and a Community went: {left:?}"
+    );
+    let inputs = rig.model_calls();
+    let caller = w.caller();
+    assert_eq!(caller.count_due(w.tenant).await.unwrap().maintains, 1);
+
+    let report = rig
+        .pipeline()
+        .run_queue(&caller, w.tenant, Duration::from_secs(60), 100)
+        .await
+        .unwrap();
+
+    assert_eq!(report.maintained, 1, "{report:?}");
+    assert_eq!(report.left_due.maintains, 0, "a failed run is due again");
+    let after = texts(w).await;
+    assert_eq!(kinds(&after), rebuilt, "{after:?}");
+    assert!(after.iter().all(|t| !t.contains(erased)), "{after:?}");
+    let asked = rig.chat.inputs.lock().unwrap()[inputs..].to_vec();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|i| !i.contains(erased)), "{asked:?}");
+}
+
+#[tokio::test]
+async fn the_run_an_erase_episode_queues_writes_the_texts_that_held_a_lost_name_again() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let nodes = triangle(&w, ep, ["Ann", "Bob", "Cy"]).await;
+    // Another Episode renames Ann, and nothing else states that name.
+    let naming = w.episode(at(2024, 1, 2), None).await;
+    w.write(
+        nodes[0],
+        naming,
+        ValidTime::UNKNOWN,
+        json!({ "name": "Quasimodo" }),
+    )
+    .await;
+    let rig = Rig::new();
+    maintain(&rig.pipeline(), &w).await;
+    let before = texts(&w).await;
+    assert_eq!(kinds(&before), [3, 3, 1]);
+
+    w.erase(naming).await;
+
+    // Only the Edge between Bob and Cy keeps its Sentence.
+    assert_eq!(kinds(&texts(&w).await), [1, 0, 0]);
+    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3, 1]).await;
+    let after = texts(&w).await;
+    assert!(after.contains(&"sentence: Ann same_as Bob".to_owned()));
+}
+
+#[tokio::test]
+async fn the_run_an_erase_node_queues_writes_its_neighbours_texts_without_it() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let nodes = triangle(&w, ep, ["Ann", "Bob", "Cy"]).await;
+    let spy = account(&w, ep, "Quasimodo").await;
+    link(&w, spy, nodes[0], ep).await;
+    link(&w, spy, nodes[1], ep).await;
+    let rig = Rig::new();
+    maintain(&rig.pipeline(), &w).await;
+    let before = texts(&w).await;
+
+    w.erase_node(spy).await;
+
+    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3, 1]).await;
+}
+
+#[tokio::test]
+async fn the_run_an_erase_edge_queues_writes_its_ends_texts_without_it() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let nodes = triangle(&w, ep, ["Ann", "Bob", "Cy"]).await;
+    let edges = w
+        .caller()
+        .read_scope_edges(w.tenant, &Scope::new(SCOPE), AsOf::current(now()))
+        .await
+        .unwrap();
+    let edge = edges
+        .iter()
+        .find(|e| (e.source, e.target) == (nodes[0], nodes[1]))
+        .unwrap()
+        .edge;
+    let rig = Rig::new();
+    maintain(&rig.pipeline(), &w).await;
+    let before = texts(&w).await;
+
+    w.erase_edge(edge).await;
+
+    // Ann and Bob are still joined through Cy.
+    assert_the_queue_rebuilds(&w, &rig, &before, "Ann same_as Bob", [2, 3, 1]).await;
+}
+
+#[tokio::test]
+async fn the_run_an_erase_scope_queues_in_another_scope_writes_its_texts_without_the_erased_one() {
+    let w = World::new().await;
+    let ep = w.episode(at(2024, 1, 1), None).await;
+    let b = w
+        .episode_in("billing", at(2024, 1, 2), "billing's Episode")
+        .await;
+    let nodes = triangle(&w, ep, ["Ann", "Bob", "Cy"]).await;
+    // An Edge of support, that support's Episode states, to billing's Node.
+    let company = w
+        .node_in("billing", "company", b, json!({ "name": "Quasimodo" }))
+        .await;
+    w.edge_in(SCOPE, nodes[0], company, ep, json!({ "share": 5 }))
+        .await;
+    let rig = Rig::new();
+    // A caller of both Scopes, so that the texts of support name the company.
+    rig.pipeline()
+        .maintain(
+            &w.seeing(&[SCOPE, "billing"]),
+            w.tenant,
+            &Scope::new(SCOPE),
+            now(),
+        )
+        .await
+        .unwrap();
+    let before = texts(&w).await;
+
+    w.erase_scope("billing").await;
+
+    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3, 1]).await;
+}
+
 #[tokio::test]
 async fn a_gap_a_model_refuses_is_recorded_and_skipped_until_it_is_reset() {
     let w = World::new().await;

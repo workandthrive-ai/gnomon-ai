@@ -476,34 +476,32 @@ async fn citations_appear_only_when_asked_and_name_episodes_without_their_text()
     );
 
     // A Summary and a Community cite the Episodes they were derived from.
-    w.caller()
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(SCOPE),
-                node: a,
-                content: "Jo summary prose".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(e)],
-            },
-        )
-        .await
-        .unwrap();
-    w.caller()
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![a, c],
-                content: "Jo community prose".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(e)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.caller(),
+        &NewSummary {
+            scope: Scope::new(SCOPE),
+            node: a,
+            content: "Jo summary prose".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(e)],
+        },
+    )
+    .await
+    .unwrap();
+    w.write_community(
+        &w.caller(),
+        &NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![a, c],
+            content: "Jo community prose".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(e)],
+        },
+    )
+    .await
+    .unwrap();
     for include_citations in [true, false] {
         let mut r = request(&w, "prose", 10_000);
         r.include_citations = include_citations;
@@ -533,34 +531,32 @@ async fn the_reranker_reads_a_name_with_the_opening_of_its_summary_and_a_summary
     let w = World::new().await;
     let (a, e) = account(&w, "Quasar").await;
     let long = format!("Quasar {}", "x".repeat(1000));
-    w.caller()
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(SCOPE),
-                node: a,
-                content: long.clone(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(e)],
-            },
-        )
-        .await
-        .unwrap();
-    w.caller()
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![a],
-                content: "Quasar community prose".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(e)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.caller(),
+        &NewSummary {
+            scope: Scope::new(SCOPE),
+            node: a,
+            content: long.clone(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(e)],
+        },
+    )
+    .await
+    .unwrap();
+    w.write_community(
+        &w.caller(),
+        &NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: vec![a],
+            content: "Quasar community prose".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(e)],
+        },
+    )
+    .await
+    .unwrap();
     let reranker = scored(Some(|_| 1.0));
 
     let context = pipeline()

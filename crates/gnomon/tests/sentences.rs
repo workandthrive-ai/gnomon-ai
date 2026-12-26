@@ -10,11 +10,11 @@
 
 mod support;
 
-use gnomon::{AsOf, Error, StageWrite, ValidTime, VersionId, Versioned};
+use gnomon::{AsOf, EpisodeId, Error, Gap, Scope, StageWrite, ValidTime, VersionId, Versioned};
 use serde_json::json;
 use support::branches;
 use support::erasure::{
-    World, assert_no_unused_full_vector, assert_search_counts_match_the_token_rows, at,
+    SCOPE, World, assert_no_unused_full_vector, assert_search_counts_match_the_token_rows, at,
 };
 use support::vectors::{Rng, embed_text, text_hash};
 use tokio_postgres::Client;
@@ -74,7 +74,12 @@ async fn storing_a_sentence_creates_no_version_changes_no_recorded_time_and_is_f
     assert_eq!(found(&w, "holds").await, vec![]);
 
     w.caller()
-        .store_sentence(w.tenant, version, "Ada holds seven percent of Acme")
+        .store_sentence(
+            w.tenant,
+            version,
+            "Ada holds seven percent of Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
 
@@ -111,7 +116,7 @@ async fn a_sentences_words_and_counts_are_written_in_its_own_transaction() {
     let w = World::new().await;
     let (owns, version) = owned(&w).await;
     let search = "select edge_id from gnomon.search_full_text($1, 'holds', $2, null, 10)";
-    let store = "select gnomon.store_sentence($1, $2, 'Ada holds seven percent of Acme')";
+    let store = "select gnomon.store_sentence($1, $2, 'Ada holds seven percent of Acme', 0)";
 
     // Inside the transaction that stores it, the Sentence's words are found
     // already, with the transaction's own changes to the counts.
@@ -163,11 +168,21 @@ async fn storing_again_replaces_the_sentence_and_its_words() {
     let admin = w.db.admin().await;
     let before = versions(&admin).await;
     w.caller()
-        .store_sentence(w.tenant, version, "Ada holds seven percent of Acme")
+        .store_sentence(
+            w.tenant,
+            version,
+            "Ada holds seven percent of Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
     w.caller()
-        .store_sentence(w.tenant, version, "Ada owns a stake in Acme")
+        .store_sentence(
+            w.tenant,
+            version,
+            "Ada owns a stake in Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
 
@@ -181,7 +196,12 @@ async fn storing_again_replaces_the_sentence_and_its_words() {
 
     // The same text again changes nothing.
     w.caller()
-        .store_sentence(w.tenant, version, "Ada owns a stake in Acme")
+        .store_sentence(
+            w.tenant,
+            version,
+            "Ada owns a stake in Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
     assert_eq!(found(&w, "stake").await, vec![Versioned::Edge(owns)]);
@@ -226,7 +246,7 @@ async fn replacing_a_sentence_removes_its_old_embedding_from_vector_search_and_t
     let (old_vector, new_vector) = (rng.unit(), rng.unit());
     let old = "Ada holds seven percent of Acme";
     w.caller()
-        .store_sentence(w.tenant, version, old)
+        .store_sentence(w.tenant, version, old, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     embed_text(&w, "support", old, &old_vector).await.unwrap();
@@ -238,7 +258,7 @@ async fn replacing_a_sentence_removes_its_old_embedding_from_vector_search_and_t
 
     let new = "Ada owns a stake in Acme";
     w.caller()
-        .store_sentence(w.tenant, version, new)
+        .store_sentence(w.tenant, version, new, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
 
@@ -275,13 +295,13 @@ async fn storing_the_same_sentence_again_keeps_its_embedding() {
     let v = Rng::new(27).unit();
     let text = "Ada holds seven percent of Acme";
     w.caller()
-        .store_sentence(w.tenant, version, text)
+        .store_sentence(w.tenant, version, text, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
     embed_text(&w, "support", text, &v).await.unwrap();
 
     w.caller()
-        .store_sentence(w.tenant, version, text)
+        .store_sentence(w.tenant, version, text, w.erasure_count(SCOPE).await)
         .await
         .unwrap();
 
@@ -311,7 +331,12 @@ async fn a_caller_of_two_scopes_stores_a_sentence_in_its_versions_own_scope() {
     let (owns, version) = owned(&w).await;
 
     w.seeing(&["support", "billing"])
-        .store_sentence(w.tenant, version, "Ada holds seven percent of Acme")
+        .store_sentence(
+            w.tenant,
+            version,
+            "Ada holds seven percent of Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
 
@@ -347,14 +372,19 @@ async fn replacing_a_sentence_keeps_a_full_vector_another_version_or_a_name_stil
     let other = w.current_edge_version(other_edge, at(2024, 6, 1)).await;
     for v in [version, other] {
         w.caller()
-            .store_sentence(w.tenant, v, shared)
+            .store_sentence(w.tenant, v, shared, w.erasure_count(SCOPE).await)
             .await
             .unwrap();
     }
     embed_text(&w, "support", shared, &vector).await.unwrap();
 
     w.caller()
-        .store_sentence(w.tenant, version, "Ada owns a stake in Acme")
+        .store_sentence(
+            w.tenant,
+            version,
+            "Ada owns a stake in Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
 
@@ -367,7 +397,12 @@ async fn replacing_a_sentence_keeps_a_full_vector_another_version_or_a_name_stil
     // With that Version's Sentence replaced too, the Node's name and text
     // still use it.
     w.caller()
-        .store_sentence(w.tenant, other, "Bob owns one percent of Acme Holdings")
+        .store_sentence(
+            w.tenant,
+            other,
+            "Bob owns one percent of Acme Holdings",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
     let (bits, full) = embeddings(&admin, "support").await;
@@ -420,9 +455,10 @@ async fn a_node_version_a_version_the_caller_cannot_see_and_an_empty_sentence_ar
         (billing_version, "another Scope's Edge Version"),
         (VersionId(Uuid::new_v4()), "no Version at all"),
     ] {
+        // Whatever count it comes with: there is no Scope to check it in.
         let refused = w
             .caller()
-            .store_sentence(w.tenant, v, "A Sentence.")
+            .store_sentence(w.tenant, v, "A Sentence.", w.erasure_count(SCOPE).await + 1)
             .await
             .unwrap_err();
         assert!(
@@ -433,7 +469,7 @@ async fn a_node_version_a_version_the_caller_cannot_see_and_an_empty_sentence_ar
     for empty in ["", "   "] {
         let refused = w
             .caller()
-            .store_sentence(w.tenant, version, empty)
+            .store_sentence(w.tenant, version, empty, w.erasure_count(SCOPE).await)
             .await
             .unwrap_err();
         assert_eq!(
@@ -444,7 +480,12 @@ async fn a_node_version_a_version_the_caller_cannot_see_and_an_empty_sentence_ar
     }
     let refused = w
         .caller()
-        .store_sentence(support::tenant(), version, "A Sentence.")
+        .store_sentence(
+            support::tenant(),
+            version,
+            "A Sentence.",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -474,7 +515,12 @@ async fn a_sentence_of_a_closed_version_is_stored_and_found_as_of_then() {
     // The Pipeline may store a Sentence after a later write closed its
     // Version. It is found at a known-at instant the Version held.
     w.caller()
-        .store_sentence(w.tenant, first, "Ada holds seven percent of Acme")
+        .store_sentence(
+            w.tenant,
+            first,
+            "Ada holds seven percent of Acme",
+            w.erasure_count(SCOPE).await,
+        )
         .await
         .unwrap();
     let past = branches::full_text(
@@ -498,9 +544,13 @@ async fn a_sentence_commits_with_the_stage_records_of_its_transaction() {
     let e = w.episode(at(2024, 3, 1), None).await;
     let caller = w.caller();
     let mut tx = caller.transaction(w.tenant).await.unwrap();
-    tx.store_sentence(version, "Ada holds seven percent of Acme")
-        .await
-        .unwrap();
+    tx.store_sentence(
+        version,
+        "Ada holds seven percent of Acme",
+        w.erasure_count(SCOPE).await,
+    )
+    .await
+    .unwrap();
     tx.write_stages(&[StageWrite::pending(e, "embeddings")])
         .await
         .unwrap();
@@ -513,7 +563,11 @@ async fn a_sentence_commits_with_the_stage_records_of_its_transaction() {
     let f = w.episode(at(2024, 3, 2), None).await;
     let mut tx = caller.transaction(w.tenant).await.unwrap();
     let refused = tx
-        .store_sentence(VersionId(Uuid::new_v4()), "A Sentence.")
+        .store_sentence(
+            VersionId(Uuid::new_v4()),
+            "A Sentence.",
+            w.erasure_count(SCOPE).await,
+        )
         .await;
     assert!(
         matches!(refused, Err(gnomon::Error::InvalidWrite(_))),
@@ -524,4 +578,332 @@ async fn a_sentence_commits_with_the_stage_records_of_its_transaction() {
         .await;
     assert!(matches!(tx.commit().await, Err(gnomon::Error::RolledBack)));
     assert_eq!(w.caller().stage_records(w.tenant, f).await.unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_sentence_erase_episode_removes_for_a_lost_name_is_listed_again_and_stored_again() {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    let ada = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
+        .await;
+    // Only e names the company, and f states the Edge to it.
+    let acme = w
+        .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let owns = w
+        .edge(ada, acme, f, ValidTime::UNKNOWN, json!({ "share": 7 }))
+        .await;
+    let version = w.current_edge_version(owns, at(2024, 6, 1)).await;
+    w.store_sentence(version, "Ada holds seven percent of Acme")
+        .await;
+
+    w.erase(e).await;
+
+    assert_eq!(w.sentence_of(version).await, None);
+    assert_eq!(found(&w, "percent").await, vec![]);
+    let gaps = w
+        .caller()
+        .list_gaps(w.tenant, &Scope::new(SCOPE), None, 100)
+        .await
+        .unwrap()
+        .gaps;
+    assert!(
+        gaps.contains(&Gap::Sentence {
+            version,
+            edge: owns
+        }),
+        "{gaps:?}"
+    );
+    w.store_sentence(version, "Ada holds seven percent of a company")
+        .await;
+    assert_eq!(found(&w, "percent").await, vec![Versioned::Edge(owns)]);
+}
+
+#[tokio::test]
+async fn a_scopes_erasure_count_holds_while_nothing_is_erased() {
+    let w = World::new().await;
+    let read = w.erasure_count(SCOPE).await;
+    assert_eq!(read, 0, "no Erasure has reached the Scope");
+    let (_, version) = owned(&w).await;
+
+    w.caller()
+        .store_sentence(w.tenant, version, "Ada holds seven percent of Acme", read)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        w.erasure_count(SCOPE).await,
+        read,
+        "a write advances nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_sentence_written_from_a_count_an_erasure_moved_is_refused_and_writes_nothing() {
+    let w = World::new().await;
+    let (_, version) = owned(&w).await;
+    let read = w.erasure_count(SCOPE).await;
+    // An Erasure in the Scope that leaves the Version as it was.
+    let e = w.episode(at(2024, 3, 1), None).await;
+    let bob = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "name": "Bob" }))
+        .await;
+    w.erase_node(bob).await;
+
+    let refused = w
+        .caller()
+        .store_sentence(w.tenant, version, "Ada holds seven percent of Bob", read)
+        .await;
+
+    assert_count_moved(refused);
+    assert_eq!(w.sentence_of(version).await, None);
+    assert_eq!(found(&w, "percent").await, vec![]);
+    assert_search_counts_match_the_token_rows(&w.db.admin().await).await;
+
+    // Read again, the write goes through.
+    let read = w.erasure_count(SCOPE).await;
+    w.caller()
+        .store_sentence(w.tenant, version, "Ada holds seven percent of Acme", read)
+        .await
+        .unwrap();
+    assert_eq!(found(&w, "percent").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_sentence_write_cannot_leave_the_erasure_count_out() {
+    let w = World::new().await;
+    let (_, version) = owned(&w).await;
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+
+    let refused = tx
+        .execute_typed(
+            "select gnomon.store_sentence($1, $2, 'Ada holds seven percent of Acme', null)",
+            &[(&w.tenant.0, Type::UUID), (&version.0, Type::UUID)],
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code().map(|c| c.code()), Some("22023"), "{refused}");
+    tx.rollback().await.unwrap();
+    assert_eq!(w.sentence_of(version).await, None);
+}
+
+fn assert_count_moved(refused: Result<(), Error>) {
+    match refused {
+        Err(Error::Database(d)) => {
+            assert_eq!(d.code(), Some(gnomon::ERASURE_COUNT_MOVED), "{d}");
+        }
+        other => panic!("expected the refusal of a moved count, got {other:?}"),
+    }
+}
+
+/// An Edge from Ada to Acme and one from Acme to Bob. Only `named` states
+/// Ada's name, so Erase Episode of it takes the name from Ada and removes the
+/// Sentences of Ada's Edges, and it locks neither Edge.
+struct Chain {
+    w: World,
+    named: EpisodeId,
+    ada: gnomon::NodeId,
+    acme: gnomon::NodeId,
+    ada_acme: VersionId,
+    acme_bob: VersionId,
+}
+
+async fn chain() -> Chain {
+    let w = World::new().await;
+    let f = w.episode(at(2024, 1, 1), None).await;
+    let named = w.episode(at(2024, 2, 1), None).await;
+    let ada = w
+        .node(
+            "account",
+            named,
+            ValidTime::UNKNOWN,
+            json!({ "name": "Ada" }),
+        )
+        .await;
+    let acme = w
+        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
+        .await;
+    let bob = w
+        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Bob" }))
+        .await;
+    let first = w
+        .edge(ada, acme, f, ValidTime::UNKNOWN, json!({ "share": 7 }))
+        .await;
+    let second = w
+        .edge(bob, acme, f, ValidTime::UNKNOWN, json!({ "share": 8 }))
+        .await;
+    let ada_acme = w.current_edge_version(first, at(2024, 6, 1)).await;
+    let acme_bob = w.current_edge_version(second, at(2024, 6, 1)).await;
+    Chain {
+        w,
+        named,
+        ada,
+        acme,
+        ada_acme,
+        acme_bob,
+    }
+}
+
+#[tokio::test]
+async fn a_sentence_write_waits_for_a_running_erasure_of_its_scope_and_is_refused() {
+    // Each leaves the Edge of Bob and takes no lock of it.
+    for erasure in ["episode", "node"] {
+        let c = chain().await;
+        let w = &c.w;
+        let caller = w.caller();
+        let read = w.erasure_count(SCOPE).await;
+        let lonely = w
+            .node(
+                "account",
+                c.named,
+                ValidTime::UNKNOWN,
+                json!({ "plan": "pro" }),
+            )
+            .await;
+        let mut erasing = caller.transaction(w.tenant).await.unwrap();
+        if erasure == "episode" {
+            erasing.erase_episode(c.named).await.unwrap();
+        } else {
+            erasing.erase_node(lonely).await.unwrap();
+        }
+        // A read made while the Erasure runs sees the count from before it.
+        assert_eq!(w.erasure_count(SCOPE).await, read, "{erasure}");
+
+        let writer = w.caller();
+        let mut writing =
+            Box::pin(writer.store_sentence(w.tenant, c.acme_bob, "Bob owns Acme", read));
+        tokio::select! {
+            done = &mut writing => panic!("{erasure}: the write did not wait: {done:?}"),
+            () = w.until_waiting(1) => {}
+        }
+        erasing.commit().await.unwrap();
+
+        assert_count_moved(writing.await);
+        assert_eq!(w.sentence_of(c.acme_bob).await, None, "{erasure}");
+    }
+}
+
+#[tokio::test]
+async fn erase_episode_waits_for_a_running_sentence_write_and_removes_what_it_stored() {
+    let c = chain().await;
+    let w = &c.w;
+    let read = w.erasure_count(SCOPE).await;
+    let caller = w.caller();
+    let mut writing = caller.transaction(w.tenant).await.unwrap();
+    writing
+        .store_sentence(c.ada_acme, "Ada owns seven percent of Acme", read)
+        .await
+        .unwrap();
+
+    let eraser = w.caller();
+    let mut erasing = Box::pin(eraser.erase_episode(w.tenant, c.named));
+    tokio::select! {
+        done = &mut erasing => panic!("the Erasure did not wait: {done:?}"),
+        () = w.until_waiting(1) => {}
+    }
+    writing.commit().await.unwrap();
+    erasing.await.unwrap();
+
+    assert!(w.exists("node", c.ada.0).await, "Ada stays, with no name");
+    assert_eq!(w.sentence_of(c.ada_acme).await, None);
+    assert_eq!(found(w, "seven").await, vec![]);
+    assert_eq!(w.erasure_count(SCOPE).await, read + 1);
+    assert_count_moved(
+        w.caller()
+            .store_sentence(w.tenant, c.ada_acme, "Ada owns Acme", read)
+            .await,
+    );
+}
+
+/// The Pipeline stores a batch of Sentences in one transaction, which holds
+/// the count's lock from the first of them.
+#[tokio::test]
+async fn a_batch_of_sentences_does_not_deadlock_with_an_erasure_of_a_later_edge() {
+    for erasure in ["edge", "episode"] {
+        let c = chain().await;
+        let w = &c.w;
+        let read = w.erasure_count(SCOPE).await;
+        let caller = w.caller();
+        // Only this Episode states the Edge, so each Erasure locks and
+        // erases it.
+        let said = w.episode(at(2024, 3, 1), None).await;
+        let owns = w
+            .edge(
+                c.ada,
+                c.acme,
+                said,
+                ValidTime::UNKNOWN,
+                json!({ "share": 9 }),
+            )
+            .await;
+        let last = w.current_edge_version(owns, at(2024, 6, 1)).await;
+        let mut writing = caller.transaction(w.tenant).await.unwrap();
+        writing
+            .store_sentence(c.acme_bob, "Bob owns Acme", read)
+            .await
+            .unwrap();
+
+        let eraser = w.caller();
+        let mut erasing = Box::pin(async {
+            let mut tx = eraser.transaction(w.tenant).await?;
+            if erasure == "edge" {
+                tx.erase_edge(owns).await?;
+            } else {
+                tx.erase_episode(said).await?;
+            }
+            tx.commit().await
+        });
+        tokio::select! {
+            done = &mut erasing => panic!("{erasure}: the Erasure did not wait: {done:?}"),
+            () = w.until_waiting(1) => {}
+        }
+        let batch = async {
+            writing
+                .store_sentence(last, "Ada owns nine percent of Acme", read)
+                .await?;
+            writing.commit().await
+        };
+        let (erased, stored) = tokio::join!(erasing, batch);
+
+        stored.unwrap_or_else(|e| panic!("{erasure}: the batch failed: {e:?}"));
+        erased.unwrap_or_else(|e| panic!("{erasure}: the Erasure failed: {e:?}"));
+        assert_eq!(
+            w.sentence_of(c.acme_bob).await.as_deref(),
+            Some("Bob owns Acme"),
+            "{erasure}"
+        );
+        assert_eq!(w.sentence_of(last).await, None, "{erasure}");
+    }
+}
+
+#[tokio::test]
+async fn a_caller_of_two_scopes_reads_and_writes_by_each_scopes_own_count() {
+    let w = World::new().await;
+    let (_, version) = owned(&w).await;
+    let e = w.episode(at(2024, 3, 1), None).await;
+    let lonely = w
+        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
+        .await;
+    w.erase_node(lonely).await;
+    w.erase_scope("billing").await;
+    w.erase_scope("billing").await;
+    let both = w.seeing(&[SCOPE, "billing"]);
+
+    for (scope, count) in [(SCOPE, 1), ("billing", 2)] {
+        let read = both.erasure_count(w.tenant, &Scope::new(scope)).await;
+        assert_eq!(read.unwrap(), count, "{scope}");
+    }
+
+    // The Version is of support, so support's count writes it.
+    assert_count_moved(
+        both.store_sentence(w.tenant, version, "Ada owns Acme", 2)
+            .await,
+    );
+    both.store_sentence(w.tenant, version, "Ada owns Acme", 1)
+        .await
+        .unwrap();
 }

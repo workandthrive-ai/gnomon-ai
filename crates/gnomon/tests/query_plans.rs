@@ -243,8 +243,9 @@ async fn the_plans_script_shows_the_nested_plans_of_a_search_as_a_caller() {
 }
 
 /// Loads `n` Nodes and `n` Edges between them in `w`'s Scope, with one
-/// statement, bound statement, Contribution and Version about each and one
-/// Community member for each Node, and analyzes every table. They go in as the
+/// statement, bound statement, Contribution and Version about each, one
+/// Community member and one Summary for each Node and one Sentence for each
+/// Edge, and analyzes every table. They go in as the
 /// superuser with triggers and foreign keys off, so they need no Episode or
 /// Contribution of their own. Their IDs are time-ordered, as the Store's are,
 /// so the Nodes and Edges a test writes afterwards sort after them.
@@ -306,6 +307,12 @@ async fn load_other_rows(w: &World, n: i32) {
            x(node_id, edge_id)",
         "insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
          select $1, $2, gen_random_uuid(), node_id from loaded",
+        "insert into gnomon.summary (tenant_id, scope, node_id, content, as_of_valid)
+         select $1, $2, node_id, 'a Summary', now() from loaded",
+        "insert into gnomon.sentence (tenant_id, scope, version_id, sentence)
+         select v.tenant_id, v.scope, v.id, 'a Sentence' from gnomon.version v
+         join loaded l on l.edge_id = v.edge_id
+         where v.tenant_id = $1 and v.scope = $2",
     ] {
         tx.execute_typed(insert, &[(&w.tenant.0, Type::UUID), (&scope, Type::TEXT)])
             .await
@@ -390,7 +397,49 @@ const GUARD_BLOCKS: f64 = 16.0;
 
 /// Each read the test follows, as the check it belongs to, its table and the
 /// index it goes through.
-const EXPECTED_READS: [(&str, &str, &str); 21] = [
+const EXPECTED_READS: [(&str, &str, &str); 31] = [
+    ("read of what a reached Node reaches", "edge", "edge_pkey"),
+    ("read of what a reached Node reaches", "node", "node_pkey"),
+    (
+        "read of what a reached Node reaches",
+        "summary",
+        "summary_node",
+    ),
+    (
+        "read of the names a Node holds",
+        "version",
+        "version_versioned",
+    ),
+    (
+        "read of the Edges of a reached Node",
+        "edge",
+        "edge_source and edge_target",
+    ),
+    (
+        "read of the Sentences a lost name reaches",
+        "edge",
+        "edge_pkey",
+    ),
+    (
+        "read of the Sentences a lost name reaches",
+        "version",
+        "version_no_overlap",
+    ),
+    (
+        "read of the Sentences a lost name reaches",
+        "sentence",
+        "sentence_pkey",
+    ),
+    (
+        "read of the Communities an erased Edge reaches",
+        "community_member",
+        "community_member_node",
+    ),
+    (
+        "read of the Communities an erased Edge reaches",
+        "node",
+        "node_pkey",
+    ),
     ("foreign key check", "statement", "statement_node"),
     ("foreign key check", "statement", "statement_edge"),
     (
@@ -497,6 +546,14 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
     let company = w.node("company", e, ValidTime::UNKNOWN, name).await;
     let share = json!({ "share": 100 });
     w.edge(account, company, e, ValidTime::UNKNOWN, share).await;
+    // Another Episode's Edge to the company, with a Sentence, which the loss
+    // of the company's name reaches.
+    let plan = json!({ "plan": "pro" });
+    let owner = w.node("account", r, ValidTime::UNKNOWN, plan).await;
+    let share = json!({ "share": 5 });
+    let owns = w.edge(owner, company, r, ValidTime::UNKNOWN, share).await;
+    let sentence = w.current_edge_version(owns, support::utc(2024, 3, 1)).await;
+    w.store_sentence(sentence, "an account owns Acme").await;
     // A Retraction by another Episode of a Version only `e` supplied, which
     // the Erasure deletes with the statement that records it.
     let version = w.read(account, support::utc(2024, 1, 1)).await.unwrap().id;
@@ -536,11 +593,51 @@ async fn an_erasures_reads_of_a_node_or_an_edge_go_through_an_index() {
                 &["statement", "bound_statement"],
                 PROBE_BLOCKS,
             )
-        } else if text.contains("delete from gnomon.edge e") {
+        } else if text.contains("select e.id from gnomon.edge e") && text.contains("not exists") {
+            // The Edges nothing is left of, found before they are deleted.
             (
                 "probe before an Edge is deleted",
                 &NODE_TABLES,
                 PROBE_BLOCKS,
+            )
+        } else if text.contains("v_nodes")
+            && (text.contains("from gnomon.community_member m")
+                || text.contains("select distinct n.scope from gnomon.node n"))
+        {
+            // The Communities, and the Scopes of the Nodes, which that read
+            // names. One descent for each end of the erased Edge.
+            (
+                "read of the Communities an erased Edge reaches",
+                &["community_member", "node"],
+                GUARD_BLOCKS,
+            )
+        } else if text.contains("v.props ->> 'name'") && text.contains("v.scope = p_scope") {
+            // One descent for each of the Nodes and Edges the Episode
+            // touched.
+            ("read of the names a Node holds", &["version"], GUARD_BLOCKS)
+        } else if (text.contains("gnomon.edge e")
+            && (text.contains("array_agg(x.id)") || text.contains("array_agg(x.scope)")))
+            || (text.contains("gnomon.summary s") && text.contains("array_agg(distinct s.scope)"))
+        {
+            // The ends of the Edges that join a reached Node, the Scopes of
+            // what an Erasure of them writes to, and the Summaries it
+            // deletes.
+            (
+                "read of what a reached Node reaches",
+                &["edge", "node", "summary"],
+                GUARD_BLOCKS,
+            )
+        } else if text.contains("e.source_id = any(p_nodes)") {
+            (
+                "read of the Edges of a reached Node",
+                &["edge"],
+                GUARD_BLOCKS,
+            )
+        } else if text.contains("join gnomon.sentence s") {
+            (
+                "read of the Sentences a lost name reaches",
+                &["edge", "version", "sentence"],
+                GUARD_BLOCKS,
             )
         } else if text.contains("delete from gnomon.node n") {
             ("probe before a Node is deleted", &NODE_TABLES, PROBE_BLOCKS)

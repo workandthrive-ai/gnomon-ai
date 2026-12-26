@@ -437,6 +437,8 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: cites.clone(),
             },
+            0,
+            0,
         )
         .await
         .unwrap();
@@ -452,6 +454,7 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
                 as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
                 citations: cites,
             },
+            0,
         )
         .await
         .unwrap();

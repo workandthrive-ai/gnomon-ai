@@ -56,19 +56,18 @@ async fn version_of(w: &World, node: NodeId) -> gnomon::NodeVersion {
 }
 
 async fn summary(w: &World, node: NodeId, content: &str, cites: &[EpisodeId]) -> SummaryId {
-    w.caller()
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(SCOPE),
-                node,
-                content: content.into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: cites.iter().map(|e| DerivedCitation::of(*e)).collect(),
-            },
-        )
-        .await
-        .unwrap()
+    w.write_summary(
+        &w.caller(),
+        &NewSummary {
+            scope: Scope::new(SCOPE),
+            node,
+            content: content.into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cites.iter().map(|e| DerivedCitation::of(*e)).collect(),
+        },
+    )
+    .await
+    .unwrap()
 }
 
 async fn community(
@@ -77,21 +76,20 @@ async fn community(
     content: &str,
     cites: &[EpisodeId],
 ) -> CommunityId {
-    w.caller()
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: members.to_vec(),
-                content: content.into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: cites.iter().map(|e| DerivedCitation::of(*e)).collect(),
-            },
-        )
-        .await
-        .unwrap()
+    w.write_community(
+        &w.caller(),
+        &NewCommunity {
+            scope: Scope::new(SCOPE),
+            replaces: vec![],
+            inherits: None,
+            members: members.to_vec(),
+            content: content.into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: cites.iter().map(|e| DerivedCitation::of(*e)).collect(),
+        },
+    )
+    .await
+    .unwrap()
 }
 
 fn find<'r>(results: &'r [SearchResult], hit: &SearchHit) -> Option<&'r SearchResult> {
@@ -1073,22 +1071,21 @@ async fn an_episode_edge_or_summary_in_a_scope_the_caller_cannot_see_changes_no_
                 .unwrap();
         }
     }
-    w.seeing(ALL_SCOPES)
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(hidden),
-                node: x,
-                content: "Sprocket x, much discussed in billing.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: hidden_episodes
-                    .iter()
-                    .map(|e| DerivedCitation::of(*e))
-                    .collect(),
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.seeing(ALL_SCOPES),
+        &NewSummary {
+            scope: Scope::new(hidden),
+            node: x,
+            content: "Sprocket x, much discussed in billing.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: hidden_episodes
+                .iter()
+                .map(|e| DerivedCitation::of(*e))
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
 
     // The caller of the visible Scope gets the same results, every score,
     // rank and count included.
@@ -1168,19 +1165,18 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
     community(&w, &[acme], "The anvils circle.", &[e]).await;
     // A Summary of Acme in a Scope the worker cannot see.
     let he = w.episode_in(hidden, at(2024, 1, 1), "billing's").await;
-    w.seeing(ALL_SCOPES)
-        .write_summary(
-            w.tenant,
-            &NewSummary {
-                scope: Scope::new(hidden),
-                node: acme,
-                content: "Acme buys anvils.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(he)],
-            },
-        )
-        .await
-        .unwrap();
+    w.write_summary(
+        &w.seeing(ALL_SCOPES),
+        &NewSummary {
+            scope: Scope::new(hidden),
+            node: acme,
+            content: "Acme buys anvils.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(he)],
+        },
+    )
+    .await
+    .unwrap();
     let mut rng = Rng::new(3);
     embed_text(&w, hidden, "Acme buys anvils.", &rng.unit())
         .await

@@ -136,12 +136,11 @@
   another Scope does, and it leaves the bits of the stored vector whatever it supplied. A
   transaction that stores a vector, or replaces a source it wrote itself that used one, and then
   sets claims that do not show its Scope cannot commit. So no commit skips the check for an unused
-  vector. On the search texts, callers hold SELECT, the writer SELECT and UPDATE of the bits, the
-  definer SELECT, INSERT and DELETE, and the eraser SELECT and DELETE. On the token rows the writer
-  holds nothing and the others the same. On the full vectors, callers hold SELECT, the writer SELECT
-  and INSERT, and the definer and the eraser SELECT and DELETE. No caller may execute the trigger
-  functions. The eraser's policies are the only ones on the three tables that reach beyond the
-  caller's Scopes. With pgvector in a schema of its own, which the caller roles could not reach
+  vector. On the search texts, callers hold SELECT, the writer SELECT and UPDATE of the bits, and
+  the definer and the eraser SELECT, INSERT and DELETE. On the token rows the writer holds nothing
+  and the others the same. On the full vectors, callers hold SELECT, the writer SELECT and INSERT,
+  and the definer and the eraser SELECT and DELETE. No caller may execute the trigger functions. The
+  eraser's policies are the only ones on the three tables that reach beyond the caller's Scopes. With pgvector in a schema of its own, which the caller roles could not reach
   before the files ran, the store call and the search work, and a caller whose search path puts a
   look-alike `binary_quantize` first still gets the same result. For stage records they show that no
   caller reads another Tenant's or Scope's stage records or usage counts, directly or through the
@@ -150,8 +149,10 @@
   worker, naming another Tenant or another Scope's Episode, or under claims that bind no Tenant or
   Scope, claims nothing and leaves those records pending. For Summaries and Communities they show
   that each caller sees only its own Tenant's and Scopes' rows, and that no caller may run the
-  Summary deletes, while an Erasure of a Node removes its Summary in a Scope the caller cannot see
-  and not the Summary of a Node it did not erase. For Resolution's name table they show that a
+  Summary deletes, while an Erasure of a Node removes its Summary, and that of the Node at the other
+  end of an Edge it erases, in a Scope the caller cannot see, and not the Summary of a Node no erased
+  Edge joins. An Erasure leaves no setting that names such a Scope, even when the caller makes its
+  deferred triggers fire before the commit. For Resolution's name table they show that a
   caller reads only its own Tenant's and Scopes' name rows and resolves only those; that it writes
   no name row in any Scope, either as its own statement or from a trigger of its own on a temporary
   table, nor calls the functions that derive the rows; that `gnomon.store_embedding` refuses a name
@@ -184,6 +185,10 @@
   no Tenant and a page token of no kind are refused, and so is a token of a missing embedding with
   an ID or without a hash, and one of another kind with a hash or without an ID. The writer holds
   SELECT on `gnomon.sentence`, INSERT on its four columns and UPDATE of the text alone, and no
-  DELETE or TRUNCATE on the embedding tables. `gnomon.store_sentence` is a definer and
+  DELETE or TRUNCATE on the embedding tables. On `gnomon.erasure_count` callers and the writer hold
+  SELECT and the eraser SELECT, INSERT of the Tenant and Scope and UPDATE of the count, so only an
+  Erasure changes a count. `gnomon.read_erasure_count` is among the reads that take a Tenant, and
+  `gnomon.store_sentence`, `gnomon.write_summary` and `gnomon.write_community` refuse a count that
+  has moved (ADR-0054). `gnomon.store_sentence` is a definer and
   `gnomon.list_gaps` an invoker, both with the search path `pg_catalog, pg_temp` and executable by
   the two caller roles alone.

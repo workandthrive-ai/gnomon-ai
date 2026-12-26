@@ -310,10 +310,8 @@ async fn callers_hold_only_select_on_the_search_text_tables_and_each_gnomon_role
                 .collect();
             let expected: Vec<&str> = match (role, *table) {
                 (r, _) if r == support::LOGIN_ROLE => vec![],
-                ("gnomon_eraser", _) | ("gnomon_definer", "embedding") => {
-                    vec!["SELECT", "DELETE"]
-                }
-                ("gnomon_definer", _) => vec!["SELECT", "INSERT", "DELETE"],
+                ("gnomon_eraser" | "gnomon_definer", "embedding") => vec!["SELECT", "DELETE"],
+                ("gnomon_eraser" | "gnomon_definer", _) => vec!["SELECT", "INSERT", "DELETE"],
                 ("gnomon_writer", "embedding") => vec!["SELECT", "INSERT"],
                 ("gnomon_writer", "search_text") => vec!["SELECT", "UPDATE (q)"],
                 ("gnomon_writer", _) => vec![],

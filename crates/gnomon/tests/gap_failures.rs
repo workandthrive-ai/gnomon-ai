@@ -284,13 +284,11 @@ async fn a_summary_in_another_scope_keeps_the_record_of_its_nodes_gap_and_one_in
             .collect::<Vec<_>>()
     };
 
-    both.write_summary(w.tenant, &summary("billing", b))
+    w.write_summary(&both, &summary("billing", b))
         .await
         .unwrap();
     assert_eq!(records().await, [key]);
-    both.write_summary(w.tenant, &summary(SCOPE, f))
-        .await
-        .unwrap();
+    w.write_summary(&both, &summary(SCOPE, f)).await.unwrap();
     assert_eq!(records().await, []);
 }
 
@@ -429,21 +427,20 @@ async fn community_of(
     members: Vec<NodeId>,
     episode: gnomon::EpisodeId,
 ) -> CommunityId {
-    caller
-        .write_community(
-            w.tenant,
-            &NewCommunity {
-                scope: Scope::new(scope),
-                replaces,
-                inherits: None,
-                members,
-                content: "A group.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap()
+    w.write_community(
+        caller,
+        &NewCommunity {
+            scope: Scope::new(scope),
+            replaces,
+            inherits: None,
+            members,
+            content: "A group.".into(),
+            as_of_valid: at(2024, 6, 1),
+            citations: vec![DerivedCitation::of(episode)],
+        },
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

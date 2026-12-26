@@ -58,6 +58,8 @@ async fn derived_world() -> DerivedWorld {
                     as_of_valid: at,
                     citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
                 },
+                0,
+                0,
             )
             .await
             .unwrap();
@@ -73,6 +75,7 @@ async fn derived_world() -> DerivedWorld {
                     as_of_valid: at,
                     citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
                 },
+                0,
             )
             .await
             .unwrap();
@@ -493,6 +496,8 @@ async fn an_episode_edge_or_summary_of_a_scope_the_caller_cannot_see_changes_no_
                 .map(|e| gnomon::DerivedCitation::of(*e))
                 .collect(),
         },
+        0,
+        0,
     )
     .await
     .unwrap();

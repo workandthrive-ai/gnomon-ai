@@ -11,7 +11,7 @@ use std::future::Future;
 
 use super::graph::Failure;
 use super::{Stage, Timing};
-use crate::{Caller, Error, StageRecord, StageUsage, TenantId};
+use crate::{Caller, ERASURE_COUNT_MOVED, Error, Scope, StageRecord, StageUsage, TenantId};
 
 /// Where a stage commits: the caller and tenant whose transaction it is, and
 /// how the commit reruns after a conflict.
@@ -64,13 +64,47 @@ impl<'a> Reruns<'a> {
     /// first rerun is `timing.conflict_backoff`, and each later wait is twice
     /// the one before.
     pub(super) async fn after(&mut self, error: &impl Conflict) -> bool {
-        if !error.is_conflict() || self.done >= self.timing.conflict_reruns {
+        error.is_conflict() && self.another().await
+    }
+
+    /// Waits as [`after`](Self::after) does, and says to run again, while a
+    /// rerun is left. The writers of generated text count their new readings
+    /// here, after a write the Store refused, which is never run again as it
+    /// stands.
+    pub(super) async fn another(&mut self) -> bool {
+        if self.done >= self.timing.conflict_reruns {
             return false;
         }
         tokio::time::sleep(self.timing.conflict_backoff * 2u32.pow(self.done)).await;
         self.done += 1;
         true
     }
+}
+
+/// Whether `error` refused a write of a Summary or a Community because of an
+/// Erasure (ADR-0054). `read` holds each count the write named, with its
+/// Scope. The Store says so for a count that has moved. It refuses a write of
+/// what an Erasure removed, such as the end of a Community it deleted, as
+/// invalid, so the counts are then read again.
+pub(super) async fn refused_by_erasure(
+    caller: &Caller<'_>,
+    tenant: TenantId,
+    error: &Error,
+    read: &[(&Scope, i64)],
+) -> Result<bool, Error> {
+    if error.sqlstate() == Some(ERASURE_COUNT_MOVED) {
+        return Ok(true);
+    }
+    if !matches!(error, Error::InvalidWrite(_)) {
+        return Ok(false);
+    }
+    let mut tx = caller.transaction(tenant).await?;
+    let mut moved = false;
+    for &(scope, count) in read {
+        moved |= tx.erasure_count(scope).await? != count;
+    }
+    tx.rollback().await?;
+    Ok(moved)
 }
 
 /// Runs `attempt`, and again after each conflict. It returns the first result

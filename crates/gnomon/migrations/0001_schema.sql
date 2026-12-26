@@ -1165,6 +1165,26 @@ create policy search_scope_length_pending on gnomon.search_scope_length
                             and d.written_in = pg_current_xact_id_if_assigned()
                             and d.scope = search_scope_length.scope));
 
+-- The eraser's, as every table with a Scope has one (ADR-0009). It holds no
+-- grant on these three, so it can neither read nor delete them: an Erasure
+-- changes the counts through the search index trigger. With the policies, a
+-- grant added later cannot leave a delete that removes no row and reports
+-- success.
+create policy search_token_frequency_eraser on gnomon.search_token_frequency
+  for all to gnomon_eraser
+  using (tenant_id = (select gnomon.tenant_id()))
+  with check (tenant_id = (select gnomon.tenant_id()));
+
+create policy search_scope_length_eraser on gnomon.search_scope_length
+  for all to gnomon_eraser
+  using (tenant_id = (select gnomon.tenant_id()))
+  with check (tenant_id = (select gnomon.tenant_id()));
+
+create policy search_count_delta_eraser on gnomon.search_count_delta
+  for all to gnomon_eraser
+  using (tenant_id = (select gnomon.tenant_id()))
+  with check (tenant_id = (select gnomon.tenant_id()));
+
 -- The key of the foreign keys to a Version that carry its Recorded-time end,
 -- a search text's and a name row's.
 create unique index version_recorded_key on gnomon.version (tenant_id, scope, id, recorded_to);
@@ -1566,6 +1586,22 @@ create table gnomon.maintain_request (
 
 alter table gnomon.maintain_request enable row level security;
 
+-- The erasure count of each Scope (ADR-0054). Each Erasure that reaches a
+-- Scope advances its count, once, and a write of a Sentence, a Summary or a
+-- Community passes the count its writer read before it read its inputs. A
+-- moved count refuses the write (`gnomon.require_erasure_count`, 0003). A
+-- Scope no Erasure has reached has no row and counts 0. The row holds one
+-- integer and nothing of what was erased. It outlives an Erase Scope of its
+-- Scope, so a count never repeats.
+create table gnomon.erasure_count (
+  tenant_id uuid not null,
+  scope text not null,
+  erasures bigint not null default 1,
+  primary key (tenant_id, scope)
+);
+
+alter table gnomon.erasure_count enable row level security;
+
 -- The Tenant and Scope policies of the graph tables (ADR-0005, ADR-0009).
 --
 --   <table>_tenant_scope   callers, and `gnomon_writer` on the tables it
@@ -1678,7 +1714,8 @@ begin
          array['community', 'community_id']),
       ('node_name',            true,  false, 'true', 'true', false, 'all', null, null),
       ('gap_failure',          true,  true,  'true', 'true', false, null, null, null),
-      ('maintain_request',     true,  true,  'true', 'true', false, null, null, null)
+      ('maintain_request',     true,  true,  'true', 'true', false, null, null, null),
+      ('erasure_count',        true,  false, null, null, false, null, null, null)
     ) x(name, reads, inserts, update_using, update_check, deletes, definer, start_time, start_parent)
   loop
     execute format(

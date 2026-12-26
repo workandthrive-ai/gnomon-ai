@@ -141,6 +141,15 @@ pub const READ_COMMITTED_REQUIRED: &str = "9GI01";
 /// counts. A Store call gets it as [`Error::Database`] (ADR-0032).
 pub const USAGE_REJECTED: &str = "9GU01";
 
+/// The SQLSTATE [`Caller::store_sentence`], [`Caller::write_summary`] and
+/// [`Caller::write_community`] raise, before they write anything, when an
+/// Erasure has reached a Scope since the writer read its erasure count
+/// ([`Caller::erasure_count`]). It is not a conflict: running
+/// the same call again fails again. Read the count and the inputs again and
+/// write the text from what is left. A Store call gets it as
+/// [`Error::Database`] (ADR-0032, ADR-0054).
+pub const ERASURE_COUNT_MOVED: &str = "9GE01";
+
 /// The unit of isolation: one customer's graph.
 ///
 /// Every Store call takes an `Option<TenantId>`, and a `TenantId` converts
@@ -390,8 +399,9 @@ pub enum Error {
     #[error("the Store cannot read a row: {0}")]
     UnexpectedRow(String),
     /// Postgres refused or failed the call for any other reason, such as a
-    /// check violation, an invalid argument (SQLSTATE 22023), usage counts
-    /// the Store refused ([`USAGE_REJECTED`]) or a transaction above READ
+    /// check violation, an invalid argument (SQLSTATE 22023), a text written
+    /// from an erasure count that has moved ([`ERASURE_COUNT_MOVED`]), usage
+    /// counts the Store refused ([`USAGE_REJECTED`]) or a transaction above READ
     /// COMMITTED ([`READ_COMMITTED_REQUIRED`]). A call that
     /// reads a time outside the range of a [`jiff::Timestamp`] fails with
     /// this too, and [`sqlstate`](Self::sqlstate) then returns `None`.
@@ -687,6 +697,9 @@ fn own_sqlstate(code: &str) -> Option<OwnSqlState> {
         // `Error::InvalidWrite` carries no SQLSTATE, so the Pipeline could
         // not tell a refused count from another refused write (ADR-0032).
         USAGE_REJECTED => Some(OwnSqlState::PassedThrough),
+        // The Pipeline and a caller writing its own text tell it from a
+        // conflict by its SQLSTATE, which `Error::Database` carries.
+        ERASURE_COUNT_MOVED => Some(OwnSqlState::PassedThrough),
         _ => None,
     }
 }
@@ -844,7 +857,7 @@ mod tests {
         let raised = raised_sqlstates();
         let constants = sqlstate_constants();
         assert!(raised.len() > 100, "{raised:?}");
-        assert_eq!(constants.len(), 8, "{constants:?}");
+        assert_eq!(constants.len(), 9, "{constants:?}");
         for (file, code) in &raised {
             if code.starts_with("9G") {
                 assert!(

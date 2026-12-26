@@ -14,9 +14,14 @@ use crate::{
 impl Transaction {
     /// As [`Caller::write_summary`](crate::Caller::write_summary), in this
     /// transaction.
-    pub async fn write_summary(&mut self, summary: &NewSummary) -> Result<SummaryId, Error> {
+    pub async fn write_summary(
+        &mut self,
+        summary: &NewSummary,
+        erasure_count: i64,
+        node_erasure_count: i64,
+    ) -> Result<SummaryId, Error> {
         let (episodes, properties, places) = citation_columns(&summary.citations);
-        let params: [(&(dyn ToSql + Sync), Type); 7] = [
+        let params: [(&(dyn ToSql + Sync), Type); 9] = [
             (&summary.scope.as_str(), Type::TEXT),
             (&summary.node.0, Type::UUID),
             (&summary.content, Type::TEXT),
@@ -24,11 +29,13 @@ impl Transaction {
             (&episodes, Type::UUID_ARRAY),
             (&properties, Type::TEXT_ARRAY),
             (&places, Type::TEXT_ARRAY),
+            (&erasure_count, Type::INT8),
+            (&node_erasure_count, Type::INT8),
         ];
         let id = self
             .write_derived(
                 "gnomon.write_summary",
-                "select gnomon.write_summary($1, $2, $3, $4, $5, $6, $7, $8)",
+                "select gnomon.write_summary($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 &params,
             )
             .await?;
@@ -40,12 +47,13 @@ impl Transaction {
     pub async fn write_community(
         &mut self,
         community: &NewCommunity,
+        erasure_count: i64,
     ) -> Result<CommunityId, Error> {
         let (episodes, properties, places) = citation_columns(&community.citations);
         let replaces: Vec<uuid::Uuid> = community.replaces.iter().map(|c| c.0).collect();
         let inherits: Option<uuid::Uuid> = community.inherits.map(|c| c.0);
         let members: Vec<uuid::Uuid> = community.members.iter().map(|n| n.0).collect();
-        let params: [(&(dyn ToSql + Sync), Type); 9] = [
+        let params: [(&(dyn ToSql + Sync), Type); 10] = [
             (&community.scope.as_str(), Type::TEXT),
             (&replaces, Type::UUID_ARRAY),
             (&inherits, Type::UUID),
@@ -55,15 +63,35 @@ impl Transaction {
             (&episodes, Type::UUID_ARRAY),
             (&properties, Type::TEXT_ARRAY),
             (&places, Type::TEXT_ARRAY),
+            (&erasure_count, Type::INT8),
         ];
         let id = self
             .write_derived(
                 "gnomon.write_community",
-                "select gnomon.write_community($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                "select gnomon.write_community($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 &params,
             )
             .await?;
         Ok(CommunityId(id))
+    }
+
+    /// The Scope of a Node the caller can see, whose erasure count a write of
+    /// a Summary of the Node names. A Node never changes Scope, so it may be
+    /// read before the count. It is the Pipeline's own read: a caller knows
+    /// the Scope of a Node it created or read.
+    pub(crate) async fn node_scope(&mut self, node: NodeId) -> Result<Option<Scope>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select n.scope from gnomon.node n where n.tenant_id = $1 and n.id = $2",
+                &[(&self.tenant.0, Type::UUID), (&node.0, Type::UUID)],
+            )
+            .await?;
+        let scope = match rows.first() {
+            Some(_) => Some(Scope::new(scalar::<String, _>(&rows, "gnomon.node")?)),
+            None => None,
+        };
+        self.done(call, scope)
     }
 
     /// Runs one Summary or Community write, with the Tenant first.

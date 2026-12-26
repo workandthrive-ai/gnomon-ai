@@ -304,7 +304,7 @@ async fn temporary_types_named_like_built_in_types_run_nothing_of_the_callers_as
     .expect("recording an Episode");
     tx.query_typed(
         "select gnomon.write_summary($1, 'support', $2, 'Ada, an engineer.', now(), $3,
-           null, null)",
+           null, null, 0, 0)",
         &[
             (&w.t1, Type::UUID),
             (&node, Type::UUID),

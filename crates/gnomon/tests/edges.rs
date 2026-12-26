@@ -815,8 +815,13 @@ async fn reads_and_traversal_return_each_edge_versions_sentence_or_none_until_on
     assert_eq!(steps[0].edge.sentence, None);
 
     // The Pipeline stores it after the Version committed.
+    let read = w
+        .caller()
+        .erasure_count(w.tenant, &Scope::new(SCOPE))
+        .await
+        .unwrap();
     w.caller()
-        .store_sentence(w.tenant, v.id, "Ada works at Acme.")
+        .store_sentence(w.tenant, v.id, "Ada works at Acme.", read)
         .await
         .unwrap();
 

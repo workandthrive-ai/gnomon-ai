@@ -191,12 +191,24 @@ pub async fn store_sentence(
     )
     .await
     .unwrap();
+    let read: i64 = tx
+        .query_typed(
+            "select gnomon.read_erasure_count($1, $2)",
+            &[
+                (&tenant.0, tokio_postgres::types::Type::UUID),
+                (&scope, tokio_postgres::types::Type::TEXT),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
     tx.execute_typed(
-        "select gnomon.store_sentence($1, $2, $3)",
+        "select gnomon.store_sentence($1, $2, $3, $4)",
         &[
             (&tenant.0, tokio_postgres::types::Type::UUID),
             (&version, tokio_postgres::types::Type::UUID),
             (&sentence, tokio_postgres::types::Type::TEXT),
+            (&read, tokio_postgres::types::Type::INT8),
         ],
     )
     .await
