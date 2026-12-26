@@ -1,9 +1,10 @@
 # Publishes a release when a version tag (v0.2.0) is pushed (#69).
 #
 # packages.yml builds and smoke tests every artifact first; nothing is
-# published unless all of it passes. Each publishing job then checks that the
-# files it downloads are the ones the build jobs made, and installs nothing
-# from a package registry:
+# published unless all of it passes. Each publishing job installs nothing from
+# a package registry, and checks that the files it downloads are the ones the
+# build jobs made. The check needs `shell: bash`, whose pipefail stops it on a
+# directory, which npm would publish as a package. Then:
 #
 # - the wheels go to PyPI through trusted publishing (environment `pypi`);
 # - the npm packages go to npm through trusted publishing, which attaches
@@ -87,7 +88,9 @@ jobs:
           merge-multiple: true
           path: wheels
       - name: Check that these are the files the build jobs made
+        shell: bash
         run: |
+          shopt -s dotglob
           grep '  wheels/' <<<"$SHA256SUMS" > built
           sha256sum wheels/* | diff built -
         env:
@@ -114,7 +117,9 @@ jobs:
           name: client-wheel
           path: client-wheel
       - name: Check that these are the files the build jobs made
+        shell: bash
         run: |
+          shopt -s dotglob
           grep '  client-wheel/' <<<"$SHA256SUMS" > built
           sha256sum client-wheel/* | diff built -
         env:
@@ -145,7 +150,9 @@ jobs:
           name: npm
           path: npm
       - name: Check that these are the files the build jobs made
+        shell: bash
         run: |
+          shopt -s dotglob
           grep '  npm/' <<<"$SHA256SUMS" > built
           sha256sum npm/* | diff built -
         env:
@@ -190,7 +197,9 @@ jobs:
           name: client-npm
           path: client-npm
       - name: Check that these are the files the build jobs made
+        shell: bash
         run: |
+          shopt -s dotglob
           grep '  client-npm/' <<<"$SHA256SUMS" > built
           sha256sum client-npm/* | diff built -
         env:
@@ -221,7 +230,9 @@ jobs:
           merge-multiple: true
           path: server
       - name: Check that these are the files the build jobs made
+        shell: bash
         run: |
+          shopt -s dotglob
           grep '  server/' <<<"$SHA256SUMS" > built
           sha256sum server/* | diff built -
         env:
@@ -280,7 +291,9 @@ jobs:
           merge-multiple: true
           path: server
       - name: Check that these are the files the build jobs made
+        shell: bash
         run: |
+          shopt -s dotglob
           grep '  server/' <<<"$SHA256SUMS" > built
           sha256sum server/* | diff built -
         env:

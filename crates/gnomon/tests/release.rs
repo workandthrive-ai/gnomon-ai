@@ -802,12 +802,20 @@ fn the_release_publishes_only_the_files_that_were_built() {
                 .any(|c| c == "SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}"),
             "the {name} job takes its sums from elsewhere"
         );
+        // GitHub runs `shell: bash` with pipefail, and the default without it.
         let check = [
+            "shell: bash".to_string(),
+            "run: |".to_string(),
+            "shopt -s dotglob".to_string(),
             format!("grep '  {dir}/' <<<\"$SHA256SUMS\" > built"),
             format!("sha256sum {dir}/* | diff built -"),
         ];
-        let first = at(&check[0]);
-        assert_eq!(commands[first + 1], check[1], "the {name} job's check");
+        let first = at("name: Check that these are the files");
+        assert_eq!(
+            commands[first + 1..=check.len() + first],
+            check,
+            "the {name} job's check"
+        );
         assert!(at("uses: actions/download-artifact@") < first, "{name}");
         assert!(
             first < at(publish),
@@ -818,25 +826,42 @@ fn the_release_publishes_only_the_files_that_were_built() {
 
 /// The check above, run as GitHub runs it: it passes on the files that were
 /// built, and fails on a changed file, an added one, a missing one and an empty
-/// list. Mutation: drop `diff` or `grep` from the check.
+/// list. It fails on a directory too, which `npm publish` would take as a
+/// package and whose scripts it would run, and on a hidden file. Mutation: drop
+/// `diff`, `grep`, `dotglob` or `shell: bash` from the check.
 #[test]
 fn the_check_of_the_sums_refuses_any_other_set_of_files() {
     let release = read(".github/workflows/release.yml");
     let check = commands(&job(&release, "npm"));
     let at = check
         .iter()
-        .position(|c| c.starts_with("grep '  npm/'"))
+        .position(|c| c.starts_with("- name: Check that these are the files"))
         .expect("the npm job checks the sums");
-    let script = check[at..=at + 1].join("\n");
+    let step: Vec<&str> = check[at + 1..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|c| *c != "env:")
+        .collect();
+    // What GitHub runs a step with, by its `shell`.
+    let options: &[&str] = if step.contains(&"shell: bash") {
+        &["--noprofile", "--norc", "-eo", "pipefail"]
+    } else {
+        &["-e"]
+    };
+    let run = step.iter().position(|c| *c == "run: |").unwrap();
+    let script = step[run + 1..].join("\n");
     let dir = std::env::temp_dir().join(format!("gnomon-sums-{}", std::process::id()));
     let passes = |files: &[(&str, &str)], sums: &str| {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("npm")).unwrap();
         for (name, text) in files {
-            std::fs::write(dir.join("npm").join(name), text).unwrap();
+            let file = dir.join("npm").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
         }
         let run = std::process::Command::new("bash")
-            .args(["-e", "-c", &script])
+            .args(options)
+            .args(["-c", &script])
             .current_dir(&dir)
             .env("SHA256SUMS", sums)
             .output()
@@ -855,6 +880,14 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  npm/a.tgz
     assert!(
         !passes(&[built[0], built[1], ("c.tgz", "c")], sums),
         "added"
+    );
+    assert!(
+        !passes(&[built[0], built[1], ("c.tgz/package.json", "{}")], sums),
+        "a directory"
+    );
+    assert!(
+        !passes(&[built[0], built[1], (".c.tgz", "c")], sums),
+        "a hidden file"
     );
     assert!(!passes(&built[..1], sums), "missing");
     assert!(!passes(&built, ""), "no list");
