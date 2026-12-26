@@ -21,7 +21,7 @@ use rmcp::service::{RoleClient, RunningService};
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde_json::{Value, json};
 use support::TestDb;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_gnomon");
@@ -242,7 +242,7 @@ async fn gnomon_mcp_refuses_a_worker_token() {
 
 /// What a client chooses reaches no line of the log, whatever `RUST_LOG`
 /// asks for: the client's info, a tool's name and a cancellation's reason
-/// (ADR-0051). The MCP library logs all three.
+/// (ADR-0051). The MCP library logs the last two at `info` and above.
 #[tokio::test]
 async fn gnomon_mcp_logs_nothing_a_client_chose_and_no_dependency_event() {
     let issuer = TestIssuer::start().await;
@@ -255,6 +255,14 @@ async fn gnomon_mcp_logs_nothing_a_client_chose_and_no_dependency_event() {
     let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Read as it comes, so a long log never fills the pipe and stops the
+    // server.
+    let mut stderr = child.stderr.take().unwrap();
+    let log = tokio::spawn(async move {
+        let mut log = String::new();
+        stderr.read_to_string(&mut log).await.unwrap();
+        log
+    });
 
     // Each request of the 2026-07-28 revision names its client.
     let meta = json!({
@@ -292,11 +300,11 @@ async fn gnomon_mcp_logs_nothing_a_client_chose_and_no_dependency_event() {
         assert_eq!(&answer["id"], id, "{answer}");
     }
     drop(stdin);
-    let output = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
         .await
         .expect("the server ends with its input")
         .unwrap();
-    let log = String::from_utf8(output.stderr).unwrap();
+    let log = log.await.unwrap();
     assert!(!log.contains("zq_marker"), "{log}");
     assert!(!log.contains("rmcp"), "{log}");
 }
