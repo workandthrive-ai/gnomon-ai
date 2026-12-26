@@ -212,7 +212,7 @@ fn the_github_release_attaches_the_licence_and_notices_under_its_checksums() {
     let commands = commands(&read(".github/workflows/release.yml"));
     let sums = commands
         .iter()
-        .find(|c| c.contains("sha256sum"))
+        .find(|c| c.contains("> SHA256SUMS"))
         .expect("release.yml writes SHA256SUMS");
     let create = commands
         .iter()
@@ -477,7 +477,7 @@ fn the_macos_smoke_job_runs_the_smoke_test_against_homebrews_postgres() {
     let commands = commands(&smoke);
     for line in [
         "runs-on: macos-26",
-        "needs: [version, wheels, npm]",
+        "needs: [version, sums]",
         "SMOKE_PARTS: python node",
         "run: brew install --quiet postgresql@18 pgvector",
     ] {
@@ -605,7 +605,7 @@ fn packages_builds_and_installs_both_http_clients() {
     );
     let smoke = commands(&job(&packages, "smoke-clients"));
     for line in [
-        "needs: [version, clients]",
+        "needs: [version, sums]",
         "name: client-npm",
         "path: dist/npm",
         "name: client-wheel",
@@ -667,7 +667,7 @@ fn the_release_publishes_both_http_clients() {
             "name: pypi-client",
             "id-token: write",
             "name: client-wheel",
-            "packages-dir: dist",
+            "packages-dir: client-wheel",
         ],
     );
     has(
@@ -678,14 +678,14 @@ fn the_release_publishes_both_http_clients() {
             "name: npm",
             "id-token: write",
             "name: client-npm",
-            "npm publish --provenance --access public --tag \"$tag\" \"./npm/gnomon-ai-client-$VERSION.tgz\"",
+            "npm publish --provenance --access public --tag \"$tag\" \"./client-npm/gnomon-ai-client-$VERSION.tgz\"",
         ],
     );
     has(&release, "pypi", &["name: pypi"]);
     has(
         &release,
         "github-release",
-        &["needs: [tag, pypi, pypi-client, npm, npm-client, image]"],
+        &["needs: [tag, packages, pypi, pypi-client, npm, npm-client, image]"],
     );
 }
 
@@ -720,6 +720,145 @@ fn no_publishing_job_installs_from_a_registry() {
             }
         }
     }
+}
+
+/// Any job of a run can upload an artifact or replace one, and the smoke tests
+/// run code that no lockfile pins. So the `sums` job writes down the SHA-256 of
+/// each file once the builds are done, every later job waits for it, and each
+/// publishing job compares what it downloaded with that list. A job's output,
+/// unlike an artifact, cannot be changed by another job. Mutations: drop the
+/// check from a publishing job, move it after the upload, or let a smoke job
+/// start without `sums`.
+#[test]
+fn the_release_publishes_only_the_files_that_were_built() {
+    let packages = read(".github/workflows/packages.yml");
+    let sums = commands(&job(&packages, "sums"));
+    for line in [
+        "needs: [wheels, npm, clients, server]",
+        "sha256sums: ${{ steps.sums.outputs.sha256sums }}",
+        "sha256sum wheels/* npm/* client-wheel/* client-npm/* server/* > sums",
+    ] {
+        assert!(sums.iter().any(|c| c == line), "sums lacks `{line}`");
+    }
+    assert!(
+        commands(&packages)
+            .iter()
+            .any(|c| c == "value: ${{ jobs.sums.outputs.sha256sums }}"),
+        "packages.yml does not hand on the sums"
+    );
+    let builds = [
+        "version",
+        "wheels",
+        "node-addons",
+        "npm",
+        "clients",
+        "server",
+        "sums",
+    ];
+    for name in jobs(&packages) {
+        if !builds.contains(&name) {
+            assert!(
+                commands(&job(&packages, name))
+                    .iter()
+                    .any(|c| c == "needs: [version, sums]"),
+                "the {name} job may start before the sums are taken"
+            );
+        }
+    }
+
+    let release = read(".github/workflows/release.yml");
+    for (name, dir, publish) in [
+        ("pypi", "wheels", "uses: pypa/gh-action-pypi-publish@"),
+        (
+            "pypi-client",
+            "client-wheel",
+            "uses: pypa/gh-action-pypi-publish@",
+        ),
+        ("npm", "npm", "npm publish "),
+        ("npm-client", "client-npm", "npm publish "),
+        ("image", "server", "mkdir context"),
+        ("github-release", "server", "chmod +x server/"),
+    ] {
+        let commands = commands(&job(&release, name));
+        assert!(
+            commands
+                .iter()
+                .any(|c| c.starts_with("needs: [tag, packages")),
+            "the {name} job cannot read the output of packages"
+        );
+        let at = |start: &str| {
+            commands
+                .iter()
+                .position(|c| c.trim_start_matches("- ").starts_with(start))
+                .unwrap_or_else(|| panic!("the {name} job lacks `{start}`"))
+        };
+        assert!(
+            commands.iter().any(|c| *c == format!("path: {dir}")),
+            "the {name} job downloads to another directory than {dir}"
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|c| c == "SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}"),
+            "the {name} job takes its sums from elsewhere"
+        );
+        let check = [
+            format!("grep '  {dir}/' <<<\"$SHA256SUMS\" > built"),
+            format!("sha256sum {dir}/* | diff built -"),
+        ];
+        let first = at(&check[0]);
+        assert_eq!(commands[first + 1], check[1], "the {name} job's check");
+        assert!(at("uses: actions/download-artifact@") < first, "{name}");
+        assert!(
+            first < at(publish),
+            "the {name} job publishes before it checks"
+        );
+    }
+}
+
+/// The check above, run as GitHub runs it: it passes on the files that were
+/// built, and fails on a changed file, an added one, a missing one and an empty
+/// list. Mutation: drop `diff` or `grep` from the check.
+#[test]
+fn the_check_of_the_sums_refuses_any_other_set_of_files() {
+    let release = read(".github/workflows/release.yml");
+    let check = commands(&job(&release, "npm"));
+    let at = check
+        .iter()
+        .position(|c| c.starts_with("grep '  npm/'"))
+        .expect("the npm job checks the sums");
+    let script = check[at..=at + 1].join("\n");
+    let dir = std::env::temp_dir().join(format!("gnomon-sums-{}", std::process::id()));
+    let passes = |files: &[(&str, &str)], sums: &str| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("npm")).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join("npm").join(name), text).unwrap();
+        }
+        let run = std::process::Command::new("bash")
+            .args(["-e", "-c", &script])
+            .current_dir(&dir)
+            .env("SHA256SUMS", sums)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        run.status.success()
+    };
+    // The SHA-256 of "a" and "b", with a line of another artifact.
+    let sums = "\
+ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  npm/a.tgz
+3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d  npm/b.tgz
+3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d  client-npm/b.tgz";
+    let built = [("a.tgz", "a"), ("b.tgz", "b")];
+    assert!(passes(&built, sums), "the files that were built");
+    assert!(!passes(&[("a.tgz", "a"), ("b.tgz", "x")], sums), "changed");
+    assert!(
+        !passes(&[built[0], built[1], ("c.tgz", "c")], sums),
+        "added"
+    );
+    assert!(!passes(&built[..1], sums), "missing");
+    assert!(!passes(&built, ""), "no list");
+    assert!(!passes(&[], ""), "nothing at all");
 }
 
 /// npm reads `npm/name.tgz` as the GitHub repository `name.tgz` of the owner

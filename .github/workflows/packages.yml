@@ -45,6 +45,10 @@ on:
       - scripts/smoke/**
   workflow_dispatch:
   workflow_call:
+    outputs:
+      sha256sums:
+        description: The SHA-256 of every file that a release publishes, as sha256sum prints it
+        value: ${{ jobs.sums.outputs.sha256sums }}
 
 permissions:
   contents: read
@@ -193,10 +197,49 @@ jobs:
           path: dist/wheels/*.whl
           if-no-files-found: error
 
+  # Any job of a run can upload an artifact or replace one, and the jobs below
+  # run code that no lockfile pins. So this job writes down what the build jobs
+  # made before any of them starts, and release.yml publishes only files that
+  # match. A job's output, unlike an artifact, cannot be changed by another job.
+  sums:
+    needs: [wheels, npm, clients, server]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha256sums: ${{ steps.sums.outputs.sha256sums }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: wheels
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client-wheel
+          path: client-wheel
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client-npm
+          path: client-npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-*
+          merge-multiple: true
+          path: server
+      - id: sums
+        run: |
+          sha256sum wheels/* npm/* client-wheel/* client-npm/* server/* > sums
+          cat sums
+          { echo "sha256sums<<END"; cat sums; echo END; } >> "$GITHUB_OUTPUT"
+
   # A job of its own: it installs the wheel's dependencies from PyPI and runs
-  # them, and here they cannot change the packages that are published.
+  # them, so it starts after the sums are taken.
   smoke-clients:
-    needs: [version, clients]
+    needs: [version, sums]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -247,7 +290,7 @@ jobs:
           if-no-files-found: error
 
   image:
-    needs: [version, server]
+    needs: [version, sums]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -287,7 +330,7 @@ jobs:
         run: scripts/smoke/database.sh stop
 
   smoke-linux:
-    needs: [version, wheels, npm, server]
+    needs: [version, sums]
     strategy:
       fail-fast: false
       matrix:
@@ -350,7 +393,7 @@ jobs:
   # Homebrew, whose pgvector builds for PostgreSQL 18. The server binary is
   # Linux only, so SMOKE_PARTS leaves it out.
   smoke-macos:
-    needs: [version, wheels, npm]
+    needs: [version, sums]
     runs-on: macos-26
     timeout-minutes: 20
     env:

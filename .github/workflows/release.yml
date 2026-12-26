@@ -1,7 +1,9 @@
 # Publishes a release when a version tag (v0.2.0) is pushed (#69).
 #
 # packages.yml builds and smoke tests every artifact first; nothing is
-# published unless all of it passes. Then:
+# published unless all of it passes. Each publishing job then checks that the
+# files it downloads are the ones the build jobs made, and installs nothing
+# from a package registry:
 #
 # - the wheels go to PyPI through trusted publishing (environment `pypi`);
 # - the npm packages go to npm through trusted publishing, which attaches
@@ -83,10 +85,16 @@ jobs:
         with:
           pattern: wheel-*
           merge-multiple: true
-          path: dist
+          path: wheels
+      - name: Check that these are the files the build jobs made
+        run: |
+          grep '  wheels/' <<<"$SHA256SUMS" > built
+          sha256sum wheels/* | diff built -
+        env:
+          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: dist
+          packages-dir: wheels
 
   # An environment of its own: PyPI holds one pending publisher for a given
   # repository, workflow and environment, and gnomon-ai's is `pypi`
@@ -104,10 +112,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: client-wheel
-          path: dist
+          path: client-wheel
+      - name: Check that these are the files the build jobs made
+        run: |
+          grep '  client-wheel/' <<<"$SHA256SUMS" > built
+          sha256sum client-wheel/* | diff built -
+        env:
+          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: dist
+          packages-dir: client-wheel
 
   npm:
     needs: [tag, packages]
@@ -130,6 +144,12 @@ jobs:
         with:
           name: npm
           path: npm
+      - name: Check that these are the files the build jobs made
+        run: |
+          grep '  npm/' <<<"$SHA256SUMS" > built
+          sha256sum npm/* | diff built -
+        env:
+          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
       - name: Publish the platform packages, then the main package
         run: |
           tag=latest
@@ -168,12 +188,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: client-npm
-          path: npm
+          path: client-npm
+      - name: Check that these are the files the build jobs made
+        run: |
+          grep '  client-npm/' <<<"$SHA256SUMS" > built
+          sha256sum client-npm/* | diff built -
+        env:
+          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
       - name: Publish the TypeScript client
         run: |
           tag=latest
           [ "$PRERELEASE" = true ] && tag=next
-          npm publish --provenance --access public --tag "$tag" "./npm/gnomon-ai-client-$VERSION.tgz"
+          npm publish --provenance --access public --tag "$tag" "./client-npm/gnomon-ai-client-$VERSION.tgz"
         env:
           VERSION: ${{ needs.tag.outputs.version }}
           PRERELEASE: ${{ needs.tag.outputs.prerelease }}
@@ -194,6 +220,12 @@ jobs:
           pattern: server-*
           merge-multiple: true
           path: server
+      - name: Check that these are the files the build jobs made
+        run: |
+          grep '  server/' <<<"$SHA256SUMS" > built
+          sha256sum server/* | diff built -
+        env:
+          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
       - name: Lay out the build context
         run: |
           mkdir context
@@ -230,7 +262,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
 
   github-release:
-    needs: [tag, pypi, pypi-client, npm, npm-client, image]
+    needs: [tag, packages, pypi, pypi-client, npm, npm-client, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -247,6 +279,12 @@ jobs:
           pattern: server-*
           merge-multiple: true
           path: server
+      - name: Check that these are the files the build jobs made
+        run: |
+          grep '  server/' <<<"$SHA256SUMS" > built
+          sha256sum server/* | diff built -
+        env:
+          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
       - name: Write the notes and the checksums
         run: |
           chmod +x server/gnomon-*

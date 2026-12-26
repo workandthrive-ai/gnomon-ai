@@ -48,6 +48,12 @@ version with a pre-release part (`0.2.0-rc.1`) goes to npm under the `next` dist
 The workflow refuses a tag that does not name the version in `Cargo.toml`. It stores no registry
 token: PyPI and npm accept the job's OIDC token.
 
+The smoke tests run code that no lockfile pins, such as the Python client's dependencies, and any job
+of a run can replace an artifact. So the `sums` job in `packages.yml` records the SHA-256 of every
+built file before a smoke test starts, and each publishing job stops unless what it downloaded is
+exactly those files. A publishing job installs nothing from a package registry: the npm jobs use the
+npm that comes with the Node version `mise.toml` pins.
+
 Tagging freezes the migration files. Every file under `crates/gnomon/migrations` at a `v*` tag,
 pre-release tags such as `v0.2.0-rc.1` included, must stay byte-identical in every later commit
 (ADR-0006). The `lint` job runs `scripts/check-migration-freeze.sh`, which fails, naming the file and
@@ -75,12 +81,12 @@ server binary is Linux only, so the job sets `SMOKE_PARTS="python node"`.
 
 The HTTP clients hold no compiled code, so the `clients` job builds them once
 (`scripts/pack-clients.sh`), and the `smoke-clients` job installs what it uploaded on Node 24.0.0
-and Python 3.12 (`scripts/smoke/clients.sh`) and calls no server. CI's `test-clients` job tests their code against
-`gnomon serve`. To build and install them on your machine, with an empty `dist/clients`:
+and Python 3.12 (`scripts/smoke/clients.sh`) and calls no server. CI's `test-clients` job tests
+their code against `gnomon serve`. To build and install them on your machine, with an empty `dist/clients`:
 
 ```sh
-scripts/pack-clients.sh dist/clients
-scripts/smoke/clients.sh dist/clients 0.0.0
+mise exec -- scripts/pack-clients.sh dist/clients
+mise exec -- scripts/smoke/clients.sh dist/clients 0.0.0
 ```
 
 To build and smoke test the Linux artifacts on your machine, with Docker:
