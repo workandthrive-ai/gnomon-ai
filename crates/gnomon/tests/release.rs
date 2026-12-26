@@ -572,28 +572,45 @@ fn the_release_publishes_every_wheel_and_npm_package_that_was_built() {
     }
 }
 
-/// packages.yml packs both HTTP clients, then installs what it packed on the
-/// oldest Node and Python they support, and a pull request that changes a
-/// client runs it (ADR-0041). Mutations: drop the pack or the smoke step, or
-/// `clients/**` from the paths.
+/// packages.yml packs both HTTP clients, then a second job installs what was
+/// uploaded, on the oldest Node and Python they support, and a pull request
+/// that changes a client runs both (ADR-0041). The install takes the wheel's
+/// dependencies from PyPI and imports them, so it runs where it cannot change
+/// what the release publishes. Mutations: drop the pack or the smoke step, run
+/// the smoke test in the job that uploads, or drop `clients/**` from the paths.
 #[test]
 fn packages_builds_and_installs_both_http_clients() {
     let packages = read(".github/workflows/packages.yml");
-    let clients = commands(&job(&packages, "clients"));
-    let at = |line: &str| {
-        clients
-            .iter()
-            .position(|c| c.ends_with(line))
-            .unwrap_or_else(|| panic!("the clients job does not end a line with `{line}`"))
-    };
-    let pack = at("run: scripts/pack-clients.sh dist");
-    let install = at("scripts/smoke/clients.sh dist \"$VERSION\"");
-    let upload = at("name: client-npm");
-    assert!(pack < install && install < upload, "{clients:?}");
+    let build = commands(&job(&packages, "clients"));
     assert!(
-        clients[install].starts_with("mise exec node@24.0.0 -- env SMOKE_PYTHON="),
-        "{}",
-        clients[install]
+        build
+            .iter()
+            .any(|c| c.ends_with("run: scripts/pack-clients.sh dist")),
+        "{build:?}"
+    );
+    assert!(
+        !build.iter().any(|c| c.contains("scripts/smoke/")),
+        "the job that uploads the clients also installs them: {build:?}"
+    );
+    let smoke = commands(&job(&packages, "smoke-clients"));
+    for line in [
+        "needs: [version, clients]",
+        "name: client-npm",
+        "path: dist/npm",
+        "name: client-wheel",
+        "path: dist/wheels",
+    ] {
+        assert!(
+            smoke.iter().any(|c| c == line),
+            "smoke-clients lacks `{line}`"
+        );
+    }
+    assert!(
+        smoke.iter().any(|c| {
+            c.starts_with("mise exec node@24.0.0 -- env SMOKE_PYTHON=")
+                && c.ends_with("scripts/smoke/clients.sh dist \"$VERSION\"")
+        }),
+        "{smoke:?}"
     );
     let paths = commands(&packages);
     for path in ["- clients/**", "- scripts/pack-clients.sh"] {

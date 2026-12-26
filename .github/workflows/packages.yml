@@ -7,8 +7,8 @@
 # - the static musl server binary for Linux x64 and arm64, and a container
 #   image from it;
 # - the two HTTP clients, gnomon-ai-client for npm and PyPI. They hold no
-#   compiled code, so one build serves every platform, and one job installs
-#   both (ADR-0041).
+#   compiled code, so one build and one install serve every platform
+#   (ADR-0041).
 #
 # The smoke tests install each artifact as a user would, the glibc ones inside
 # Amazon Linux 2023 and the musl ones inside Alpine, each on an x64 and an arm64
@@ -182,13 +182,6 @@ jobs:
           version: ${{ env.MISE_VERSION }}
           cache: false
       - run: scripts/pack-clients.sh dist
-      # The oldest Node and Python the clients support.
-      - name: Install both clients
-        run: |
-          mise exec node@24.0.0 -- \
-            env SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" scripts/smoke/clients.sh dist "$VERSION"
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-npm
@@ -199,6 +192,38 @@ jobs:
           name: client-wheel
           path: dist/wheels/*.whl
           if-no-files-found: error
+
+  # A job of its own: it installs the wheel's dependencies from PyPI and runs
+  # them, and here they cannot change the packages that are published.
+  smoke-clients:
+    needs: [version, clients]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MISE_ENABLE_TOOLS: node,python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: ${{ env.MISE_VERSION }}
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client-npm
+          path: dist/npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client-wheel
+          path: dist/wheels
+      # The oldest Node and Python the clients support.
+      - name: Install both clients
+        run: |
+          mise exec node@24.0.0 -- \
+            env SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" scripts/smoke/clients.sh dist "$VERSION"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
 
   server:
     needs: version

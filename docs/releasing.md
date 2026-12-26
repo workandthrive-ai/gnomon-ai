@@ -74,8 +74,8 @@ pgvector with Homebrew, and `scripts/smoke/database.sh` runs the server from the
 server binary is Linux only, so the job sets `SMOKE_PARTS="python node"`.
 
 The HTTP clients hold no compiled code, so the `clients` job builds them once
-(`scripts/pack-clients.sh`), installs both on Node 24.0.0 and Python 3.12
-(`scripts/smoke/clients.sh`) and calls no server. CI's `test-clients` job tests their code against
+(`scripts/pack-clients.sh`), and the `smoke-clients` job installs what it uploaded on Node 24.0.0
+and Python 3.12 (`scripts/smoke/clients.sh`) and calls no server. CI's `test-clients` job tests their code against
 `gnomon serve`. To build and install them on your machine, with an empty `dist/clients`:
 
 ```sh
