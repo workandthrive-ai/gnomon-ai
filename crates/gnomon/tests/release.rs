@@ -345,7 +345,10 @@ fn both_bindings_are_released_for_the_same_targets_apple_silicon_included() {
         .iter()
         .map(|t| t.as_str().unwrap())
         .collect();
-    assert_eq!(noticed, expected, "the targets of scripts/notices/about.toml");
+    assert_eq!(
+        noticed, expected,
+        "the targets of scripts/notices/about.toml"
+    );
 
     let packages = read(".github/workflows/packages.yml");
     let wheels = job(&packages, "wheels");
@@ -372,9 +375,15 @@ fn the_macos_smoke_job_runs_the_smoke_test_against_homebrews_postgres() {
         "SMOKE_PARTS: python node",
         "run: brew install --quiet postgresql@18 pgvector",
     ] {
-        assert!(commands.iter().any(|c| c == line), "smoke-macos lacks `{line}`");
+        assert!(
+            commands.iter().any(|c| c == line),
+            "smoke-macos lacks `{line}`"
+        );
     }
-    for part in ["scripts/smoke/database.sh start", "scripts/smoke/run.sh dist "] {
+    for part in [
+        "scripts/smoke/database.sh start",
+        "scripts/smoke/run.sh dist ",
+    ] {
         assert!(
             commands.iter().any(|c| c.contains(part)),
             "smoke-macos does not run {part}"
