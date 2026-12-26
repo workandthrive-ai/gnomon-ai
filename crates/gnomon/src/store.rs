@@ -135,13 +135,7 @@ impl Store {
     /// go to `request.jwt.claims` unchanged, and the deployment's
     /// `gnomon.tenant_id()` and `gnomon.allowed_scopes()` read them.
     pub fn as_user(&self, claims: Map<String, Value>) -> Caller<'_> {
-        Caller {
-            store: self,
-            role: CallerRole::User,
-            claims: Value::Object(claims).to_string(),
-            surface: Surface::default(),
-            cut_off: None,
-        }
+        self.caller(CallerRole::User, claims)
     }
 
     /// Acts as a worker for one Tenant and Scope, under a role that cannot
@@ -181,13 +175,7 @@ impl Store {
             claims.insert("sub".into(), Value::String(user.to_owned()));
         }
         claims.insert("app_metadata".into(), Value::Object(app_metadata));
-        Caller {
-            store: self,
-            role: CallerRole::Worker,
-            claims: Value::Object(claims).to_string(),
-            surface: Surface::default(),
-            cut_off: None,
-        }
+        self.caller(CallerRole::Worker, claims)
     }
 
     /// Acts as the worker a verified worker token describes, under
@@ -200,9 +188,14 @@ impl Store {
     /// that `Verifier::verify` accepted for `Route::Queue`. A binding or the
     /// server's own worker holds no token and calls `as_worker` (ADR-0018).
     pub fn as_worker_with_claims(&self, claims: Map<String, Value>) -> Caller<'_> {
+        self.caller(CallerRole::Worker, claims)
+    }
+
+    fn caller(&self, role: CallerRole, claims: Map<String, Value>) -> Caller<'_> {
         Caller {
             store: self,
-            role: CallerRole::Worker,
+            role,
+            claimed: tenant_of(&claims),
             claims: Value::Object(claims).to_string(),
             surface: Surface::default(),
             cut_off: None,
@@ -276,6 +269,12 @@ async fn check_schema(conn: &mut Conn) -> Result<EmbeddingDimension, Error> {
         .ok_or(Error::InvalidEmbeddingDimension(dimension))
 }
 
+/// The Tenant `claims` bind at `app_metadata.tenant_id`.
+fn tenant_of(claims: &Map<String, Value>) -> Option<TenantId> {
+    let tenant = claims.get("app_metadata")?.get("tenant_id")?;
+    tenant.as_str()?.parse().ok().map(TenantId)
+}
+
 fn is_missing_schema(e: &Error) -> bool {
     matches!(
         e.sqlstate(),
@@ -297,6 +296,8 @@ pub struct Caller<'s> {
     store: &'s Store,
     role: CallerRole,
     claims: String,
+    /// The Tenant the claims bind.
+    claimed: Option<TenantId>,
     /// The Surface the span of an Operation call names.
     surface: Surface,
     /// When whoever runs this caller's calls will drop them.
@@ -341,6 +342,17 @@ impl Caller<'_> {
         self
     }
 
+    /// The same caller, whose claims bind `tenant`, or no Tenant for `None`.
+    /// A server that verified the claims says so, since its issuer may hold
+    /// the Tenant at another claim than the one
+    /// [`claimed_tenant`](Self::claimed_tenant) reads. It gives the caller
+    /// no access: the database reads the claims themselves.
+    #[must_use]
+    pub fn with_claimed_tenant(mut self, tenant: Option<TenantId>) -> Self {
+        self.claimed = tenant;
+        self
+    }
+
     pub(crate) fn surface(&self) -> Surface {
         self.surface
     }
@@ -352,18 +364,13 @@ impl Caller<'_> {
     /// The Tenant this caller's claims bind at `app_metadata.tenant_id`,
     /// where the reference `gnomon.tenant_id()` reads it and where
     /// [`Store::as_worker`] writes it, or `None` when they bind none there.
-    /// `gnomon::api::call` fills a left-out Tenant with it. A deployment
-    /// whose `gnomon.tenant_id()` reads another claim gets `None`, and its
-    /// calls name their Tenant.
+    /// `gnomon::api::call` fills a left-out Tenant with it, and the span of
+    /// an Operation call that ends before the database runs it names it. A
+    /// deployment whose `gnomon.tenant_id()` reads another claim gets `None`
+    /// unless [`with_claimed_tenant`](Self::with_claimed_tenant) says which
+    /// Tenant that is, and its calls name their Tenant.
     pub fn claimed_tenant(&self) -> Option<TenantId> {
-        let claims: Value = serde_json::from_str(&self.claims).ok()?;
-        claims
-            .get("app_metadata")?
-            .get("tenant_id")?
-            .as_str()?
-            .parse()
-            .ok()
-            .map(TenantId)
+        self.claimed
     }
 
     /// Starts a transaction of this caller in one Tenant, `None` naming the

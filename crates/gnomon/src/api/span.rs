@@ -3,8 +3,10 @@
 //!
 //! - `operation`, the same name;
 //! - `surface`, the [`Surface`] that served the call;
-//! - `tenant`, the Tenant ID, left unset when the call ended before it named
-//!   or reached one;
+//! - `tenant`, the ID of the Tenant the database ran the call in or, for a
+//!   call that ended before that, the one its caller's claims bind
+//!   ([`Caller::claimed_tenant`]), left unset when they bind none. It is
+//!   never one the request names and nothing has checked;
 //! - `outcome`, `ok` or the error's code, or `cancelled` for a call whose
 //!   future was dropped before it answered;
 //! - `duration`, in seconds.
@@ -25,7 +27,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tracing::{Instrument, Span};
-use uuid::Uuid;
 
 use super::{ApiError, ErrorCode};
 use crate::{Caller, TenantId};
@@ -109,8 +110,8 @@ pub(crate) fn ran_in(tenant: TenantId) {
 /// with the outcome of a call that never answered.
 struct Open {
     span: Span,
-    /// The Tenant the call names, or else the one its caller's claims bind.
-    named: Option<TenantId>,
+    /// The Tenant the caller's claims bind.
+    claimed: Option<TenantId>,
     ran_in: Arc<OnceLock<TenantId>>,
     started: Instant,
     /// When whoever runs the call will drop it ([`Caller::cut_off_at`]).
@@ -119,10 +120,10 @@ struct Open {
 }
 
 impl Open {
-    fn new(span: Span, caller: &Caller<'_>, named: Option<Uuid>) -> Open {
+    fn new(span: Span, caller: &Caller<'_>) -> Open {
         Open {
             span,
-            named: named.map(TenantId).or_else(|| caller.claimed_tenant()),
+            claimed: caller.claimed_tenant(),
             ran_in: Arc::default(),
             started: Instant::now(),
             cut_off: caller.cut_off(),
@@ -132,7 +133,7 @@ impl Open {
 
     fn end(&mut self, outcome: &str) {
         self.ended = true;
-        if let Some(tenant) = self.ran_in.get().copied().or(self.named) {
+        if let Some(tenant) = self.ran_in.get().copied().or(self.claimed) {
             self.span.record("tenant", tracing::field::display(tenant));
         }
         self.span.record("outcome", outcome);
@@ -160,15 +161,14 @@ impl Drop for Open {
     }
 }
 
-/// Runs `call`, the Operation `caller` makes in the Tenant `named`, in
-/// `span`, and sets the call's outcome, duration and Tenant on it.
+/// Runs `call`, the Operation `caller` makes, in `span`, and sets the call's
+/// outcome, duration and Tenant on it.
 pub(super) async fn traced<T>(
     span: Span,
     caller: &Caller<'_>,
-    named: Option<Uuid>,
     call: impl Future<Output = Result<T, ApiError>>,
 ) -> Result<T, ApiError> {
-    let mut open = Open::new(span.clone(), caller, named);
+    let mut open = Open::new(span.clone(), caller);
     let call = CUT_OFF.scope(open.cut_off, call);
     let result = RAN_IN
         .scope(open.ran_in.clone(), call)
@@ -180,13 +180,8 @@ pub(super) async fn traced<T>(
 
 /// The span of a call that was refused with `error` before its Operation's
 /// function ran. Returns the error.
-pub(super) fn refused(
-    span: Span,
-    caller: &Caller<'_>,
-    named: Option<Uuid>,
-    error: ApiError,
-) -> ApiError {
-    Open::new(span, caller, named).end(error.code().as_str());
+pub(super) fn refused(span: Span, caller: &Caller<'_>, error: ApiError) -> ApiError {
+    Open::new(span, caller).end(error.code().as_str());
     error
 }
 

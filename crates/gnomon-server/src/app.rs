@@ -263,6 +263,9 @@ impl App {
             .call_tenant(named)
             .map_err(|error| refusal(error, route, Some(name)))?;
         api::fill_tenant(&mut body, tenant);
+        // The Tenant at the issuer's `tenant_claim`, which the Store does not
+        // know, for the call's span.
+        let claimed = verified.tenant();
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
             Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
@@ -274,7 +277,7 @@ impl App {
         };
         // The Surface the Operation's span names. `gnomon mcp` over standard
         // input and output takes the MCP route too.
-        let mut caller = caller.on_surface(match route {
+        let mut caller = caller.with_claimed_tenant(claimed).on_surface(match route {
             Route::Mcp => Surface::Mcp,
             _ => Surface::Http,
         });

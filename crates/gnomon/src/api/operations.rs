@@ -71,17 +71,12 @@ impl Operation {
     }
 
     /// Emits the span of a call that a Surface refuses with `error` while it
-    /// reads `request`, before [`run`](Self::run), and returns `error`. A
+    /// reads the request, before [`run`](Self::run), and returns `error`. A
     /// Surface that checks an argument of its own, as MCP's `add_episode`
     /// does, calls this so that the call still has its span.
-    pub fn refused(&self, caller: &Caller<'_>, request: &Value, error: ApiError) -> ApiError {
-        refused((self.span)(caller), caller, tenant_named(request), error)
+    pub fn refused(&self, caller: &Caller<'_>, error: ApiError) -> ApiError {
+        refused((self.span)(caller), caller, error)
     }
-}
-
-/// The Tenant a request body names, if it names one.
-fn tenant_named(request: &Value) -> Option<uuid::Uuid> {
-    request.get("tenant")?.as_str()?.parse().ok()
 }
 
 /// How the server bounds an Operation in time (ADR-0030). A binding, which
@@ -240,9 +235,8 @@ macro_rules! operation {
             mcp: exposure!($mcp, $request, $response),
             run: |$pipeline, $caller, body| {
                 Box::pin(async move {
-                    let tenant = tenant_named(&body);
                     let $read: $request = read(body).map_err(|error| {
-                        refused(operation_span!($name, $caller), $caller, tenant, error)
+                        refused(operation_span!($name, $caller), $caller, error)
                     })?;
                     answer($call.await)
                 })

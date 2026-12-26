@@ -71,7 +71,7 @@ The names apply to model-call spans and metrics. gnomon's existing events keep t
 | output tokens | `gen_ai.usage.output_tokens` (chat only) | `gen_ai.client.inference.operation.output_tokens` |
 | cost | `gnomon.usage.cost_usd`, US dollars | `gnomon.usage.cost_usd`, if a ticket wants it |
 | latency | the span's start and end times, and `gnomon.duration` if the test must see a field | `gen_ai.client.inference.duration`, `gen_ai.client.embeddings.duration`, `gnomon.rerank.duration`, all in seconds |
-| outcome | `gnomon.outcome` (`ok`, `timeout` or the error code), and `error.type` on a failure | label `error.type`, left out on success |
+| outcome | `gnomon.outcome` (`ok`, `timeout`, the error code, or `cancelled` for a call dropped before it answered), and `error.type` on a failure | label `error.type`, left out on success |
 | retries | `gnomon.model.attempt`, counting from 1 | none today. `gnomon.model.attempts` if a ticket wants a counter |
 | prompt hash | `gnomon.prompt.hash` | none. A label would add a series for each prompt version, and the ADR does not list it |
 

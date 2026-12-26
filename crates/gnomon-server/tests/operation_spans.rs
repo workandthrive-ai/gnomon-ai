@@ -16,7 +16,11 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::embed::{EmbedFuture, Embedded, Embedder, InputKind};
+use gnomon::model::Models;
+use gnomon::pipeline::{Ontology, Pipeline};
+use gnomon::{ConnectOptions, Store, Tls};
 use gnomon_server::{App, Components, Identity, RateLimiter, Verdict};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
 use rmcp::service::{RoleClient, RunningService};
@@ -32,7 +36,10 @@ const NO_DATABASE: &str = "postgres://nobody@127.0.0.1:1/none";
 type Client = RunningService<RoleClient, ()>;
 
 async fn connect(server: &Running, tenant: &str) -> Client {
-    let token = server.mcp_token(tenant, &["support"]);
+    connect_with(server, server.mcp_token(tenant, &["support"])).await
+}
+
+async fn connect_with(server: &Running, token: String) -> Client {
     let config = StreamableHttpClientTransportConfig::with_uri(server.mcp_url()).auth_header(token);
     ().serve_with_lifecycle(
         StreamableHttpClientTransport::from_config(config),
@@ -181,6 +188,65 @@ async fn a_tool_call_emits_one_span_of_its_operation() {
         let refused = call(&client, tool, arguments).await;
         assert_eq!(refused.is_error, Some(true), "{refused:?}");
         assert_one(tool, "mcp", &tenant, "invalid_request");
+    }
+}
+
+/// The Tenant on the span of a call that ends before the database runs it is
+/// the one the token holds at its issuer's `tenant_claim`, and no other claim's.
+#[tokio::test]
+async fn a_call_the_database_did_not_run_has_the_tenant_at_the_issuer_s_claim() {
+    spans::take();
+    let mut issuer = issuer::TestIssuer::start().await;
+    issuer.entry["tenant_claim"] = "org.tenant".into();
+    let issuers: Vec<IssuerConfig> = serde_json::from_value(issuer.entries()).unwrap();
+    let verifier = Verifier::with_env(&issuers, |_| None).unwrap();
+    let options = ConnectOptions::default().tls(Tls::plaintext());
+    let store = Store::connect(NO_DATABASE, &options).await.unwrap();
+    let model = Arc::new(Scripted);
+    let pipeline = Pipeline::new(Models::new(model.clone(), model), Ontology::default());
+    let app = App::new(store, pipeline, verifier);
+    let server = Running::start_custom(
+        NO_DATABASE,
+        Components::all(),
+        Arc::new(Scripted),
+        move |_| app,
+        std::future::pending(),
+    )
+    .await;
+
+    let tenant = support::tenant().to_string();
+    let elsewhere = "0192e5a0-0000-7000-8000-0000000000bb";
+    for bound in [Some(tenant.as_str()), None] {
+        // `app_metadata.tenant_id` is only another claim to this issuer.
+        let token = |audience: &str| {
+            let mut claims = issuer::claims(&issuer.iss, audience, elsewhere, &["support"]);
+            if let Some(tenant) = bound {
+                claims["org"] = json!({ "tenant": tenant });
+            }
+            issuer.sign(&claims)
+        };
+        let user = token(&issuer.audience);
+        let client = connect_with(&server, token(&issuer.mcp_audience)).await;
+        spans::take();
+        for (arguments, outcome) in [
+            (json!({ "text": "Jo" }), "unavailable"),
+            (json!({ "text": 1 }), "invalid_request"),
+        ] {
+            let body = arguments.to_string();
+            let reply = server.post("search", Some(&user), &body).await;
+            assert_eq!(reply.body["code"], outcome, "{}", reply.body);
+            let span = spans::one("search");
+            assert_eq!(span.value("surface"), Some("http"), "{span:?}");
+            assert_eq!(span.value("outcome"), Some(outcome), "{span:?}");
+            assert_eq!(span.value("tenant"), bound, "{span:?}");
+
+            let refused = call(&client, "search", arguments).await;
+            assert_eq!(refused.is_error, Some(true), "{refused:?}");
+            let span = spans::one("search");
+            assert_eq!(span.value("surface"), Some("mcp"), "{span:?}");
+            assert_eq!(span.value("outcome"), Some(outcome), "{span:?}");
+            assert_eq!(span.value("tenant"), bound, "{span:?}");
+        }
     }
 }
 

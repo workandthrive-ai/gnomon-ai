@@ -520,7 +520,7 @@ impl Handler for ToolCall<'_> {
                 body["wait"] = self
                     .tools
                     .waits(&body)
-                    .map_err(|error| self.operation.refused(caller, &body, error))?
+                    .map_err(|error| self.operation.refused(caller, error))?
                     .into();
                 structured(self.operation.run(&app.pipeline, caller, body).await?)
             }

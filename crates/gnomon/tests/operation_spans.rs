@@ -105,9 +105,14 @@ fn request(operation: &str) -> Value {
 
 /// Calls the Operation's own function, as a Rust caller does without the
 /// registry, and returns its outcome as a span names it.
-async fn call_the_function(pipeline: &Pipeline, caller: &Caller<'_>, operation: &str) -> String {
-    fn read<T: serde::de::DeserializeOwned>(operation: &str) -> T {
-        serde_json::from_value(request(operation)).unwrap()
+async fn call_the_function(
+    pipeline: &Pipeline,
+    caller: &Caller<'_>,
+    operation: &str,
+    request: &Value,
+) -> String {
+    fn read<T: serde::de::DeserializeOwned>(request: &Value) -> T {
+        serde_json::from_value(request.clone()).unwrap()
     }
     fn outcome<T>(result: Result<T, ApiError>) -> String {
         match result {
@@ -115,8 +120,8 @@ async fn call_the_function(pipeline: &Pipeline, caller: &Caller<'_>, operation: 
             Err(error) => error.code().as_str().to_owned(),
         }
     }
-    let o = operation;
-    match o {
+    let o = request;
+    match operation {
         "add_episode" => outcome(api::add_episode(pipeline, caller, &read(o)).await),
         "maintain" => outcome(api::maintain(pipeline, caller, &read(o)).await),
         "context" => outcome(api::context(pipeline, caller, &read(o)).await),
@@ -163,9 +168,89 @@ async fn every_operation_emits_one_span_by_name_and_by_its_function() {
         assert!(span.value("duration").is_some(), "{span:?}");
         assert_eq!(span.target, "gnomon::operation");
 
-        let outcome = call_the_function(&pipeline, &caller, operation).await;
+        let request = request(operation);
+        let outcome = call_the_function(&pipeline, &caller, operation, &request).await;
         let span = spans::one(operation);
         assert_eq!(span.value("outcome"), Some(outcome.as_str()), "{span:?}");
+        assert_eq!(span.value("tenant"), Some(tenant.as_str()), "{span:?}");
+    }
+}
+
+/// A Tenant that no claims in these tests bind.
+const ANOTHER: &str = "0192e5a0-0000-7000-8000-0000000000aa";
+
+/// A call that ends before the database runs it has the Tenant its caller's
+/// claims bind, whatever Tenant its request names, and none when they bind
+/// none: nothing has checked the one it names.
+#[tokio::test]
+async fn a_call_the_database_did_not_run_has_the_tenant_of_its_claims() {
+    let store = no_database().await;
+    // A database that takes the connection and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let silent = self::store(&format!("postgres://nobody@{address}/none")).await;
+    let pipeline = pipeline();
+    let claimed = support::tenant().to_string();
+    spans::take();
+    for bound in [Some(claimed.as_str()), None] {
+        for surface in [
+            Surface::Rust,
+            Surface::Http,
+            Surface::Mcp,
+            Surface::Python,
+            Surface::Node,
+        ] {
+            let caller = store.as_user(claims(bound)).on_surface(surface);
+            for operation in api::OPERATIONS {
+                let mut request = request(operation);
+                request["tenant"] = ANOTHER.into();
+                let answered = api::call(&pipeline, &caller, operation, request.clone()).await;
+                assert_eq!(answered.unwrap_err().code(), ErrorCode::Unavailable);
+                let span = spans::one(operation);
+                assert_eq!(span.value("tenant"), bound, "{span:?}");
+                assert_eq!(span.value("surface"), Some(surface.as_str()), "{span:?}");
+
+                call_the_function(&pipeline, &caller, operation, &request).await;
+                let span = spans::one(operation);
+                assert_eq!(span.value("tenant"), bound, "{span:?}");
+            }
+        }
+
+        // One its caller drops while it connects.
+        let caller = silent.as_user(claims(bound));
+        let request = json!({ "tenant": ANOTHER });
+        let call = api::call(&pipeline, &caller, api::KIND_SCHEMAS, request);
+        let dropped = tokio::time::timeout(Duration::from_millis(50), call).await;
+        assert!(dropped.is_err(), "{dropped:?}");
+        let span = spans::one("kind_schemas");
+        assert_eq!(span.value("outcome"), Some("cancelled"), "{span:?}");
+        assert_eq!(span.value("tenant"), bound, "{span:?}");
+    }
+}
+
+/// A Tenant the database refuses is not the one on the span either. One it
+/// ran the call in is, though the claims bind none.
+#[tokio::test]
+async fn a_tenant_the_database_refuses_is_not_on_the_span() {
+    spans::take();
+    let db = TestDb::migrated().await;
+    let store = store(&db.login_url()).await;
+    let tenant = db.default_tenant().await.to_string();
+    spans::take();
+    for bound in [Some(tenant.as_str()), None] {
+        let caller = store.as_user(claims(bound));
+        let request = json!({ "tenant": ANOTHER });
+        let answered = api::call(&pipeline(), &caller, api::KIND_SCHEMAS, request).await;
+        assert_eq!(answered.unwrap_err().code(), ErrorCode::TenantMismatch);
+        let span = spans::one("kind_schemas");
+        assert_eq!(span.value("outcome"), Some("tenant_mismatch"), "{span:?}");
+        assert_eq!(span.value("tenant"), bound, "{span:?}");
+
+        let request = json!({ "tenant": tenant });
+        api::call(&pipeline(), &caller, api::KIND_SCHEMAS, request)
+            .await
+            .unwrap();
+        let span = spans::one("kind_schemas");
         assert_eq!(span.value("tenant"), Some(tenant.as_str()), "{span:?}");
     }
 }
@@ -177,17 +262,16 @@ async fn a_request_that_does_not_read_still_has_its_span() {
     let store = no_database().await;
     let pipeline = pipeline();
     let claimed = support::tenant().to_string();
-    let named = "0192e5a0-0000-7000-8000-0000000000aa";
     let caller = store.as_user(claims(Some(&claimed)));
     spans::take();
     for operation in api::OPERATIONS {
-        let request = json!({ "tenant": named, "no_such_field": 1 });
+        let request = json!({ "tenant": ANOTHER, "no_such_field": 1 });
         let answered = api::call(&pipeline, &caller, operation, request).await;
         assert_eq!(answered.unwrap_err().code(), ErrorCode::InvalidRequest);
         let span = spans::one(operation);
         assert_eq!(span.value("outcome"), Some("invalid_request"), "{span:?}");
-        // The Tenant the request names, which is the one the call is for.
-        assert_eq!(span.value("tenant"), Some(named), "{span:?}");
+        // The claims' Tenant, not the one the request names.
+        assert_eq!(span.value("tenant"), Some(claimed.as_str()), "{span:?}");
     }
 }
 
