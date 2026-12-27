@@ -2511,7 +2511,20 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
             worker.set_merge_rule(tenant, EDGE_KIND, rule).await
         }
     };
-    set_rule(case.rule).await.unwrap();
+    // A case that starts ranked leaves both Kinds unset, so the database's
+    // default is what is compared with the model (ADR-0034). The cases share a
+    // database, so the settings an earlier one made are cleared first.
+    db.admin()
+        .await
+        .execute_typed(
+            "delete from gnomon.kind_merge where tenant_id = $1",
+            &[(&tenant.0, Type::UUID)],
+        )
+        .await
+        .unwrap();
+    if case.rule != Rule::default() {
+        set_rule(case.rule).await.unwrap();
+    }
     // The Nodes start bare, so every value they hold is one a write states.
     let mut client = db.login().await;
     let tx = client.transaction().await.unwrap();

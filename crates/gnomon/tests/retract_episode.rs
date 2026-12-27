@@ -1958,6 +1958,7 @@ async fn retract_episode_recomputes_only_what_its_episode_shaped() {
     // The Node the retracted Episode shaped is recomputed under the new
     // rule; the one it never touched keeps its Version.
     let w = World::new().await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     let higher = w.episode(at(2024, 1, 1), Some(5)).await;
     let later = w.episode(at(2024, 3, 1), Some(0)).await;
     let retracted = w.episode(at(2024, 2, 1), Some(0)).await;

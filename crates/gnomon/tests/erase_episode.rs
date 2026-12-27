@@ -570,6 +570,10 @@ async fn surviving_versions_current_and_closed_are_recomputed_from_the_remaining
 async fn each_recomputed_version_keeps_the_rule_its_contributions_recorded_when_the_kinds_rule_changed_since()
  {
     let w = World::new().await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::LatestWins)
+        .await
+        .unwrap();
     let f = w.episode(at(2024, 1, 1), Some(5)).await;
     let e = w.episode(at(2024, 2, 1), Some(0)).await;
     let h = w.episode(at(2024, 3, 1), Some(0)).await;
@@ -1276,6 +1280,10 @@ async fn the_replay_starts_with_what_other_episodes_did_in_the_transaction_of_th
 #[tokio::test]
 async fn a_replayed_step_recomputes_only_the_valid_time_it_wrote_under_the_rule_it_recorded() {
     let w = World::new().await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::LatestWins)
+        .await
+        .unwrap();
     let high = w.episode(at(2024, 1, 1), Some(10)).await;
     let low = w.episode(at(2024, 1, 15), Some(0)).await;
     let x = w.episode(at(2024, 1, 16), None).await;
@@ -2674,6 +2682,10 @@ async fn an_erasure_is_not_refused_for_what_its_own_or_a_later_transaction_wrote
 async fn an_erasure_of_an_unrelated_episode_after_a_bound_statement_keeps_a_value_the_old_rule_chose()
  {
     let w = World::new().await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::LatestWins)
+        .await
+        .unwrap();
     let a = w.episode(at(2024, 1, 1), Some(10)).await;
     let b = w.episode(at(2024, 2, 1), Some(0)).await;
     let c = w.episode(at(2024, 3, 1), Some(0)).await;
@@ -2736,6 +2748,10 @@ async fn an_erasure_of_an_unrelated_episode_after_a_bound_statement_keeps_a_valu
 #[tokio::test]
 async fn an_erasure_of_an_unrelated_episode_keeps_the_value_a_write_chose_under_the_rule_it_read() {
     let w = World::new().await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::LatestWins)
+        .await
+        .unwrap();
     let a = w.episode(at(2024, 1, 1), Some(10)).await;
     let b = w.episode(at(2024, 2, 1), Some(0)).await;
     let c = w.episode(at(2024, 1, 1), Some(0)).await;
@@ -2784,6 +2800,10 @@ async fn an_erasure_of_an_unrelated_episode_keeps_the_value_a_write_chose_under_
 async fn a_replayed_step_keeps_the_rule_it_recorded_though_the_kinds_rule_changed_later_in_its_transaction()
  {
     let w = World::new().await;
+    w.caller()
+        .set_merge_rule(w.tenant, "account", MergeRule::LatestWins)
+        .await
+        .unwrap();
     let f = w.episode(at(2024, 1, 1), Some(5)).await;
     let e = w.episode(at(2024, 2, 1), Some(0)).await;
     let h = w.episode(at(2024, 3, 1), Some(0)).await;

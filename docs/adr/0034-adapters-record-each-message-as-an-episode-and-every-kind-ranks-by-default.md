@@ -27,7 +27,7 @@ An agent's memory is fed by Conversations, and until now an Episode was free tex
 
 ## Consequences
 
-None of this is built yet.
+Every Kind ranking by default, and a child Kind taking the nearest setting above it, are built. The speaker, the Conversation and the evidence mark are not built yet.
 
 - A note cannot end or correct what a person said over the same Valid time on a Kind that ranks. The statement is held, and takes effect if the person's Episode is erased or retracted (ADR-0007). Ranking protects only the same Node or Edge, so a note can still add a second Edge beside the person's.
 - Equal Authority gives the order that latest-wins gives, so a consumer that never sets Authority sees no change. One that set it on a Kind that did not rank will see it take effect. No release is tagged.

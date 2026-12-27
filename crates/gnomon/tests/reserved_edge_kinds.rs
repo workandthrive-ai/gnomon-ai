@@ -461,7 +461,7 @@ async fn kind_registration_refuses_to_redefine_reuse_or_specialize_either_name()
             Err(Error::InvalidKind(_)) => {}
             other => panic!("specializing {name}: {other:?}"),
         }
-        // Its merge rule, which is latest-wins for good.
+        // Its merge rule, which is ranked for good.
         for rule in [MergeRule::Ranked, MergeRule::LatestWins] {
             match w.caller().set_merge_rule(w.tenant, name, rule).await {
                 Err(Error::InvalidKind(_)) => {}
@@ -470,7 +470,7 @@ async fn kind_registration_refuses_to_redefine_reuse_or_specialize_either_name()
         }
         assert_eq!(
             w.caller().merge_rule(w.tenant, name).await.unwrap(),
-            MergeRule::LatestWins
+            MergeRule::Ranked
         );
     }
 

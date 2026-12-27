@@ -46,9 +46,18 @@ struct World {
 
 impl World {
     /// A Tenant with the Node Kinds `account`, which declares `plan` and
-    /// `region`, and `company`, and the Edge Kind `owns` between them. None
-    /// ranks yet.
+    /// `region`, and `company`, and the Edge Kind `owns` between them. All are
+    /// set to latest-wins, so a test starts there and changes what it needs.
     async fn new() -> World {
+        let w = World::unset().await;
+        for kind in ["account", "company", "owns"] {
+            w.set_rule(kind, MergeRule::LatestWins).await;
+        }
+        w
+    }
+
+    /// The same Tenant and Kinds, none with a setting.
+    async fn unset() -> World {
         let db = TestDb::migrated().await;
         db.grant_kind_registration("gnomon_worker").await;
         let store = Store::connect(&db.login_url(), &support::connect_options())
@@ -206,6 +215,56 @@ async fn rules(admin: &Client, sql: &str, versioned: uuid::Uuid) -> Vec<String> 
         .iter()
         .map(|r| r.get(0))
         .collect()
+}
+
+/// A Kind with no setting above it records ranked, a root Kind included, and
+/// a child Kind records the nearest setting above it (ADR-0034).
+#[tokio::test]
+async fn a_write_records_ranked_with_no_setting_and_else_the_nearest_one_above_its_kind() {
+    let w = World::unset().await;
+    for (name, parent) in [
+        ("team_account", "account"),
+        ("trial_account", "team_account"),
+    ] {
+        w.caller()
+            .register_kind(&NewKind {
+                tenant: Some(w.tenant),
+                name: name.into(),
+                of: KindOf::Node,
+                parent: Some(parent.into()),
+                properties: json!({ "type": "object", "properties": {} }),
+                search: vec![],
+            })
+            .await
+            .unwrap();
+    }
+    let ep = w.episode(at(2024, 1, 1)).await;
+    let recorded = async |kind: &str| {
+        let node = w
+            .caller()
+            .create_node(
+                &NewNode {
+                    tenant: Some(w.tenant),
+                    scope: Scope::new(SCOPE),
+                    kind: kind.into(),
+                },
+                &Patch::new(ep, ValidTime::UNKNOWN, values(json!({ "name": "Acme" }))),
+            )
+            .await
+            .unwrap()
+            .0;
+        w.recorded("contribution", node.0).await
+    };
+    for kind in ["node", "account", "trial_account"] {
+        assert_eq!(recorded(kind).await, ["ranked"], "{kind}");
+    }
+
+    w.set_rule("account", MergeRule::LatestWins).await;
+    assert_eq!(recorded("trial_account").await, ["latest_wins"]);
+    w.set_rule("team_account", MergeRule::Ranked).await;
+    assert_eq!(recorded("trial_account").await, ["ranked"]);
+    assert_eq!(recorded("account").await, ["latest_wins"]);
+    assert_eq!(recorded("node").await, ["ranked"], "a root Kind");
 }
 
 #[tokio::test]

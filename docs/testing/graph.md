@@ -108,8 +108,10 @@
 - `crates/gnomon/tests/ranked_merge.rs` is seam 1 for ranked merge and Authority (ADR-0007): a
   higher-Authority Contribution beating a later lower one where Valid times overlap and each period
   keeping its own winner where they do not, equal Authority falling back to Reference time then
-  Recorded time, an Episode with no Authority ranking as 0, a child Kind turning ranked merge on and
-  being refused when it tries to turn it off, a rule change leaving existing Versions alone, and a
+  Recorded time, an Episode with no Authority ranking as 0, every Kind ranking by default, root
+  Kinds included, a Note that conflicts with what a person said being held, a Kind taking the
+  nearest setting above it, also where it was set to the rule it already inherited, a rule change
+  leaving existing Versions alone, and a
   lower-Authority End of validity or bound statement losing and staying held. These tests predate
   Erasure: the ones that show a held statement taking effect delete the higher-Authority Episode's
   rows as the operator and let the Node's next write recompute its current Versions.
@@ -154,8 +156,8 @@
   compute returns for generated cases is held against the reference model in `erase_oracle.rs`
   ([The reference model](reference-model.md#the-compute-step-against-the-model), #584).
 - `crates/gnomon/tests/recorded_merge_rule.rs` is seam 1 for the merge rule each Contribution and
-  bound statement records (ADR-0055): the rule its Kind had when the row was written, its own or an
-  ancestor's, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
+  bound statement records (ADR-0055): the rule its Kind had when the row was written, its own, the
+  nearest above it or ranked with no setting, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
   Node. Where one call stores several rows and `set_merge_rule` commits during it, every row holds
   the rule the Kind had when the call began: a write, a Correction, an End of validity, a Retraction
   and a bound statement. A `set_merge_rule` that commits before a write inserts its Version does

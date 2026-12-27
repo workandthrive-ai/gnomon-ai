@@ -347,6 +347,15 @@ impl World {
             .unwrap();
     }
 
+    /// As [`World::ranked_kind`], with `employs` set to latest-wins.
+    async fn latest_wins_kind(&self) {
+        self.ranked_kind().await;
+        self.caller()
+            .set_merge_rule(self.tenant, "employs", MergeRule::LatestWins)
+            .await
+            .unwrap();
+    }
+
     /// The Episodes that own a borrowed bound statement, and its side, in the
     /// order the Episodes were recorded, as in
     /// [`World::borrowed_precisions`]. Each Contribution of the write that
@@ -715,12 +724,13 @@ async fn a_real_bound_statement_moves_the_bound_and_outlasts_the_supplier() {
 #[tokio::test]
 async fn a_real_statement_of_a_lower_authority_still_beats_the_borrowed_bound() {
     let w = World::new().await;
+    w.latest_wins_kind().await;
     let (e1, e2, e3) = (
         w.episode(2019, 3).await,
         w.episode(2020, 3).await,
         w.episode(2023, 0).await,
     );
-    let edge = w.edge(e1, span(Some(2019), None)).await;
+    let edge = w.edge_of("employs", e1, span(Some(2019), None)).await;
     w.repeat(edge, e2, 2020).await;
     let version = w.version(edge, 2023).await;
     w.caller()
@@ -1638,12 +1648,13 @@ async fn an_overtaken_statement_of_the_other_bound_at_the_instant_is_no_supplier
 #[tokio::test]
 async fn a_latest_wins_statement_of_a_lower_authority_supplies_the_instant() {
     let w = World::new().await;
+    w.latest_wins_kind().await;
     let (e1, e2, e3) = (
         w.episode(2018, 5).await,
         w.episode(2020, 0).await,
         w.episode(2019, 0).await,
     );
-    let edge = w.edge(e1, span(Some(2018), None)).await;
+    let edge = w.edge_of("employs", e1, span(Some(2018), None)).await;
     w.state(edge, e3, BoundSide::Start, Bound::At(at(2019)))
         .await;
     assert_eq!(w.start(edge, 2020).await, Bound::At(at(2019)));

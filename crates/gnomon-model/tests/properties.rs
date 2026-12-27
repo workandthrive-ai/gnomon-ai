@@ -156,8 +156,9 @@ fn case() -> impl Strategy<Value = Generated> {
         })
         .prop_map(|(ranked, episodes, sequence, erasures)| Generated {
             case: Case {
+                // A Kind ranks unless it is set to latest-wins.
                 rule: if ranked {
-                    Rule::Ranked
+                    Rule::default()
                 } else {
                     Rule::LatestWins
                 },
@@ -485,7 +486,8 @@ fn t1(g: &Generated) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// T2. ADR-0007: "With ranked merge on, Authority ranks statements as it ranks
+/// T2. A Kind ranks unless it is set to latest-wins (ADR-0034). ADR-0007:
+/// "With ranked merge on, Authority ranks statements as it ranks
 /// values. A Correction, End of validity or Retraction from a lower-Authority
 /// Episode loses to the values a higher-Authority Episode supplied where their
 /// Valid times overlap."
@@ -954,6 +956,55 @@ fn t8(g: &Generated) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// T9. ADR-0034: "Equal Authority gives the order that latest-wins gives".
+///
+/// Give every Episode one Authority and take out the rule changes. A Kind
+/// nobody set then gives the reads a latest-wins Kind gives, provided that the
+/// sequence states no bound, by a statement or by a repeat. A statement of a
+/// bound is ordered by Reference time under ranked merge and by Recorded time
+/// alone under latest-wins (ADR-0007), so equal Authority does not give one
+/// order there.
+fn t9(g: &Generated) -> Result<(), TestCaseError> {
+    let mut unset = g.case.clone();
+    let authority = unset.episodes[0].authority;
+    for episode in &mut unset.episodes {
+        episode.authority = authority;
+    }
+    for tx in &mut unset.sequence {
+        if matches!(
+            tx,
+            Tx::SetRule(_) | Tx::StateBound { .. } | Tx::Restate { .. }
+        ) {
+            *tx = Tx::Writes(vec![]);
+        }
+    }
+    unset.rule = Rule::default();
+    let latest = Case {
+        rule: Rule::LatestWins,
+        ..unset.clone()
+    };
+    let (s, latest_s) = (stored(&unset), stored(&latest));
+    for er in g.steps() {
+        for k in 1..=unset.sequence.len() {
+            for node in 0..unset.node_scopes.len() {
+                for d in days() {
+                    prop_assert_eq!(
+                        read_at(&unset, &s, &er, k, node, d),
+                        read_at(&latest, &latest_s, &er, k, node, d),
+                        "authority {}: k={} node={} day={} {:?}",
+                        authority,
+                        k,
+                        node,
+                        d,
+                        er
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Running.
 
@@ -1051,6 +1102,11 @@ fn t8_a_borrowed_bound_holds_only_while_a_supplier_remains_and_no_statement_beat
 #[test]
 fn t1b_retract_episode_reads_as_never_existed() {
     holds(t1b);
+}
+
+#[test]
+fn t9_equal_authority_reads_as_latest_wins_where_no_bound_is_stated() {
+    holds(t9);
 }
 
 /// The naive statement, with no hypotheses.

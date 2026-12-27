@@ -25,15 +25,15 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "check_write_scope",
             "select * from gnomon.check_write_scope($1, 'support')",
         ),
-        // The Ontology. A Kind no Tenant ranks has the merge rule `latest_wins`,
-        // so only the caller's `ranked` is a row of its own.
+        // The Ontology. A Kind nobody set ranks, so only the caller's
+        // `latest_wins` is a row of its own.
         (
             "kind_lineage",
             "select pg_catalog.unnest(gnomon.kind_lineage($1, 'product'))",
         ),
         (
             "kind_merge_rule",
-            "select r from gnomon.kind_merge_rule($1, 'product') r where r = 'ranked'",
+            "select r from gnomon.kind_merge_rule($1, 'product') r where r = 'latest_wins'",
         ),
         (
             "kind_search",
@@ -227,7 +227,7 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
         .await
         .unwrap();
     caller
-        .set_merge_rule(t, "product", gnomon::MergeRule::Ranked)
+        .set_merge_rule(t, "product", gnomon::MergeRule::LatestWins)
         .await
         .unwrap();
     let episode = caller
