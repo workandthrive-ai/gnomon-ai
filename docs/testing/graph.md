@@ -157,8 +157,8 @@
   ([The reference model](reference-model.md#the-compute-step-against-the-model), #584).
 - `crates/gnomon/tests/recorded_merge_rule.rs` is seam 1 for the merge rule each Contribution and
   bound statement records (ADR-0055): the rule its Kind had when the row was written, its own, the
-  nearest above it or ranked with no setting, on Nodes and on Edges, kept when the rule changes later and when an Erasure replays the
-  Node. Where one call stores several rows and `set_merge_rule` commits during it, every row holds
+  nearest above it or ranked with no setting, on Nodes and on Edges, kept when the rule changes later
+  and when an Erasure replays the Node. Where one call stores several rows and `set_merge_rule` commits during it, every row holds
   the rule the Kind had when the call began: a write, a Correction, an End of validity, a Retraction
   and a bound statement. A `set_merge_rule` that commits before a write inserts its Version does
   not fail the write (#548). Each bound statement is judged under its own rule: a held one does not

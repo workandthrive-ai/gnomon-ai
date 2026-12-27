@@ -38,8 +38,8 @@ is kept by writing it as a named test in `tests/model.rs`.
 
 Each compares reads of the model at every known-at instant, valid-at day and Node of a case. The
 doc comment on each function in `properties.rs` is its exact statement. A case starts under ranked
-merge, the default (ADR-0034), or under latest-wins, and can change the rule partway (ADR-0055). Each Contribution and bound statement records the
-rule in force when it was stored. At each day the rule of the latest recorded Contribution in effect
+merge, the default (ADR-0034), or under latest-wins, and can change the rule partway (ADR-0055).
+Each Contribution and bound statement records the rule in force when it was stored. At each day the rule of the latest recorded Contribution in effect
 orders the values there, and each bound statement is judged under its own rule.
 
 - **T1** (`t1_retract_episode_reads_as_erasure`). From its Recorded time on, Episode Retraction

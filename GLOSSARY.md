@@ -115,7 +115,7 @@ The rank a consumer gives an Episode, used to choose between values that differe
 _Avoid_: rank, weight, priority, trust
 
 **Merge rule**:
-How a Kind chooses between values that different Episodes state for one property over the same Valid time: ranked, by Authority first, or latest-wins, by Reference time alone. A Kind takes the nearest setting above it, and ranks where there is none. A change of Merge rule reaches a property at an instant only once something new is stated about it there.
+How a Kind chooses between values that different Episodes state for one property over the same Valid time: ranked, by Authority first, or latest-wins, by Reference time alone. A Kind with no setting of its own takes the nearest one above it, and ranks where there is none. A change of Merge rule reaches a property at an instant only once something new is stated about it there.
 _Avoid_: recency, merge strategy, conflict resolution
 
 **Citation**:

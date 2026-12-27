@@ -156,7 +156,7 @@ fn authority_ranks_first_under_ranked_merge_and_not_at_all_without_it() {
 
 /// Every Kind ranks by default (ADR-0034), so a person's statement, at
 /// Authority 0, stands against a later Note, at -1. With equal Authority the
-/// order is latest-wins'.
+/// order of values is latest-wins'.
 #[test]
 fn a_kind_nobody_set_ranks_and_reads_as_latest_wins_where_authority_is_equal() {
     for (authority, chosen) in [(-1, "person"), (0, "note")] {
