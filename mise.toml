@@ -68,6 +68,7 @@ run = [
   "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
   "npm ci --prefix clients/typescript --ignore-scripts --no-audit --no-fund",
   "uv sync --locked --project clients/python",
+  "npm ci --prefix adapters/eve --ignore-scripts --no-audit --no-fund",
 ]
 
 [tasks.lint]
@@ -116,3 +117,10 @@ run = "scripts/test-ts-client.sh"
 [tasks."test:client-python"]
 description = "Test the Python HTTP client against gnomon serve"
 run = "scripts/test-py-client.sh"
+
+[tasks."test:adapter-eve"]
+description = "Build the eve adapter and test it through eve's loop against gnomon serve"
+# The oldest Node the package supports (engines in adapters/eve/package.json),
+# as in the test-adapter-eve job.
+tools = { node = "24.0.0" }
+run = "scripts/test-eve-adapter.sh"

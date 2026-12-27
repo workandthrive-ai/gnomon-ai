@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# A test agent's working copy, built by tests/harness.mjs.
+tests/.run/

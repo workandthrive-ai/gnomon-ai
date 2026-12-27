@@ -12,13 +12,14 @@ it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restor
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
 | `test-node` | `mise run test:node` (`scripts/test-node.sh`) on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
 | `test-clients` | `mise run test:client-typescript` (`scripts/test-ts-client.sh`) on Node 24.0.0, then `mise run test:client-python` (`scripts/test-py-client.sh`) on Python 3.12, both on `pgvector/pgvector:pg17`: each fails when its checked-in client differs from what the OpenAPI document generates, then checks its types and runs its tests against `gnomon serve` |
+| `test-adapter-eve` | `mise run test:adapter-eve` (`scripts/test-eve-adapter.sh`) on Node 24.0.0 and `pgvector/pgvector:pg17`: builds `adapters/eve`, checks its types and lints its tests, then runs eve's real agent loop, on the eve version its lockfile records, with a scripted model against `gnomon serve` built from the same commit |
 | `lint` | the migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check` and ESLint on the Node package's tests, which check only that a test expecting a failure says which one (ADR-0027), the release notes script's tests, the migration freeze check's tests, the tests of the coverage map, mutation runner and SQL mutation scripts, `cargo deny check bans licenses sources`, `scripts/notices/generate.sh --check`, which fails when `THIRD-PARTY-NOTICES` no longer matches `Cargo.lock`, and `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | `advisories` | `cargo deny check advisories` |
 | `mutants` | Mutation testing of the lines the pull request changes, on `pgvector/pgvector:pg17`, in 4 shards; only with the `mutants` label; advisory, see below |
 
 The names `test-pg17`, `test-supabase`, `lint`, `test-python` and `test-node` are the required status
 checks of the ruleset on `main`. A change to one of them changes the ruleset too. `test-clients`,
-`advisories` and `mutants` are not required.
+`test-adapter-eve`, `advisories` and `mutants` are not required.
 
 The `lint` job checks out the whole history and its tags (`fetch-depth: 0`, `fetch-tags: true`). A
 shallow clone sees no `v*` tag, and the freeze check would pass. `crates/gnomon/tests/release.rs`
@@ -92,7 +93,7 @@ the open one.
 
 `test-pg17`, `test-supabase` and `mutants` install the pinned Supabase CLI with mise and set
 `GNOMON_TEST_SUPABASE_CLI=supabase`, so the suite runs the installed CLI. Those three, `test-python`,
-`test-node` and `test-clients` pull their database image before the tests start, so no download counts against a
+`test-node`, `test-clients` and `test-adapter-eve` pull their database image before the tests start, so no download counts against a
 test's time limit. The pull is `scripts/pull-test-image.sh`: it pulls `TEST_IMAGE_REF`, making 4
 attempts 20 seconds apart when the registry refuses, and then pulls `TEST_IMAGE_MIRROR_REF` with the
 same retries. That is the same image by digest from a second registry (`ghcr.io` or

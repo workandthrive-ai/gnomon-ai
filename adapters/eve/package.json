@@ -1,0 +1,52 @@
+{
+  "name": "gnomon-ai-eve",
+  "version": "0.0.0",
+  "description": "The eve adapter of gnomon, a bi-temporal knowledge graph for agentic AI systems.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/workandthrive-ai/gnomon-ai.git",
+    "directory": "adapters/eve"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "README.md",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "node --test --test-timeout=120000 'tests/*.test.mjs'",
+    "lint": "eslint --config ../../crates/gnomon-node/eslint.config.js 'tests/**/*.mjs'"
+  },
+  "peerDependencies": {
+    "eve": ">=1.29.0 <2",
+    "gnomon-ai": "0.0.x",
+    "gnomon-ai-client": "0.0.x"
+  },
+  "peerDependenciesMeta": {
+    "gnomon-ai": {
+      "optional": true
+    },
+    "gnomon-ai-client": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "ai": "7.1.21",
+    "eslint": "10.17.0",
+    "eve": "1.29.0",
+    "gnomon-ai-client": "file:../../clients/typescript",
+    "typescript": "7.0.2"
+  }
+}

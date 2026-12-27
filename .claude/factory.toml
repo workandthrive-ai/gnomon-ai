@@ -48,6 +48,13 @@ commands = [
   "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-py-client.sh",
 ]
 
+# The eve adapter (ADR-0041): its tests use the TypeScript client, the client
+# tests' fake model and database script, and gnomon serve. The server's Rust
+# code can break them too; a change there that keeps openapi.json is left to CI.
+[[gate.when]]
+changed = ["adapters/**", "clients/typescript/**", "crates/gnomon-server/openapi.json", "crates/gnomon-node/tests/fake-model.js", "crates/gnomon-node/eslint.config.js", "scripts/test-eve-adapter.sh", "scripts/smoke/database.sh"]
+commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-eve-adapter.sh"]
+
 [[gate.when]]
 changed = ["Cargo.lock", "Cargo.toml", "crates/*/Cargo.toml", "scripts/notices/**", "THIRD-PARTY-NOTICES"]
 commands = ["scripts/notices/generate.sh --check"]
