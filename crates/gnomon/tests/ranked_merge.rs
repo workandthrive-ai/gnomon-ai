@@ -326,7 +326,7 @@ async fn a_child_kind_may_turn_ranked_merge_on_and_is_refused_when_it_tries_to_t
             .merge_rule(w.tenant, "team_account")
             .await
             .unwrap(),
-        MergeRule::Recency
+        MergeRule::LatestWins
     );
 
     // A child Kind turns it on while its parent does not rank.
@@ -340,17 +340,17 @@ async fn a_child_kind_may_turn_ranked_merge_on_and_is_refused_when_it_tries_to_t
     );
     assert_eq!(
         w.caller().merge_rule(w.tenant, "account").await.unwrap(),
-        MergeRule::Recency
+        MergeRule::LatestWins
     );
     // It may turn it off again while no ancestor ranks, and on once more.
-    w.set_rule("team_account", MergeRule::Recency)
+    w.set_rule("team_account", MergeRule::LatestWins)
         .await
         .unwrap();
     w.set_rule("team_account", MergeRule::Ranked).await.unwrap();
 
     // The parent ranks, so the child inherits it and cannot turn it off.
     w.set_rule("account", MergeRule::Ranked).await.unwrap();
-    for own in [MergeRule::Recency] {
+    for own in [MergeRule::LatestWins] {
         match w.set_rule("team_account", own).await {
             Err(Error::InvalidKind(m)) => {
                 assert!(m.contains("cannot turn ranked merge off"), "{m}")
@@ -386,7 +386,7 @@ async fn a_child_kind_may_turn_ranked_merge_on_and_is_refused_when_it_tries_to_t
             "{kind}"
         );
     }
-    match w.set_rule("trial_account", MergeRule::Recency).await {
+    match w.set_rule("trial_account", MergeRule::LatestWins).await {
         Err(Error::InvalidKind(m)) => assert!(m.contains(r#"its ancestor "account" ranks"#), "{m}"),
         other => panic!("turning ranked merge off was not refused: {other:?}"),
     }
@@ -420,7 +420,7 @@ async fn a_rule_change_leaves_existing_versions_unchanged() {
     let jan = ValidTime::between(at(2024, 1, 1), at(2024, 2, 1));
     let march = ValidTime::between(at(2024, 3, 1), at(2024, 4, 1));
     let may = ValidTime::between(at(2024, 5, 1), at(2024, 6, 1));
-    // Under recency the later Episode's value wins.
+    // Under latest-wins the later Episode's value wins.
     let node = w
         .create("account", higher, jan, json!({ "plan": "gold" }))
         .await;
@@ -444,8 +444,8 @@ async fn a_rule_change_leaves_existing_versions_unchanged() {
     assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), in_january);
 
     // Turning the rule off again leaves both as they were, and the next
-    // writes are chosen under recency.
-    w.set_rule("account", MergeRule::Recency).await.unwrap();
+    // writes are chosen under latest-wins.
+    w.set_rule("account", MergeRule::LatestWins).await.unwrap();
     assert_eq!(w.read(node, at(2024, 1, 15)).await.unwrap(), in_january);
     assert_eq!(w.read(node, at(2024, 3, 15)).await.unwrap(), in_march);
     w.write(node, higher, may, json!({ "plan": "gold" })).await;
@@ -460,7 +460,7 @@ async fn a_rule_change_leaves_existing_versions_unchanged() {
 #[tokio::test]
 async fn a_write_recomputes_only_the_versions_it_touches_so_the_others_keep_the_values_the_old_rule_chose()
  {
-    // Under recency the lower-Authority later value wins in January and in
+    // Under latest-wins the lower-Authority later value wins in January and in
     // May. After the rule change a write in March recomputes March alone,
     // so neither neighbour turns to the higher-Authority value.
     let w = World::new().await;
@@ -1447,8 +1447,8 @@ async fn erasing_the_higher_episode_lets_a_held_bound_where_contributions_meet_t
 }
 
 /// An `account` with gold from an Episode of Authority 9 in January, then
-/// silver from an Episode of Authority 0 in February, which recency lets win
-/// and which the caller then erases. `account` keeps recency while
+/// silver from an Episode of Authority 0 in February, which latest-wins lets win
+/// and which the caller then erases. `account` keeps latest-wins while
 /// `contract`, another Kind of the Tenant, ranks. Returns the Node, the
 /// February Episode, the silver Version and a March Episode of Authority 0.
 async fn gold_then_erased_silver(w: &World) -> (NodeId, EpisodeId, VersionId, EpisodeId) {
@@ -1493,7 +1493,7 @@ async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_its_ki
 
     w.caller().erase_episode(w.tenant, erased).await.unwrap();
 
-    // By recency March's silver beats January's gold. By Authority gold
+    // By latest-wins March's silver beats January's gold. By Authority gold
     // would win.
     assert_eq!(
         w.plan(node, at(2024, 6, 1)).await.as_deref(),
@@ -1504,9 +1504,9 @@ async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_its_ki
 #[tokio::test]
 async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_it_recorded_though_its_transaction_changed_the_rule()
  {
-    // The March write opens no Version under recency, and the same
+    // The March write opens no Version under latest-wins, and the same
     // transaction then turns ranked merge on. The write's Contribution
-    // records recency, the rule it read, and the replay merges under that
+    // records latest-wins, the rule it read, and the replay merges under that
     // (ADR-0055).
     let w = World::meeting().await;
     let (node, erased, silver, march) = gold_then_erased_silver(&w).await;
@@ -1534,7 +1534,7 @@ async fn an_erasure_replays_a_write_that_opened_no_version_under_the_rule_it_rec
 
     w.caller().erase_episode(w.tenant, erased).await.unwrap();
 
-    // By recency March's silver beats January's gold. By Authority gold
+    // By latest-wins March's silver beats January's gold. By Authority gold
     // would win.
     assert_eq!(
         w.plan(node, at(2024, 6, 1)).await.as_deref(),
@@ -2062,7 +2062,7 @@ async fn a_group_held_for_a_lost_bound_still_chooses_the_rule_that_orders_it() {
             .await;
         let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
         w.state_on(s, gold, a, BoundSide::End, at(2024, 4, 1)).await;
-        w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+        w.set_rule(on.kind(), MergeRule::LatestWins).await.unwrap();
         let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
         w.state_on(s, gold, l, BoundSide::End, at(2024, 6, 1)).await;
         assert_eq!(
@@ -2221,7 +2221,7 @@ async fn a_latest_wins_group_that_loses_one_of_its_bounds_is_not_held() {
             json!({ "plan": "platinum" }),
         )
         .await;
-        w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+        w.set_rule(on.kind(), MergeRule::LatestWins).await.unwrap();
         let gold = w.read_at(s, at(2024, 2, 1)).await.unwrap().id;
         w.state_on(s, gold, l, BoundSide::End, at(2024, 6, 1)).await;
         assert_gold_then_platinum_at(&w, on, s, at(2024, 6, 1)).await;
@@ -2721,7 +2721,7 @@ async fn the_later_of_two_latest_wins_statements_gives_a_start_and_an_end() {
             (BoundSide::End, at(2024, 9, 1), at(2024, 8, 1)),
         ] {
             let w = World::meeting().await;
-            w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+            w.set_rule(on.kind(), MergeRule::LatestWins).await.unwrap();
             let writer = w.episode(at(2024, 1, 1), Some(0)).await;
             let high = w.episode(at(2024, 1, 2), Some(5)).await;
             let low = w.episode(at(2024, 1, 3), Some(1)).await;
@@ -2823,7 +2823,7 @@ async fn gold_from_may_to_july(
     let h = w.episode(at(2024, 2, 1), Some(of_h)).await;
     let x = w.episode(at(2024, 3, 1), Some(0)).await;
     let y = w.episode(at(2024, 4, 1), Some(of_y)).await;
-    w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+    w.set_rule(on.kind(), MergeRule::LatestWins).await.unwrap();
     let s = w
         .subject(
             on,
@@ -2834,8 +2834,8 @@ async fn gold_from_may_to_july(
         .await;
     for (rule, episode, side, bound) in [
         (MergeRule::Ranked, h, BoundSide::End, end_of_h),
-        (MergeRule::Recency, x, BoundSide::End, at(2024, 7, 1)),
-        (MergeRule::Recency, y, BoundSide::Start, at(2024, 5, 1)),
+        (MergeRule::LatestWins, x, BoundSide::End, at(2024, 7, 1)),
+        (MergeRule::LatestWins, y, BoundSide::Start, at(2024, 5, 1)),
     ] {
         w.set_rule(on.kind(), rule).await.unwrap();
         let gold = w.read_at(s, at(2024, 2, 15)).await.unwrap();
@@ -2868,7 +2868,7 @@ async fn a_statement_that_brings_back_an_end_before_a_later_start_skips_that_sta
             .await;
         assert_eq!(outcome.change, BoundChange::Correction, "{on:?}");
 
-        for rule in [MergeRule::Ranked, MergeRule::Recency] {
+        for rule in [MergeRule::Ranked, MergeRule::LatestWins] {
             w.set_rule(on.kind(), rule).await.unwrap();
             let later = w.episode(at(2024, 6, 1), Some(0)).await;
             w.write_to(
@@ -3016,7 +3016,7 @@ async fn a_statement_no_other_can_save_is_the_one_skipped() {
 async fn a_statement_another_could_save_is_not_skipped_before_one_none_could() {
     for (on, rule) in [On::Node, On::Edge]
         .into_iter()
-        .flat_map(|on| [(on, MergeRule::Recency), (on, MergeRule::Ranked)])
+        .flat_map(|on| [(on, MergeRule::LatestWins), (on, MergeRule::Ranked)])
     {
         let w = World::meeting().await;
         w.set_rule(on.kind(), rule).await.unwrap();
@@ -3135,7 +3135,7 @@ async fn what_could_save_a_statement_that_stands_alone() {
         },
         SavingCase {
             name: "the lower of two that could be saved",
-            rule: MergeRule::Recency,
+            rule: MergeRule::LatestWins,
             values: [(2, 16), (16, 24)],
             steps: &[
                 Step::State(0, 5, End, 6),    // A
@@ -3218,7 +3218,7 @@ enum Step {
 async fn latest_wins_keeps_the_later_statement_whatever_the_authority() {
     for on in [On::Node, On::Edge] {
         let w = World::meeting().await;
-        w.set_rule(on.kind(), MergeRule::Recency).await.unwrap();
+        w.set_rule(on.kind(), MergeRule::LatestWins).await.unwrap();
         let l = w.episode(at(2024, 1, 1), Some(0)).await;
         let a1 = w.episode(at(2024, 2, 1), Some(9)).await;
         let a2 = w.episode(at(2024, 3, 1), Some(9)).await;

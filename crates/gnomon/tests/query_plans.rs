@@ -284,7 +284,7 @@ async fn load_other_rows(w: &World, n: i32) {
            tenant_id, scope, node_id, edge_id, episode_id, contribution_id, side, kind,
            bound_at, bound_precision, episode_reference_time, episode_recorded_at, merge_rule)
          select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), l.i, 'from', 'refinement',
-                now(), 'instant', now(), now(), 'recency'
+                now(), 'instant', now(), now(), 'latest_wins'
          from loaded l
          cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
            x(node_id, edge_id)",
@@ -293,7 +293,7 @@ async fn load_other_rows(w: &World, n: i32) {
            valid_from, valid_from_precision, valid_to, valid_to_precision,
            episode_reference_time, episode_recorded_at, merge_rule)
          select $1, $2, x.node_id, x.edge_id, gen_random_uuid(), 'plan', '1'::jsonb,
-                '-infinity', 'unknown', 'infinity', 'unknown', now(), now(), 'recency'
+                '-infinity', 'unknown', 'infinity', 'unknown', now(), now(), 'latest_wins'
          from loaded l
          cross join lateral (values (l.node_id, null::uuid), (null, l.edge_id))
            x(node_id, edge_id)",

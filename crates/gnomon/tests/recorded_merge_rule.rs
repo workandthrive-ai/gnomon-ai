@@ -226,7 +226,7 @@ async fn a_contribution_records_the_rule_its_kind_has_when_a_write_stores_it() {
         json!({ "plan": "b" }),
     )
     .await;
-    assert_eq!(w.recorded("contribution", node.0).await, ["recency"; 2]);
+    assert_eq!(w.recorded("contribution", node.0).await, ["latest_wins"; 2]);
 
     w.set_rule("account", MergeRule::Ranked).await;
     w.write(
@@ -239,7 +239,7 @@ async fn a_contribution_records_the_rule_its_kind_has_when_a_write_stores_it() {
     // The rows already stored keep the rule they were written under.
     assert_eq!(
         w.recorded("contribution", node.0).await,
-        ["recency", "recency", "ranked"]
+        ["latest_wins", "latest_wins", "ranked"]
     );
 
     // An End of validity and a Retraction store Contributions too.
@@ -255,7 +255,7 @@ async fn a_contribution_records_the_rule_its_kind_has_when_a_write_stores_it() {
         )
         .await
         .unwrap();
-    w.set_rule("account", MergeRule::Recency).await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     let version_after = w.version_of(node, at(2024, 3, 15)).await;
     assert_ne!(version, version_after);
     w.caller()
@@ -271,7 +271,13 @@ async fn a_contribution_records_the_rule_its_kind_has_when_a_write_stores_it() {
         .unwrap();
     assert_eq!(
         w.recorded("contribution", node.0).await,
-        ["recency", "recency", "ranked", "ranked", "recency"],
+        [
+            "latest_wins",
+            "latest_wins",
+            "ranked",
+            "ranked",
+            "latest_wins"
+        ],
         "three writes, the End of validity and the Retraction"
     );
 }
@@ -317,17 +323,17 @@ async fn a_bound_statement_records_the_rule_its_kind_has_when_it_is_stated() {
     let version = w.version_of(node, at(2024, 2, 1)).await;
     let later = w.episode(at(2024, 5, 1)).await;
     w.state_end(node, version, later, at(2024, 3, 1)).await;
-    assert_eq!(w.recorded("bound_statement", node.0).await, ["recency"]);
+    assert_eq!(w.recorded("bound_statement", node.0).await, ["latest_wins"]);
 
     w.set_rule("account", MergeRule::Ranked).await;
     let version = w.version_of(node, at(2024, 2, 1)).await;
     w.state_end(node, version, later, at(2024, 2, 15)).await;
     assert_eq!(
         w.recorded("bound_statement", node.0).await,
-        ["recency", "ranked"]
+        ["latest_wins", "ranked"]
     );
     // The Contribution it is about still records its own.
-    assert_eq!(w.recorded("contribution", node.0).await, ["recency"]);
+    assert_eq!(w.recorded("contribution", node.0).await, ["latest_wins"]);
 }
 
 #[tokio::test]
@@ -373,7 +379,7 @@ async fn an_edges_contributions_and_bound_statements_record_the_rule_of_the_edge
     w.set_rule("account", MergeRule::Ranked).await;
     assert_eq!(
         w.recorded("contribution", edge.0).await,
-        ["recency", "recency"],
+        ["latest_wins", "latest_wins"],
         "the share and the built-in holds"
     );
 
@@ -410,7 +416,11 @@ async fn an_edges_contributions_and_bound_statements_record_the_rule_of_the_edge
         .await
         .unwrap();
     let recorded = w.recorded("contribution", edge.0).await;
-    assert_eq!(recorded[..2], ["recency", "recency"], "{recorded:?}");
+    assert_eq!(
+        recorded[..2],
+        ["latest_wins", "latest_wins"],
+        "{recorded:?}"
+    );
     assert!(recorded[2..].iter().all(|r| r == "ranked"), "{recorded:?}");
     assert!(recorded.len() > 2);
     let statements = w.recorded("bound_statement", edge.0).await;
@@ -542,7 +552,7 @@ async fn every_contribution_one_write_stores_records_the_same_rule_when_a_rule_c
     // Both rows of the call hold the rule the Kind had when it began.
     assert_eq!(
         w.recorded("contribution", node.0).await,
-        ["recency", "recency", "recency"]
+        ["latest_wins", "latest_wins", "latest_wins"]
     );
 }
 
@@ -586,7 +596,7 @@ async fn every_bound_statement_one_call_stores_records_the_same_rule_when_a_rule
     .unwrap();
     assert_eq!(
         w.recorded("bound_statement", node.0).await,
-        ["recency", "recency"]
+        ["latest_wins", "latest_wins"]
     );
 }
 
@@ -628,7 +638,7 @@ async fn every_row_of_a_correction_an_ending_or_a_retraction_records_one_rule_wh
     .unwrap();
     with_a_rule_change_before_the_first_row(
         &w,
-        MergeRule::Recency,
+        MergeRule::LatestWins,
         w.caller().end_node_validity(
             w.tenant,
             node,
@@ -658,9 +668,9 @@ async fn every_row_of_a_correction_an_ending_or_a_retraction_records_one_rule_wh
 
     let recorded = w.recorded("contribution", node.0).await;
     assert_eq!(recorded.len(), 8, "two rows a call: {recorded:?}");
-    assert_eq!(recorded[2..4], ["recency"; 2], "the Correction");
+    assert_eq!(recorded[2..4], ["latest_wins"; 2], "the Correction");
     assert_eq!(recorded[4..6], ["ranked"; 2], "the End of validity");
-    assert_eq!(recorded[6..], ["recency"; 2], "the Retraction");
+    assert_eq!(recorded[6..], ["latest_wins"; 2], "the Retraction");
 }
 
 #[tokio::test]
@@ -688,11 +698,11 @@ async fn the_rows_an_erasure_leaves_keep_the_rule_they_recorded() {
     assert_eq!(w.recorded("bound_statement", node.0).await, ["ranked"; 2]);
 
     // The Kind has another rule again by the time the Erasure replays.
-    w.set_rule("account", MergeRule::Recency).await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     w.caller().erase_episode(w.tenant, erased).await.unwrap();
     assert_eq!(
         w.recorded("contribution", node.0).await,
-        ["recency", "ranked"]
+        ["latest_wins", "ranked"]
     );
     assert_eq!(w.recorded("bound_statement", node.0).await, ["ranked"]);
 }
@@ -746,7 +756,7 @@ async fn a_rule_change_that_commits_before_a_write_inserts_its_version_does_not_
 
     assert_eq!(
         w.recorded("contribution", node.0).await,
-        ["recency", "recency"]
+        ["latest_wins", "latest_wins"]
     );
     let now = w
         .caller()
@@ -778,7 +788,7 @@ async fn a_held_bound_statement_does_not_choose_the_rule_that_orders_the_others(
     let open = w.version_of(node, at(2024, 3, 1)).await;
     w.state_end(node, open, b, at(2024, 6, 1)).await;
     // Under latest-wins, a later end of no Authority wins over it.
-    w.set_rule("account", MergeRule::Recency).await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     let c = w.episode_of(at(2024, 3, 1), Some(0)).await;
     let to_june = w.version_of(node, at(2024, 3, 1)).await;
     w.state_end(node, to_june, c, at(2024, 9, 1)).await;
@@ -818,7 +828,7 @@ async fn a_retracted_bound_statement_does_not_choose_the_rule_that_orders_the_ot
     let open = w.version_of(node, at(2024, 3, 1)).await;
     w.state_end(node, open, b, at(2024, 6, 1)).await;
     // Under latest-wins, a later end of no Authority wins over B's.
-    w.set_rule("account", MergeRule::Recency).await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     let c = w.episode_of(at(2024, 3, 1), Some(0)).await;
     let to_june = w.version_of(node, at(2024, 3, 1)).await;
     w.state_end(node, to_june, c, at(2024, 9, 1)).await;
@@ -929,7 +939,7 @@ async fn a_statement_group_is_held_or_applied_whole_under_the_rule_it_recorded()
     assert_eq!(w.plan_at(node, at(2024, 8, 1)).await, Some(json!("silver")));
 
     // Under latest-wins, D's group of no Authority moves both sides.
-    w.set_rule("account", MergeRule::Recency).await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     let d = w.episode_of(at(2024, 3, 1), Some(0)).await;
     let gold = w.version_of(node, at(2024, 3, 1)).await;
     w.state_end(node, gold, d, at(2024, 4, 1)).await;

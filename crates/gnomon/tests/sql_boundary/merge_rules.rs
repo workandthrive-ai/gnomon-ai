@@ -62,7 +62,7 @@ async fn no_caller_may_set_a_merge_rule_until_the_deployment_grants_it_and_then_
 }
 
 #[tokio::test]
-async fn a_caller_calling_set_merge_rule_directly_cannot_name_a_rule_but_recency_or_ranked() {
+async fn a_caller_calling_set_merge_rule_directly_cannot_name_a_rule_but_latest_wins_or_ranked() {
     // The Store's `MergeRule` names only these two, so only a direct call can
     // name another, and it is refused as an invalid Kind.
     let n = nodes().await;
@@ -85,8 +85,34 @@ async fn a_caller_calling_set_merge_rule_directly_cannot_name_a_rule_but_recency
     assert_eq!(err.code().map(|c| c.code()), Some(gnomon::INVALID_KIND));
     assert_eq!(
         err.as_db_error().unwrap().message(),
-        "a merge rule is recency or ranked"
+        "a merge rule is latest_wins or ranked"
     );
+    drop(tx);
+
+    // The two it names are the two a direct call may set.
+    let tx = as_caller(&mut client, USER, &claims(n.w.t1, &["support"])).await;
+    tx.query_typed(
+        "select gnomon.register_kind($1, 'person', 'node', null, '{}', '{}', null, null)",
+        &[(&n.w.t1, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    for rule in ["ranked", "latest_wins"] {
+        tx.query_typed(
+            "select gnomon.set_merge_rule($1, 'person', $2)",
+            &[(&n.w.t1, Type::UUID), (&rule, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let rows = tx
+            .query_typed(
+                "select gnomon.kind_merge_rule($1, 'person')",
+                &[(&n.w.t1, Type::UUID)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows[0].get::<_, String>(0), rule);
+    }
 }
 
 #[tokio::test]
@@ -112,8 +138,8 @@ async fn a_caller_cannot_write_the_merge_rule_table_directly() {
     }
     for role in [USER, WORKER] {
         for sql in [
-            "insert into gnomon.kind_merge (tenant_id, kind, merge_rule) select tenant_id, 'person', 'recency' from gnomon.kind",
-            "update gnomon.kind_merge set merge_rule = 'recency'",
+            "insert into gnomon.kind_merge (tenant_id, kind, merge_rule) select tenant_id, 'person', 'latest_wins' from gnomon.kind",
+            "update gnomon.kind_merge set merge_rule = 'latest_wins'",
             "delete from gnomon.kind_merge",
             "truncate gnomon.kind_merge",
         ] {
@@ -268,7 +294,7 @@ async fn a_caller_cannot_set_or_change_the_merge_rule_a_contribution_or_bound_st
                'day', c.episode_reference_time, c.episode_recorded_at, 'ranked'
              from gnomon.contribution c limit 1",
             "update gnomon.contribution set merge_rule = 'ranked'",
-            "update gnomon.contribution set merge_rule = 'recency'",
+            "update gnomon.contribution set merge_rule = 'latest_wins'",
             "update gnomon.bound_statement set merge_rule = 'ranked'",
         ] {
             let mut client = n.w.db.login().await;

@@ -64,7 +64,7 @@ impl KindOf {
 pub enum MergeRule {
     /// The latest Reference time wins, then the latest Recorded time. This is
     /// the rule of every Kind until it turns ranked merge on.
-    Recency,
+    LatestWins,
     /// The highest Authority wins, then the latest Reference time, then the
     /// latest Recorded time. Authority decides only between Contributions
     /// whose Valid times overlap, and it ranks a Correction, an End of
@@ -75,7 +75,7 @@ pub enum MergeRule {
 impl MergeRule {
     pub(crate) fn as_sql(self) -> &'static str {
         match self {
-            MergeRule::Recency => "recency",
+            MergeRule::LatestWins => "latest_wins",
             MergeRule::Ranked => "ranked",
         }
     }
@@ -84,11 +84,11 @@ impl MergeRule {
 impl TryFrom<&str> for MergeRule {
     type Error = Error;
 
-    /// A merge rule by its name in SQL: `recency` or `ranked`. Any other
+    /// A merge rule by its name in SQL: `latest_wins` or `ranked`. Any other
     /// name fails with [`Error::UnexpectedRow`].
     fn try_from(name: &str) -> Result<MergeRule, Error> {
         match name {
-            "recency" => Ok(MergeRule::Recency),
+            "latest_wins" => Ok(MergeRule::LatestWins),
             "ranked" => Ok(MergeRule::Ranked),
             other => Err(Error::UnexpectedRow(format!(
                 "no merge rule is named {other:?}"
@@ -175,7 +175,7 @@ mod merge_rule_tests {
 
     #[test]
     fn each_merge_rule_parses_from_its_name() {
-        for rule in [MergeRule::Recency, MergeRule::Ranked] {
+        for rule in [MergeRule::LatestWins, MergeRule::Ranked] {
             assert_eq!(MergeRule::try_from(rule.as_sql()).unwrap(), rule);
         }
     }

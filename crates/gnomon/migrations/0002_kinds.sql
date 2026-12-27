@@ -102,7 +102,7 @@
 -- registration finds no registered parent of that name, and no Edge Kind
 -- can name one as an endpoint, because neither is a Node Kind. The
 -- merge-rule setter finds no registered Kind of either name either, so both
--- keep the recency rule.
+-- keep latest-wins.
 
 -- The root Kinds every Ontology has. Node Kinds search the name and Aliases
 -- by default and Edge Kinds the Sentence (ADR-0002, ADR-0010); child Kinds
@@ -766,8 +766,8 @@ create function gnomon.node_builtin_rules()
   $$;
 
 -- The merge rule a Kind has: `ranked` if it or any ancestor ranks, else
--- `recency`. A root Kind, a Kind the Tenant has not registered and a Kind
--- nobody changed use `recency`.
+-- `latest_wins`. A root Kind, a Kind the Tenant has not registered and a Kind
+-- nobody changed use `latest_wins`.
 create function gnomon.kind_merge_rule(p_tenant_id uuid, p_kind text)
   returns text
   language sql stable security invoker set search_path = pg_catalog, pg_temp
@@ -779,10 +779,10 @@ create function gnomon.kind_merge_rule(p_tenant_id uuid, p_kind text)
         and (select m.merge_rule from gnomon.kind_merge m
               where m.tenant_id = k.tenant_id and m.kind = a.name
               order by m.id desc limit 1) = 'ranked'
-    ) then 'ranked' else 'recency' end
+    ) then 'ranked' else 'latest_wins' end
   $$;
 
--- Sets a Kind's own merge rule, `recency` or `ranked`. It applies to later
+-- Sets a Kind's own merge rule, `latest_wins` or `ranked`. It applies to later
 -- writes only. A Kind below a Kind that ranks cannot turn ranked merge off,
 -- and a root Kind has no rule of its own to set.
 --
@@ -808,9 +808,9 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
     -- child turning it off cannot both pass their checks.
     perform pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('gnomon.set_merge_rule/' || p_tenant_id::text, 0));
-    if p_rule is null or p_rule not in ('recency', 'ranked') then
+    if p_rule is null or p_rule not in ('latest_wins', 'ranked') then
       raise exception using errcode = '9GK01',
-        message = 'a merge rule is recency or ranked';
+        message = 'a merge rule is latest_wins or ranked';
     end if;
     if exists (select from gnomon.root_kinds() r where r.name = p_kind) then
       raise exception using errcode = '9GK01',
@@ -822,7 +822,7 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
       raise exception using errcode = '9GK01',
         message = format('Kind "%s" is not registered', p_kind);
     end if;
-    if p_rule = 'recency' then
+    if p_rule = 'latest_wins' then
       select a.name into v_blocker
         from unnest(v_ancestors) a(name)
         where (select m.merge_rule from gnomon.kind_merge m
@@ -840,7 +840,7 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
       from gnomon.kind_merge m
       where m.tenant_id = p_tenant_id and m.kind = p_kind
       order by m.id desc limit 1;
-    if coalesce(v_own, 'recency') = p_rule then
+    if coalesce(v_own, 'latest_wins') = p_rule then
       return;
     end if;
     insert into gnomon.kind_merge (tenant_id, kind, merge_rule) values (p_tenant_id, p_kind, p_rule);

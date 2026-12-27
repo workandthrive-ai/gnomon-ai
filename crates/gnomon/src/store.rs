@@ -438,7 +438,7 @@ impl Caller<'_> {
     }
 
     /// The merge rule a Kind has in the Tenant's Ontology: ranked if it or
-    /// any ancestor ranks, else recency.
+    /// any ancestor ranks, else latest-wins.
     pub async fn merge_rule(
         &self,
         tenant: impl Into<Option<TenantId>>,

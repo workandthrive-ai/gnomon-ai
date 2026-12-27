@@ -54,7 +54,7 @@ impl ValidTime {
 }
 
 /// A merge rule (ADR-0007, ADR-0055). Ranked merge orders by Authority
-/// first; latest-wins does not. The SQL calls latest-wins `recency`.
+/// first; latest-wins does not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rule {
     #[default]

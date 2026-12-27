@@ -1199,7 +1199,7 @@ async fn bounds_stated_earlier_in_the_transaction_or_before_an_unrelated_retract
         .await;
     assert_eq!(back.change, BoundChange::Correction);
 
-    // Under recency merge the statement recorded last gives the bound,
+    // Under latest-wins merge the statement recorded last gives the bound,
     // whatever its Episode's Reference time, so the end the other one named
     // is a change.
     let (node, first) = w

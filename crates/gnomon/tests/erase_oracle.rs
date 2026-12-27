@@ -2504,7 +2504,7 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
     let set_rule = |rule: Rule| {
         let rule = match rule {
             Rule::Ranked => MergeRule::Ranked,
-            Rule::LatestWins => MergeRule::Recency,
+            Rule::LatestWins => MergeRule::LatestWins,
         };
         async move {
             worker.set_merge_rule(tenant, KIND, rule).await?;

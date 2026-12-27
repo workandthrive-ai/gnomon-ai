@@ -579,7 +579,7 @@ async fn each_recomputed_version_keeps_the_rule_its_contributions_recorded_when_
         .await;
     w.write(acct, e, ValidTime::UNKNOWN, json!({ "aliases": ["e"] }))
         .await;
-    // Under recency the later Reference time wins.
+    // Under latest-wins the later Reference time wins.
     let t3 = w
         .write(acct, h, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
         .await;
@@ -597,7 +597,7 @@ async fn each_recomputed_version_keeps_the_rule_its_contributions_recorded_when_
 
     w.erase(e).await;
 
-    // H's Contribution recorded recency and keeps it; the Kind's rule now
+    // H's Contribution recorded latest-wins and keeps it; the Kind's rule now
     // is ranked, which would choose F's plan.
     let replayed = w.read_as_of(acct, at(2024, 5, 1), t3).await.unwrap();
     assert_eq!(Value::Object(replayed.values), json!({ "plan": "basic" }));
@@ -1288,7 +1288,7 @@ async fn a_replayed_step_recomputes_only_the_valid_time_it_wrote_under_the_rule_
     let mar = ValidTime::between(at(2024, 3, 1), at(2024, 4, 1));
     let may = ValidTime::between(at(2024, 5, 1), at(2024, 6, 1));
     let jul = ValidTime::between(at(2024, 7, 1), at(2024, 8, 1));
-    // Under recency the lower Authority's later Reference time wins January;
+    // Under latest-wins the lower Authority's later Reference time wins January;
     // under ranked merge the higher Authority would.
     let acct = w
         .node("account", high, jan, json!({ "plan": "gold" }))
@@ -2790,7 +2790,7 @@ async fn a_replayed_step_keeps_the_rule_it_recorded_though_the_kinds_rule_change
     let acct = w
         .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
         .await;
-    // One transaction: E's first write, H's plan under recency, then the
+    // One transaction: E's first write, H's plan under latest-wins, then the
     // Kind turns ranked merge on and another account is written under it.
     let mut tx = w.caller().transaction(w.tenant).await.unwrap();
     tx.write_node(
@@ -2824,7 +2824,7 @@ async fn a_replayed_step_keeps_the_rule_it_recorded_though_the_kinds_rule_change
 
     w.erase(e).await;
 
-    // The step recorded recency, under which H's later Reference time wins;
+    // The step recorded latest-wins, under which H's later Reference time wins;
     // the Kind's rule at that instant is ranked, which would choose F's.
     let after = w.read(acct, at(2024, 6, 1)).await.unwrap();
     assert_eq!(Value::Object(after.values), json!({ "plan": "basic" }));

@@ -25,7 +25,7 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "check_write_scope",
             "select * from gnomon.check_write_scope($1, 'support')",
         ),
-        // The Ontology. A Kind no Tenant ranks has the merge rule `recency`,
+        // The Ontology. A Kind no Tenant ranks has the merge rule `latest_wins`,
         // so only the caller's `ranked` is a row of its own.
         (
             "kind_lineage",
