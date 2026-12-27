@@ -25,7 +25,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "node --test --test-timeout=120000 'tests/*.test.mjs'",
+    "test": "node --test --test-timeout=300000 'tests/*.test.mjs'",
     "lint": "eslint --config ../../crates/gnomon-node/eslint.config.js 'tests/**/*.mjs'"
   },
   "peerDependencies": {

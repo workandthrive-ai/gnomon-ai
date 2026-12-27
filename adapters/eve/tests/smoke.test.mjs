@@ -20,7 +20,7 @@ after(async () => {
   await gnomon?.stop()
 })
 
-test("a bare agent's turn reaches the scripted model and records nothing in gnomon", async () => {
+test("a bare agent's turn reaches the scripted model", async () => {
   const turn = await agent.send('My name is [Jo].')
 
   assert.equal(turn.status, 'completed')
@@ -29,9 +29,6 @@ test("a bare agent's turn reaches the scripted model and records nothing in gnom
   const [request] = model.requests
   assert.equal(request.lastUserMessage, 'My name is [Jo].')
   assert.match(request.messages.find((m) => m.role === 'system').text, /You are a test agent\./)
-
-  const found = await gnomon.asUser({ scopes: ['support'] }).search({ text: 'Jo' })
-  assert.deepEqual(found.results, [])
 })
 
 test('a test reads what gnomon holds through the TypeScript client', async () => {

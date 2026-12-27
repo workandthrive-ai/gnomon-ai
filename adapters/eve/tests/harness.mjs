@@ -25,6 +25,9 @@ const eveBin = path.join(tests, '../node_modules/eve/bin/eve.js')
 const BUILD_TIMEOUT_MS = 120_000
 const START_TIMEOUT_MS = 60_000
 const TURN_TIMEOUT_MS = 60_000
+// `npm test` gives each hook and test longer than these limits add up to. When
+// node ends a `before` first, `after` runs at once, and nothing stops a server
+// that `before` starts later.
 
 // The environment of each child process. Nothing else of this process's
 // environment reaches it, so no model key can.
@@ -34,7 +37,10 @@ const environment = (extra) => ({ PATH: process.env.PATH, HOME: process.env.HOME
 function printed(child, pattern) {
   return new Promise((resolve, reject) => {
     let log = ''
-    const fail = (why) => reject(new Error(`${why}:\n${log}`))
+    const fail = (why) => {
+      clearTimeout(timer)
+      reject(new Error(`${why}:\n${log}`))
+    }
     const timer = setTimeout(() => fail(`nothing printed matched ${pattern}`), START_TIMEOUT_MS)
     for (const stream of [child.stdout, child.stderr]) {
       stream?.on('data', (chunk) => {
@@ -45,7 +51,7 @@ function printed(child, pattern) {
         resolve(match[1])
       })
     }
-    child.on('error', reject)
+    child.on('error', (error) => fail(error.message))
     child.on('exit', (code, signal) => fail(`the process exited with ${code ?? signal}`))
   })
 }
@@ -197,16 +203,9 @@ export async function startAgent(name, { model }) {
     return {
       /** Opens a session with `message` and returns its first turn's result. */
       async send(message) {
-        const { delivery } = await client.sessions.create({ message })
-        let timer
-        const late = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('the turn did not end')), TURN_TIMEOUT_MS)
-        })
-        try {
-          return await Promise.race([delivery.result(), late])
-        } finally {
-          clearTimeout(timer)
-        }
+        const signal = AbortSignal.timeout(TURN_TIMEOUT_MS)
+        const { delivery } = await client.sessions.create({ message, signal })
+        return delivery.result({ signal })
       },
       stop,
     }
