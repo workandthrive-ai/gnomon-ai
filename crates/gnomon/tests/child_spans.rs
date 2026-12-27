@@ -15,7 +15,9 @@ use std::time::Duration;
 use gnomon::api::{self, ErrorCode};
 use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{HttpError, ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
-use gnomon::pipeline::{ContextRequest, Ontology, Pipeline, PipelineError};
+use gnomon::pipeline::{
+    ContextRequest, Ontology, Pipeline, PipelineError, QueueSettings, Stop, WorkerSettings,
+};
 use gnomon::rerank::{Ranked, RerankError, RerankFuture, Reranker};
 use gnomon::{Caller, Scope, Store, TenantId};
 use gnomon_conformance::script::scripted_reply;
@@ -524,4 +526,84 @@ async fn a_transaction_dropped_by_a_panic_says_what_its_operation_would() {
     assert!(panicked.unwrap_err().is_panic());
     let spans = spans::take();
     assert_eq!(outcomes(&spans, "store.transaction"), ["database"]);
+}
+
+/// A Pipeline whose queue also makes the Scope due for `maintain`, so that a
+/// poll makes every Store call it can.
+fn queue_pipeline() -> Pipeline {
+    pipeline().with_queue(QueueSettings {
+        maintain_every: Some(Duration::from_secs(3600)),
+        ..QueueSettings::default()
+    })
+}
+
+#[tokio::test]
+async fn an_idle_poll_of_the_queue_opens_no_span() {
+    let (_db, store, tenant) = told().await;
+    let tenant = TenantId(tenant.parse().unwrap());
+    let worker = store.as_worker(tenant, Scope::new("support"), None);
+    let pipeline = queue_pipeline();
+    let run_queue = || api::call(&pipeline, &worker, api::RUN_QUEUE, json!({}));
+    let first = run_queue().await.unwrap();
+    assert_eq!(first["maintained"], 1, "{first}");
+    spans::take();
+
+    let idle = run_queue().await.unwrap();
+
+    let ran = (&idle["stages"], &idle["maintained"], &idle["stopped"]);
+    assert_eq!(ran, (&json!(0), &json!(0), &json!("empty")), "{idle}");
+    let spans = spans::take();
+    assert_eq!(tree(&spans), [("run_queue", None)], "{spans:#?}");
+
+    // The server's worker polls with no Operation around it.
+    let settings = WorkerSettings {
+        poll_interval: Duration::from_millis(10),
+        ..WorkerSettings::default()
+    };
+    let stop = Stop::new();
+    let (report, ()) = tokio::join!(pipeline.work(&worker, tenant, &settings, &stop), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        stop.stop();
+    });
+    assert_eq!((report.stages, report.maintained, report.errors), (0, 0, 0));
+    let spans = spans::take();
+    assert_eq!(tree(&spans), [], "{spans:#?}");
+}
+
+#[tokio::test]
+async fn what_a_poll_of_the_queue_claims_has_its_spans() {
+    let (_db, store, tenant) = told().await;
+    let mut queued = episode();
+    queued["wait"] = json!(false);
+    let caller = user(&store, &tenant);
+    api::call(&pipeline(), &caller, api::ADD_EPISODE, queued)
+        .await
+        .unwrap();
+    let tenant = TenantId(tenant.parse().unwrap());
+    let worker = store.as_worker(tenant, Scope::new("support"), None);
+    spans::take();
+
+    let ran = api::call(&queue_pipeline(), &worker, api::RUN_QUEUE, json!({})).await;
+
+    let ran = ran.unwrap();
+    assert!(ran["succeeded"].as_u64().unwrap() > 0, "{ran}");
+    assert_eq!(ran["maintained"], 1, "{ran}");
+    let spans = spans::take();
+    let under = |parent, name| tree(&spans).contains(&(name, Some(parent)));
+    // The stages' work, the `maintain` run and the record of how it ended.
+    assert!(under("run_queue", "store.transaction"), "{spans:#?}");
+    assert!(under("run_queue", "chat"), "{spans:#?}");
+    assert!(under("run_queue", "pipeline.maintain"), "{spans:#?}");
+    assert!(under("pipeline.maintain", "store.list_gaps"), "{spans:#?}");
+    assert!(under("run_queue", "store.finish_maintain"), "{spans:#?}");
+    // The poll's own calls have none, whatever they found.
+    for name in [
+        "store.schedule_maintain",
+        "store.claim_stage",
+        "store.claim_maintain",
+        "store.count_due",
+    ] {
+        assert!(outcomes(&spans, name).is_empty(), "{name}: {spans:#?}");
+    }
+    assert_complete(&spans);
 }

@@ -31,7 +31,8 @@
 //! Beneath it, each Store transaction, Search, Context with its embedding and
 //! rerank steps, and `maintain` have a child span of their own, with an
 //! `outcome` and a `duration`, under the targets `gnomon::store` and
-//! `gnomon::pipeline`. The consumer guide's "Observing gnomon" names them.
+//! `gnomon::pipeline`. The transactions by which [`run_queue`] looks for work
+//! have none. The consumer guide's "Observing gnomon" names them.
 
 mod operations;
 mod pipeline;

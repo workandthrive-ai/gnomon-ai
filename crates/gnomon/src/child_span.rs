@@ -9,6 +9,9 @@
 //! server's queue worker or a Rust application's own calls, the outermost has
 //! the caller's span as its parent, or none.
 //!
+//! The Store calls by which the queue looks for work have no span
+//! ([`untraced`]), since a worker repeats them each second with nothing due.
+//!
 //! With the target `gnomon::store`:
 //!
 //! - `store.<method>`, a single call on a [`Caller`](crate::Caller), such as
@@ -119,6 +122,13 @@ pub(crate) async fn within<T>(
     let answer = call.instrument(span).await;
     open.end(&outcome(&answer));
     answer
+}
+
+/// Runs `call` with no span or event of its own.
+pub(crate) async fn untraced<T>(call: impl Future<Output = T>) -> T {
+    use tracing::instrument::WithSubscriber;
+
+    call.with_subscriber(tracing::Dispatch::none()).await
 }
 
 /// The outcome of a Store call or of a Pipeline operation that answered with

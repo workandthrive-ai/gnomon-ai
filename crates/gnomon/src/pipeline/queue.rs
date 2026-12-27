@@ -27,6 +27,7 @@ use tokio::time::Instant;
 
 use super::{Pipeline, PipelineError, Recorded, graph, usage};
 use crate::api::ApiError;
+use crate::child_span::untraced;
 use crate::model::{deadline, for_tenant};
 use crate::{Caller, DueCount, Error, MaintainClaim, MaintainOutcome, StageStatus, TenantId};
 
@@ -227,6 +228,10 @@ impl Pipeline {
     ///
     /// The graph stage runs without background Episodes: the stage record
     /// holds none, because it holds no Episode text (ADR-0011).
+    ///
+    /// The Store calls that look for work and claim it open no span, so a
+    /// call that finds nothing due adds nothing to a trace. What it claims
+    /// has its spans.
     pub async fn run_queue(
         &self,
         caller: &Caller<'_>,
@@ -249,11 +254,15 @@ impl Pipeline {
         max_stages: usize,
         stop: &Stop,
     ) -> Result<QueueReport, PipelineError> {
-        let mut probe = caller.transaction(tenant).await?;
-        let tenant = probe.tenant();
-        let share = probe.share_tenant().await;
-        probe.rollback().await?;
-        let share = share?;
+        let tenant = tenant.into();
+        let (tenant, share) = untraced(async {
+            let mut probe = caller.transaction(tenant).await?;
+            let tenant = probe.tenant();
+            let share = probe.share_tenant().await;
+            probe.rollback().await?;
+            Ok::<_, Error>((tenant, share?))
+        })
+        .await?;
         let ends = Instant::now() + deadline;
         let mut report = QueueReport {
             stages: 0,
@@ -266,7 +275,7 @@ impl Pipeline {
             stopped: QueueStop::Empty,
         };
         if let Some(every) = self.queue.maintain_every {
-            caller.schedule_maintain(tenant, every).await?;
+            untraced(caller.schedule_maintain(tenant, every)).await?;
         }
         loop {
             if report.stages + report.maintained >= max_stages {
@@ -277,10 +286,8 @@ impl Pipeline {
                 report.stopped = QueueStop::Deadline;
                 break;
             }
-            if let Some(claim) = caller
-                .claim_stage(tenant, None, self.timing.lease())
-                .await?
-            {
+            let claim = caller.claim_stage(tenant, None, self.timing.lease());
+            if let Some(claim) = untraced(claim).await? {
                 let stage = self.queue_stage(caller, tenant, claim, ends, stop);
                 match for_tenant(share, stage).await? {
                     Ran::Status(Some(StageStatus::Succeeded)) => {
@@ -305,10 +312,8 @@ impl Pipeline {
                 }
                 continue;
             }
-            if let Some(claim) = caller
-                .claim_maintain(tenant, self.queue.maintain_lease)
-                .await?
-            {
+            let claim = caller.claim_maintain(tenant, self.queue.maintain_lease);
+            if let Some(claim) = untraced(claim).await? {
                 match self
                     .queue_maintain(caller, tenant, claim, ends, stop)
                     .await?
@@ -325,7 +330,7 @@ impl Pipeline {
             report.stopped = QueueStop::Empty;
             break;
         }
-        report.left_due = caller.count_due(tenant).await?;
+        report.left_due = untraced(caller.count_due(tenant)).await?;
         Ok(report)
     }
 
