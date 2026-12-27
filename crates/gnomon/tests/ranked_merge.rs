@@ -502,6 +502,25 @@ async fn setting_the_inherited_rule_keeps_it_when_the_parent_changes() {
     );
 }
 
+/// Setting a Kind's own rule again adds no row to the log of rule changes,
+/// which no public call reads.
+#[tokio::test]
+async fn setting_a_kinds_own_rule_again_writes_nothing() {
+    let w = World::new().await;
+    for rule in [MergeRule::LatestWins, MergeRule::Ranked] {
+        w.set_rule("account", rule).await.unwrap();
+        w.set_rule("account", rule).await.unwrap();
+    }
+    let changes: i64 =
+        w.db.admin()
+            .await
+            .query_typed("select count(*) from gnomon.kind_merge", &[])
+            .await
+            .unwrap()[0]
+            .get(0);
+    assert_eq!(changes, 2);
+}
+
 #[tokio::test]
 async fn a_rule_change_leaves_existing_versions_unchanged() {
     let w = World::new().await;
