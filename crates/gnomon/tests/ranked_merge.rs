@@ -1,7 +1,8 @@
 //! Seam 1, ranked merge and Authority: every Kind ranks unless it is set to
 //! latest-wins, and a Version's values are then chosen by Authority, then
 //! Reference time, then Recorded time, through the Rust core's Store API
-//! against real Postgres (ADR-0007, ADR-0034). The adversarial cases live in sql_boundary/merge_rules.rs.
+//! against real Postgres (ADR-0007, ADR-0034). The adversarial cases live in
+//! sql_boundary/merge_rules.rs.
 
 #![allow(clippy::unwrap_used)]
 
@@ -285,6 +286,33 @@ async fn every_kind_ranks_by_authority_by_default_root_kinds_included() {
         let v = w.read(node, at(2024, 7, 1)).await.unwrap();
         assert_eq!(v.values[property], "gold", "{kind}");
     }
+
+    // An Edge of the root Kind, whose built-in property is the Verb.
+    let ends = [
+        w.create("node", high, from, json!({ "name": "a" })).await,
+        w.create("node", high, from, json!({ "name": "b" })).await,
+    ];
+    let (edge, _) = w
+        .caller()
+        .create_edge(
+            &NewEdge {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "edge".to_owned(),
+                source: ends[0],
+                target: ends[1],
+            },
+            &Patch::new(high, from, values(json!({ "verb": "advises" }))),
+        )
+        .await
+        .unwrap();
+    w.write_to(Subject::Edge(edge), low, from, json!({ "verb": "employs" }))
+        .await;
+    let v = w
+        .read_at(Subject::Edge(edge), at(2024, 7, 1))
+        .await
+        .unwrap();
+    assert_eq!(v.values["verb"], "advises", "edge");
 }
 
 #[tokio::test]
