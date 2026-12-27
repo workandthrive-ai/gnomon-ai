@@ -16,8 +16,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EndOfValidity, Mention, NewEpisode, NewNode, Patch,
-    ROOT_NODE_KIND, Retraction, Scope, SearchRequest, Store, TenantId, ValidTime,
+    AsOf, Bound, BoundSide, BoundStatement, EndOfValidity, KindOf, Mention, NewEpisode, NewKind,
+    NewNode, Patch, ROOT_NODE_KIND, Retraction, Scope, SearchRequest, Store, TenantId, ValidTime,
 };
 use serde_json::{Value, json};
 use support::erasure::World;
@@ -1400,5 +1400,64 @@ async fn the_held_groups_of_a_node_read_its_bound_statements_and_what_they_name_
                  reading {entries} entries in all are the plan"
             );
         }
+    }
+}
+
+/// What `gnomon.kind_merge_rule` reads, which every write of a Node or an Edge
+/// calls once. The Kind `team_account` below `account` has changed its rule
+/// 1,000 times, and so has `account`, among one change of each of 4,000 other
+/// Kinds of the Tenant. The call reads the latest change of each Kind of the
+/// lineage by key: one entry each, and none for the root Kind, so its cost does
+/// not grow with the changes, though the planner is pushed off nested loops. No
+/// timing is asserted.
+#[tokio::test]
+async fn a_kinds_merge_rule_reads_the_latest_change_of_each_kind_of_its_lineage_by_key() {
+    let w = World::new().await;
+    w.caller()
+        .register_kind(&NewKind {
+            tenant: Some(w.tenant),
+            name: "team_account".into(),
+            of: KindOf::Node,
+            parent: Some("account".into()),
+            properties: json!({ "type": "object", "properties": {} }),
+            search: vec![],
+        })
+        .await
+        .unwrap();
+    // The other Kinds are not registered, so the foreign key is off.
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
+        .await
+        .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.kind_merge (tenant_id, kind, merge_rule)
+         select $1, x.kind, case when i % 2 = 0 then 'latest_wins' else 'ranked' end
+         from generate_series(1, 4000) i
+         cross join lateral (values ('other ' || i), (case when i <= 1000 then 'account' end),
+                                    (case when i <= 1000 then 'team_account' end)) x(kind)
+         where x.kind is not null",
+        &[(&w.tenant.0, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    support::texts::vacuum_until_clean(&w.db, "gnomon.kind_merge").await;
+
+    for (setting, r, found) in support::texts::reads_of_call(
+        &w,
+        "gnomon.kind_merge",
+        "select count(*) from gnomon.kind_merge_rule($1, 'team_account') r where r = 'latest_wins'",
+        &[(&w.tenant.0, Type::UUID)],
+    )
+    .await
+    {
+        assert_eq!(found, 1, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 3, 2),
+            "with {setting:?}, the call read gnomon.kind_merge by {r:?}, where one probe for each \
+             of the 3 Kinds of the lineage, reading its latest change, is the plan"
+        );
     }
 }

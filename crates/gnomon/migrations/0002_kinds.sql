@@ -769,18 +769,26 @@ create function gnomon.node_builtin_rules()
 -- then up its ancestors', and `ranked` where there is none (ADR-0034). Root
 -- and reserved Kinds have no setting of their own, so they rank, as does a
 -- Kind the Tenant has not registered.
+--
+-- Every write calls this, so it reads the latest change of each Kind of the
+-- lineage by key, not each change there has been.
 create function gnomon.kind_merge_rule(p_tenant_id uuid, p_kind text)
   returns text
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select coalesce(
-      (select m.merge_rule
+      (select own.merge_rule
          from gnomon.kind k
          -- The ancestors run from the root down, so the Kind itself is last.
          cross join lateral unnest(k.ancestors || k.name) with ordinality a(name, depth)
-         join gnomon.kind_merge m on m.tenant_id = k.tenant_id and m.kind = a.name
+         cross join lateral (
+           select m.merge_rule from gnomon.kind_merge m
+           where m.tenant_id = k.tenant_id and m.kind = a.name
+           order by m.id desc
+           limit 1
+         ) own
          where k.tenant_id = p_tenant_id and k.name = p_kind
-         order by a.depth desc, m.id desc
+         order by a.depth desc
          limit 1),
       'ranked')
   $$;
