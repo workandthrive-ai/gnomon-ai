@@ -931,10 +931,11 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
             .as_worker(tenant, gnomon::Scope::new(SCOPE), None)
             .record_episode(&gnomon::NewEpisode {
                 tenant: Some(tenant),
-                scope: gnomon::Scope::new(SCOPE),
-                content: "the performance data set's Episode".into(),
-                reference_time: super::erasure::at(2024, 1, 1),
-                authority: None,
+                ..gnomon::NewEpisode::new(
+                    gnomon::Scope::new(SCOPE),
+                    "the performance data set's Episode",
+                    super::erasure::at(2024, 1, 1),
+                )
             })
             .await
             .unwrap();

@@ -233,10 +233,11 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
     let episode = caller
         .record_episode(&NewEpisode {
             tenant: Some(t),
-            scope: scope.clone(),
-            content: "two engines".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
+            ..NewEpisode::new(
+                scope.clone(),
+                "two engines",
+                "2024-01-01T00:00:00Z".parse().unwrap(),
+            )
         })
         .await
         .unwrap();

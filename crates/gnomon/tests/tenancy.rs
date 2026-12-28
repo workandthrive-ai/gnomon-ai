@@ -45,10 +45,11 @@ fn user_without_tenant(scopes: &[&str]) -> Map<String, Value> {
 fn episode(tenant: Option<TenantId>, scope: &str, content: &str) -> NewEpisode {
     NewEpisode {
         tenant,
-        scope: Scope::new(scope),
-        content: content.to_owned(),
-        reference_time: "2024-03-14T09:30:00Z".parse().unwrap(),
-        authority: None,
+        ..NewEpisode::new(
+            Scope::new(scope),
+            content.to_owned(),
+            "2024-03-14T09:30:00Z".parse().unwrap(),
+        )
     }
 }
 

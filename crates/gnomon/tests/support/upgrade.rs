@@ -22,7 +22,8 @@ pub const SEVENTH_FILE: &str = include_str!("upgrade/0007_later_file.sql");
 /// The seventh file's definer functions, by signature. It replaces
 /// `REPLACED` under `gnomon_writer`, drops `DROPPED` and creates `RECREATED`
 /// under `gnomon_writer`, and adds `ADDED` under `gnomon_definer`.
-pub const REPLACED: &str = "gnomon.record_episode(uuid, text, text, timestamptz, integer)";
+pub const REPLACED: &str =
+    "gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text)";
 pub const RECREATED: &str = "gnomon.count_due(uuid, text)";
 pub const DROPPED: &str = "gnomon.count_due(uuid)";
 pub const ADDED: &str = "gnomon.count_kinds(uuid)";

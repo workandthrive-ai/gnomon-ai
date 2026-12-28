@@ -170,8 +170,8 @@ class DatabaseError(GnomonError):
 
 class EpisodeIdReusedError(GnomonError):
     """
-    An Episode ID that exists with other content, Scope, Reference time
-    or Authority.
+    An Episode ID that exists with other content, Scope, Reference time,
+    Authority, Speaker or Conversation.
     """
 
     code = "episode_id_reused"

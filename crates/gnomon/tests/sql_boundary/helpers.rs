@@ -69,10 +69,11 @@ pub async fn world() -> World {
                 .as_worker(TenantId(t), Scope::new(scope.clone()), None)
                 .record_episode(&NewEpisode {
                     tenant: Some(TenantId(t)),
-                    scope: Scope::new(scope.clone()),
-                    content: format!("{t} {scope}"),
-                    reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-                    authority: None,
+                    ..NewEpisode::new(
+                        Scope::new(scope.clone()),
+                        format!("{t} {scope}"),
+                        "2024-01-01T00:00:00Z".parse().unwrap(),
+                    )
                 })
                 .await
                 .unwrap();
@@ -109,8 +110,8 @@ pub async fn visible_ids(
 /// The functions a caller writes through, each a definer owned by
 /// `gnomon_writer` (#81).
 pub const WRITERS: &[&str] = &[
-    "gnomon.record_episode(uuid,text,text,timestamp with time zone,integer)",
-    "gnomon.record_episode_with_id(uuid,text,uuid,text,timestamp with time zone,integer)",
+    "gnomon.record_episode(uuid,text,text,timestamp with time zone,integer,text,text)",
+    "gnomon.record_episode_with_id(uuid,text,uuid,text,timestamp with time zone,integer,text,text)",
     "gnomon.create_node(uuid,text,text)",
     "gnomon.create_edge(uuid,text,text,uuid,uuid)",
     "gnomon.write_node(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb)",

@@ -36,10 +36,7 @@ async fn one_node() -> (TestDb, TenantId) {
     let episode = caller
         .record_episode(&NewEpisode {
             tenant: Some(tenant),
-            scope: Scope::new(SCOPE),
-            content: "an Episode".into(),
-            reference_time: support::utc(2024, 1, 1),
-            authority: None,
+            ..NewEpisode::new(Scope::new(SCOPE), "an Episode", support::utc(2024, 1, 1))
         })
         .await
         .unwrap();

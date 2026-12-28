@@ -72,8 +72,8 @@ use crate::embed::Embedder;
 use crate::model::{AttemptBudget, Models, deadline, for_tenant};
 use crate::rerank::Reranker;
 use crate::{
-    Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
-    StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
+    Caller, Conversation, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError,
+    StageOutcome, StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
 };
 
 /// The name of the stage that extracts and writes the graph.
@@ -342,6 +342,10 @@ pub struct AddEpisode {
     pub reference_time: Timestamp,
     /// The rank the consumer gives this Episode, if any.
     pub authority: Option<i32>,
+    /// As [`NewEpisode::speaker`](crate::NewEpisode::speaker).
+    pub speaker: Option<String>,
+    /// As [`NewEpisode::conversation`](crate::NewEpisode::conversation).
+    pub conversation: Option<Conversation>,
     /// `false` stores the Episode and returns its ID without running the
     /// stages.
     pub wait: bool,
@@ -352,7 +356,8 @@ pub struct AddEpisode {
 }
 
 impl AddEpisode {
-    /// A call that waits for its stages, with no ID, Tenant or Authority.
+    /// A call that waits for its stages, with no ID, Tenant, Authority,
+    /// Speaker or Conversation.
     pub fn new(scope: Scope, content: impl Into<String>, reference_time: Timestamp) -> Self {
         AddEpisode {
             tenant: None,
@@ -361,6 +366,8 @@ impl AddEpisode {
             content: content.into(),
             reference_time,
             authority: None,
+            speaker: None,
+            conversation: None,
             wait: true,
             background: Vec::new(),
         }
@@ -462,9 +469,12 @@ pub enum PipelineError {
     /// A Store call failed.
     #[error(transparent)]
     Store(#[from] Error),
-    /// The Episode ID exists with other content, Scope, Reference time or
-    /// Authority. An Episode is immutable.
-    #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
+    /// The Episode ID exists with other content, Scope, Reference time,
+    /// Authority, Speaker or Conversation. An Episode is immutable.
+    #[error(
+        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker \
+         or Conversation"
+    )]
     EpisodeMismatch(EpisodeId),
     /// A background Episode does not exist, or the caller cannot read it.
     #[error("background Episode {0} is not readable by the caller")]
@@ -989,10 +999,14 @@ async fn store_episode(
 ) -> Result<(EpisodeId, TenantId, Option<TenantId>), PipelineError> {
     let new = NewEpisode {
         tenant: request.tenant,
-        scope: request.scope.clone(),
-        content: request.content.clone(),
-        reference_time: request.reference_time,
         authority: request.authority,
+        speaker: request.speaker.clone(),
+        conversation: request.conversation.clone(),
+        ..NewEpisode::new(
+            request.scope.clone(),
+            request.content.clone(),
+            request.reference_time,
+        )
     };
     for _ in 0..3 {
         let mut tx = caller.transaction(request.tenant).await?;
@@ -1037,6 +1051,8 @@ fn same(existing: &Episode, new: &NewEpisode) -> bool {
     existing.scope == new.scope
         && existing.content == new.content
         && existing.authority == new.authority
+        && existing.speaker == new.speaker
+        && existing.conversation == new.conversation
         && existing.reference_time == stored(new.reference_time)
 }
 

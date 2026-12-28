@@ -510,10 +510,7 @@ async fn a_vector_never_attaches_to_the_same_text_of_another_tenant() {
     let episode = there
         .record_episode(&gnomon::NewEpisode {
             tenant: Some(other),
-            scope: Scope::new(SCOPE),
-            content: "an Episode".into(),
-            reference_time: at(2024, 1, 1),
-            authority: None,
+            ..gnomon::NewEpisode::new(Scope::new(SCOPE), "an Episode", at(2024, 1, 1))
         })
         .await
         .unwrap();

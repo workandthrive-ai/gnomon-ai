@@ -38,7 +38,7 @@
             "type": "string"
           },
           "episode_id": {
-            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time and Authority\nresumes at the first unfinished stage, and with other values it fails\nwith the code `episode_id_reused`.",
+            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time, Authority,\nSpeaker and Conversation resumes at the first unfinished stage, and\nwith other values it fails with the code `episode_id_reused`.",
             "format": "uuid",
             "type": [
               "string",
@@ -1264,7 +1264,7 @@
           },
           {
             "const": "episode_id_reused",
-            "description": "An Episode ID that exists with other content, Scope, Reference time\nor Authority.",
+            "description": "An Episode ID that exists with other content, Scope, Reference time,\nAuthority, Speaker or Conversation.",
             "type": "string"
           },
           {

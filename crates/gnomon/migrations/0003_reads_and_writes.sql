@@ -430,7 +430,9 @@ create function gnomon.record_episode(
   p_scope text,
   p_content text,
   p_reference_time timestamptz,
-  p_authority integer
+  p_authority integer,
+  p_speaker text default null,
+  p_conversation text default null
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -440,8 +442,10 @@ create function gnomon.record_episode(
     perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
-    insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
-      values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority)
+    insert into gnomon.episode
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+      values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority,
+              p_speaker, p_conversation)
       returning id into v_id;
     return v_id;
   end
@@ -459,7 +463,9 @@ create function gnomon.record_episode_with_id(
   p_id uuid,
   p_content text,
   p_reference_time timestamptz,
-  p_authority integer
+  p_authority integer,
+  p_speaker text default null,
+  p_conversation text default null
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -472,8 +478,10 @@ create function gnomon.record_episode_with_id(
       raise exception using errcode = '9GW01', message = 'an Episode ID is required';
     end if;
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
-    insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
-      values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority)
+    insert into gnomon.episode
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+      values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority,
+              p_speaker, p_conversation)
       returning id into v_id;
     return v_id;
   end
@@ -492,12 +500,14 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
     recorded_at timestamptz,
     recorded_by text,
     retracted_at timestamptz,
-    retracted_by text
+    retracted_by text,
+    speaker text,
+    conversation text
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select e.tenant_id, e.scope, e.id, e.content, e.reference_time, e.authority, e.recorded_at,
-           e.recorded_by, r.recorded_at, r.recorded_by
+           e.recorded_by, r.recorded_at, r.recorded_by, e.speaker, e.conversation
     from gnomon.episode e
     left join gnomon.episode_retraction r
       on r.tenant_id = e.tenant_id and r.episode_id = e.id
@@ -4571,6 +4581,9 @@ create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
       select p_tenant_id, s
       from pg_catalog.unnest(
         gnomon.lock_free_scopes(p_tenant_id, gnomon.writable_scopes())) s
+      -- A claim may list a key no Scope can have, which holds nothing to
+      -- maintain and must not stop the schedule of the others.
+      where gnomon.is_scope(s)
       on conflict (tenant_id, scope) do update
         set due_at = least(m.due_at, coalesce(m.last_run_at, pg_catalog.now()) + p_every)
         where m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every;

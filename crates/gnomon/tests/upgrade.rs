@@ -123,10 +123,11 @@ async fn the_store_writes_and_reads_back_through_the_replaced_function() {
     let id = user
         .record_episode(&NewEpisode {
             tenant: Some(tenant),
-            scope: Scope::new(SCOPE),
-            content: "Recorded after the seventh file.".into(),
-            reference_time: support::utc(2026, 1, 1),
-            authority: None,
+            ..NewEpisode::new(
+                Scope::new(SCOPE),
+                "Recorded after the seventh file.",
+                support::utc(2026, 1, 1),
+            )
         })
         .await
         .unwrap();

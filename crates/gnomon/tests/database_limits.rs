@@ -18,10 +18,11 @@ use support::{TestDb, tenant, user};
 fn episode(tenant: TenantId, content: &str) -> NewEpisode {
     NewEpisode {
         tenant: Some(tenant),
-        scope: Scope::new("support"),
-        content: content.to_owned(),
-        reference_time: support::utc(2024, 3, 14),
-        authority: None,
+        ..NewEpisode::new(
+            Scope::new("support"),
+            content.to_owned(),
+            support::utc(2024, 3, 14),
+        )
     }
 }
 

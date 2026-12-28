@@ -115,10 +115,12 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("an Episode from {reference}"),
-                reference_time: at(reference),
                 authority: Some(authority),
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("an Episode from {reference}"),
+                    at(reference),
+                )
             })
             .await
             .unwrap()
@@ -1523,10 +1525,8 @@ async fn a_version_of_another_scope(w: &World) -> VersionId {
     let e3 = elsewhere
         .record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new(OTHER),
-            content: "an Episode of another Scope".into(),
-            reference_time: at(2017),
             authority: Some(0),
+            ..NewEpisode::new(Scope::new(OTHER), "an Episode of another Scope", at(2017))
         })
         .await
         .unwrap();

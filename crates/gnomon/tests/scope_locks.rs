@@ -449,10 +449,11 @@ async fn what_is_written_while_a_scope_is_erased_waits_and_lands_after_it() {
             let late = worker
                 .record_episode(&gnomon::NewEpisode {
                     tenant: Some(tenant),
-                    scope: Scope::new("billing"),
-                    content: "recorded during the Erasure".into(),
-                    reference_time: at(2024, 1, 2),
-                    authority: None,
+                    ..gnomon::NewEpisode::new(
+                        Scope::new("billing"),
+                        "recorded during the Erasure",
+                        at(2024, 1, 2),
+                    )
                 })
                 .await?;
             let (node, _) = worker

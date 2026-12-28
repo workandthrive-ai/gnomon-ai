@@ -303,10 +303,11 @@ async fn a_converted_bound_is_a_refinement_inside_the_earlier_period_and_a_corre
     let c = w.caller();
     let episode = |content: &str| NewEpisode {
         tenant: Some(w.tenant),
-        scope: Scope::new(SCOPE),
-        content: content.into(),
-        reference_time: "2024-06-15T00:00:00Z".parse().unwrap(),
-        authority: None,
+        ..NewEpisode::new(
+            Scope::new(SCOPE),
+            content,
+            "2024-06-15T00:00:00Z".parse().unwrap(),
+        )
     };
     let first = c.record_episode(&episode("first")).await.unwrap();
     let later = c.record_episode(&episode("later")).await.unwrap();

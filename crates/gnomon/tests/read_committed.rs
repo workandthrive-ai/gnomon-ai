@@ -49,10 +49,7 @@ async fn under_a_higher_default_single_calls_and_a_transaction_write_at_read_com
         let worker = store.as_worker(t, scope.clone(), None);
         let episode = |content: &str| NewEpisode {
             tenant: Some(t),
-            scope: scope.clone(),
-            content: content.to_owned(),
-            reference_time: support::utc(2024, 1, 1),
-            authority: None,
+            ..NewEpisode::new(scope.clone(), content.to_owned(), support::utc(2024, 1, 1))
         };
         let new_node = NewNode {
             tenant: Some(t),

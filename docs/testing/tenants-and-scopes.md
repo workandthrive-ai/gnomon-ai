@@ -1,4 +1,4 @@
-# Tenants, Scopes and who recorded an Episode
+# Tenants, Scopes and what an Episode records about its source
 
 - `crates/gnomon/tests/tenancy.rs` is seam 1 for tenancy modes (ADR-0005): calls that name no Tenant
   in single-tenant and multi-tenant mode, a `gnomon::api` body that names no Tenant running in the
@@ -24,3 +24,13 @@
   No caller role, and not the writer role, may insert or update the column. A deployment's own
   `gnomon.user_id()` is used, and an Erasure that rebuilds history leaves an Episode that survives
   as it was, its Retraction included.
+- `crates/gnomon/tests/episode_fields.rs` is seam 1 for an Episode's Speaker and Conversation
+  (#677, ADR-0034): both read back as recorded, and an Episode needs neither. `add_episode.rs` holds
+  that a reused Episode ID with another Speaker or Conversation is refused and an identical retry is
+  not.
+- `crates/gnomon/tests/scope_length.rs` is seam 1 for the length of a Scope (#677, ADR-0033). A
+  Scope of 1,024 bytes records, whether its characters take one byte or two. An empty Scope and one
+  of 1,025 or 1,026 bytes are refused with `Error::InvalidWrite` by both ways of recording an
+  Episode, `create_node`, `create_edge`, `write_summary` and Erase Scope. A claim that lists such a
+  key does not stop `schedule_maintain` scheduling the caller's other Scopes. Each table where a
+  Scope is first written carries the check.

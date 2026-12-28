@@ -503,13 +503,42 @@ create function gnomon.switch_to_multi_tenant() returns uuid
   end
   $$;
 
+-- A Scope is 1 to 1,024 bytes, so that a bad key is refused when it is
+-- written and does not fail later in an index (ADR-0033). The tables where a
+-- Scope is first written check it: `episode`, `node`, `edge`, `summary`,
+-- `community`, `maintain_request` and `erasure_count`. A row of any other
+-- table takes its Scope from a row of one of these, or from a text or an item
+-- already in that Scope.
+create function gnomon.is_scope(p_scope text) returns boolean
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$ select pg_catalog.octet_length(p_scope) between 1 and 1024 $$;
+
+-- The check of those tables: true, or the error a caller can act on. The
+-- message leaves the Scope out, which may be very long.
+create function gnomon.require_scope(p_scope text) returns boolean
+  language plpgsql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not gnomon.is_scope(p_scope) then
+      raise exception using errcode = '9GW01',
+        message = pg_catalog.format(
+          'a Scope is 1 to 1,024 bytes, and this one is %s', pg_catalog.octet_length(p_scope));
+    end if;
+    return true;
+  end
+  $$;
+
 create table gnomon.episode (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null,
   content text not null,
   reference_time timestamptz not null,
   authority integer,
+  -- Who said it, and the exchange it was said in, an opaque key. gnomon
+  -- reads no meaning into either, and both are optional (ADR-0034).
+  speaker text,
+  conversation text,
   recorded_at timestamptz not null default transaction_timestamp(),
   -- Who recorded the Episode, as `gnomon.user_id()` names them, or null. No
   -- role but the owner may insert a value, so it is always the default.
@@ -605,7 +634,7 @@ create type gnomon.merge_rule as enum ('latest_wins', 'ranked');
 -- is held in its Versions.
 create table gnomon.node (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null default gnomon.uuid_v7(),
   -- The root Kind `node` or a registered Node Kind of the Tenant. Root Kinds
   -- are not rows, so a trigger checks this, not a foreign key.
@@ -619,7 +648,7 @@ create table gnomon.node (
 -- Node to a target Node.
 create table gnomon.edge (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null default gnomon.uuid_v7(),
   -- The root Kind `edge` or an Edge Kind the Tenant registered. Root Kinds
   -- are not rows, so a trigger checks this, not a foreign key.
@@ -1218,7 +1247,7 @@ alter table gnomon.embedding enable row level security;
 
 create table gnomon.summary (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null default gnomon.uuid_v7(),
   node_id uuid not null,
   -- The generated prose.
@@ -1277,7 +1306,7 @@ create index summary_citation_tenant_scope on gnomon.summary_citation
 
 create table gnomon.community (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   -- The ID of this row. Regenerating a Community closes the row and adds one
   -- with a new ID (ADR-0015).
   id uuid not null default gnomon.uuid_v7(),
@@ -1572,7 +1601,7 @@ alter table gnomon.gap_failure enable row level security;
 -- `claimed_seq`, so the finish leaves the row due.
 create table gnomon.maintain_request (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   due_at timestamptz not null default pg_catalog.now(),
   lease_until timestamptz,
   request_seq bigint not null default 1,
@@ -1595,7 +1624,7 @@ alter table gnomon.maintain_request enable row level security;
 -- Scope, so a count never repeats.
 create table gnomon.erasure_count (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   erasures bigint not null default 1,
   primary key (tenant_id, scope)
 );

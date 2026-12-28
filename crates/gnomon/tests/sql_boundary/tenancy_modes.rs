@@ -57,13 +57,11 @@ async fn in_multi_tenant_mode_claims_that_bind_no_tenant_reach_no_row_of_the_for
         .unwrap();
     let single = store.as_worker(None, Scope::new("support"), None);
     let episode = single
-        .record_episode(&NewEpisode {
-            tenant: None,
-            scope: Scope::new("support"),
-            content: "the default Tenant's".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
-        })
+        .record_episode(&NewEpisode::new(
+            Scope::new("support"),
+            "the default Tenant's",
+            "2024-01-01T00:00:00Z".parse().unwrap(),
+        ))
         .await
         .unwrap();
     single
@@ -227,13 +225,11 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         .await
         .unwrap();
     let episode = single
-        .record_episode(&NewEpisode {
-            tenant: None,
-            scope: Scope::new("support"),
-            content: "Ada, 36.".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
-        })
+        .record_episode(&NewEpisode::new(
+            Scope::new("support"),
+            "Ada, 36.",
+            "2024-01-01T00:00:00Z".parse().unwrap(),
+        ))
         .await
         .unwrap();
     let (node, written) = single
@@ -311,13 +307,11 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
     // Retract Episode writes a mark. An Episode nothing cites needs no
     // Retraction.
     let spare = single
-        .record_episode(&NewEpisode {
-            tenant: None,
-            scope: Scope::new("support"),
-            content: "retracted".into(),
-            reference_time: "2024-02-01T00:00:00Z".parse().unwrap(),
-            authority: None,
-        })
+        .record_episode(&NewEpisode::new(
+            Scope::new("support"),
+            "retracted",
+            "2024-02-01T00:00:00Z".parse().unwrap(),
+        ))
         .await
         .unwrap();
     single.retract_episode(None, spare).await.unwrap();

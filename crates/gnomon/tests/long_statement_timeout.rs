@@ -295,10 +295,11 @@ async fn the_limit_a_transaction_ran_under_comes_back_after_an_erasure() {
         tx.erase_episode(episode).await.unwrap();
         tx.record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new(SCOPE),
-            content: "After the Erasure.".to_owned(),
-            reference_time: at(2024, 2, 1),
-            authority: None,
+            ..NewEpisode::new(
+                Scope::new(SCOPE),
+                "After the Erasure.".to_owned(),
+                at(2024, 2, 1),
+            )
         })
         .await
         .unwrap();
@@ -388,10 +389,7 @@ async fn an_erasure_cancelled_at_any_point_leaves_its_transaction_under_the_ordi
         let error = tx
             .record_episode(&NewEpisode {
                 tenant: Some(w.tenant),
-                scope: Scope::new(SCOPE),
-                content: SLOW.to_owned(),
-                reference_time: at(2024, 2, 1),
-                authority: None,
+                ..NewEpisode::new(Scope::new(SCOPE), SLOW.to_owned(), at(2024, 2, 1))
             })
             .await
             .expect_err(&format!(

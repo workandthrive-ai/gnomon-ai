@@ -28,9 +28,9 @@ class AddEpisodeRequest(TypedDict):
     # The Episode's text.
     content: str
     # The Episode's ID, a UUID. Left out, the call makes one. An ID that
-    # exists with the same content, Scope, Reference time and Authority
-    # resumes at the first unfinished stage, and with other values it fails
-    # with the code `episode_id_reused`.
+    # exists with the same content, Scope, Reference time, Authority,
+    # Speaker and Conversation resumes at the first unfinished stage, and
+    # with other values it fails with the code `episode_id_reused`.
     episode_id: NotRequired[str | None]
     # When the source was produced, as an RFC 3339 time.
     reference_time: str

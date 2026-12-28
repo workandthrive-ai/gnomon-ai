@@ -64,10 +64,11 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("an Episode from {reference_time}"),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("an Episode from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()
@@ -768,10 +769,7 @@ async fn a_write_must_cite_an_episode_the_caller_can_see_in_the_nodes_scope() {
         .as_worker(w.tenant, Scope::new("billing"), None)
         .record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new("billing"),
-            content: "billing".into(),
-            reference_time: day(2),
-            authority: None,
+            ..NewEpisode::new(Scope::new("billing"), "billing", day(2))
         })
         .await
         .unwrap();

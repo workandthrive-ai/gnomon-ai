@@ -81,10 +81,11 @@ async fn cleanup_world() -> CleanupWorld {
         .as_worker(TenantId(w.t1), Scope::new("support"), None)
         .record_episode(&NewEpisode {
             tenant: Some(TenantId(w.t1)),
-            scope: Scope::new("support"),
-            content: "an Episode that nothing cites".to_owned(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
+            ..NewEpisode::new(
+                Scope::new("support"),
+                "an Episode that nothing cites".to_owned(),
+                "2024-01-01T00:00:00Z".parse().unwrap(),
+            )
         })
         .await
         .unwrap();

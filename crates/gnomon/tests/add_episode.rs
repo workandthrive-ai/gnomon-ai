@@ -18,7 +18,7 @@ use gnomon::model::{
 use gnomon::pipeline::{
     AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, PipelineError, StageReport, Timing,
 };
-use gnomon::{EpisodeId, KindOf, NewKind, Scope, StageStatus, Store, WriteStatus};
+use gnomon::{Conversation, EpisodeId, KindOf, NewKind, Scope, StageStatus, Store, WriteStatus};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
 
@@ -396,6 +396,53 @@ async fn a_retry_with_the_same_id_and_other_content_fails() {
 }
 
 #[tokio::test]
+async fn a_retry_that_changes_the_speaker_or_conversation_fails_and_an_identical_one_matches() {
+    let w = world().await;
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+    let mut r = request(&w);
+    r.id = Some(EpisodeId(uuid::Uuid::now_v7_for_test()));
+    r.speaker = Some("Priya Raman".into());
+    r.conversation = Some(Conversation::new("thread-42"));
+    pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+
+    // The retry an adapter makes: the same message, with its own Reference
+    // time.
+    let again = pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+    assert_eq!(Some(again.episode), r.id);
+    assert_eq!(count(&w, "episode").await, 1);
+
+    for changed in [
+        AddEpisode {
+            speaker: Some("Ada Lovelace".into()),
+            ..r.clone()
+        },
+        AddEpisode {
+            speaker: None,
+            ..r.clone()
+        },
+        AddEpisode {
+            conversation: Some(Conversation::new("thread-43")),
+            ..r.clone()
+        },
+        AddEpisode {
+            conversation: None,
+            ..r.clone()
+        },
+    ] {
+        let err = pipeline
+            .add_episode(&w.caller(), changed.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PipelineError::EpisodeMismatch(_)),
+            "{:?} {:?}: {err:?}",
+            changed.speaker,
+            changed.conversation
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_id_taken_in_a_scope_the_caller_cannot_see_fails_as_a_mismatch_does() {
     let w = world().await;
     let id = EpisodeId(uuid::Uuid::now_v7_for_test());
@@ -405,10 +452,7 @@ async fn an_id_taken_in_a_scope_the_caller_cannot_see_fails_as_a_mismatch_does()
             id,
             &gnomon::NewEpisode {
                 tenant: Some(w.tenant),
-                scope: Scope::new("billing"),
-                content: "a hidden Episode".into(),
-                reference_time: at(2024, 1, 1),
-                authority: None,
+                ..gnomon::NewEpisode::new(Scope::new("billing"), "a hidden Episode", at(2024, 1, 1))
             },
         )
         .await

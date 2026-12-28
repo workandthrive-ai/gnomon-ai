@@ -399,10 +399,12 @@ async fn global_default_privileges_give_callers_no_right_the_migrations_do_not()
         .as_worker(TenantId(t), Scope::new("support"), None)
         .record_episode(&NewEpisode {
             tenant: Some(TenantId(t)),
-            scope: Scope::new("support"),
-            content: "an Episode".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
             authority: Some(1),
+            ..NewEpisode::new(
+                Scope::new("support"),
+                "an Episode",
+                "2024-01-01T00:00:00Z".parse().unwrap(),
+            )
         })
         .await
         .unwrap();

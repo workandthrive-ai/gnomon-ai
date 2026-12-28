@@ -1494,10 +1494,7 @@ async fn an_episode_is_a_mention_at_the_instant_it_was_recorded() {
     let e = tx
         .record_episode(&gnomon::NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new(SCOPE),
-            content: "an Episode".into(),
-            reference_time: at(2024, 1, 1),
-            authority: None,
+            ..gnomon::NewEpisode::new(Scope::new(SCOPE), "an Episode", at(2024, 1, 1))
         })
         .await
         .unwrap();

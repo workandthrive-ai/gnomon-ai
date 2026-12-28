@@ -192,9 +192,9 @@ pub struct AddEpisodeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<i32>,
     /// The Episode's ID, a UUID. Left out, the call makes one. An ID that
-    /// exists with the same content, Scope, Reference time and Authority
-    /// resumes at the first unfinished stage, and with other values it fails
-    /// with the code `episode_id_reused`.
+    /// exists with the same content, Scope, Reference time, Authority,
+    /// Speaker and Conversation resumes at the first unfinished stage, and
+    /// with other values it fails with the code `episode_id_reused`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode_id: Option<Uuid>,
     /// `false` stores the Episode and returns its ID without running the
@@ -405,8 +405,8 @@ pub enum ErrorCode {
     /// The database refused or failed the call for a reason no other code
     /// names.
     Database,
-    /// An Episode ID that exists with other content, Scope, Reference time
-    /// or Authority.
+    /// An Episode ID that exists with other content, Scope, Reference time,
+    /// Authority, Speaker or Conversation.
     EpisodeIdReused,
     /// A background Episode of `add_episode` does not exist, or the caller
     /// cannot read it.
@@ -528,9 +528,12 @@ pub enum ApiError {
     /// A Store call failed.
     #[error(transparent)]
     Store(#[from] Error),
-    /// The Episode ID exists with other content, Scope, Reference time or
-    /// Authority.
-    #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
+    /// The Episode ID exists with other content, Scope, Reference time,
+    /// Authority, Speaker or Conversation.
+    #[error(
+        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker \
+         or Conversation"
+    )]
     EpisodeIdReused(EpisodeId),
     /// A background Episode does not exist, or the caller cannot read it.
     #[error("background Episode {0} is not readable by the caller")]

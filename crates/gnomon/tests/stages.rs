@@ -503,10 +503,11 @@ async fn every_call_that_stores_a_stages_output_commits_it_with_the_stage_record
                     let e = tx
                         .record_episode(&gnomon::NewEpisode {
                             tenant: Some(w.tenant),
-                            scope: Scope::new(support::erasure::SCOPE),
-                            content: what.clone(),
-                            reference_time: at(2024, 1, 1),
-                            authority: None,
+                            ..gnomon::NewEpisode::new(
+                                Scope::new(support::erasure::SCOPE),
+                                what.clone(),
+                                at(2024, 1, 1),
+                            )
                         })
                         .await
                         .unwrap();

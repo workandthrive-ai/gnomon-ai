@@ -224,7 +224,8 @@ grant select on gnomon.tenancy
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 
 grant select on gnomon.episode to authenticated, gnomon_worker, gnomon_writer;
-grant insert (tenant_id, scope, id, content, reference_time, authority) on gnomon.episode to gnomon_writer;
+grant insert (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+  on gnomon.episode to gnomon_writer;
 grant select, delete on gnomon.episode to gnomon_eraser;
 -- `select ... for update` needs an UPDATE right on some column, and an
 -- Erasure locks the rows of the Episodes it erases. No Erasure updates one.
@@ -438,9 +439,16 @@ grant execute on function gnomon.is_symmetric_kind(text)
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.running_as_eraser()
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.record_episode(uuid, text, text, timestamptz, integer)
+-- The roles that write a table that checks its Scope.
+grant execute on function gnomon.is_scope(text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_scope(text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function
+  gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer)
+grant execute on function
+  gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer, text, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_episode(uuid, uuid)
   to authenticated, gnomon_worker;

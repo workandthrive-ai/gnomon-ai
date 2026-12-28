@@ -10,8 +10,8 @@ use super::Transaction;
 use super::columns::{ColumnSource, Columns, only_row, scalar};
 use super::erasure::Erased;
 use crate::{
-    EdgeId, Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction, Error,
-    NewEpisode, NodeId, Scope, TenantId, VersionId,
+    Conversation, EdgeId, Episode, EpisodeErasure, EpisodeId, EpisodeRetracted, EpisodeRetraction,
+    Error, NewEpisode, NodeId, Scope, TenantId, VersionId,
 };
 
 /// Episodes.
@@ -24,13 +24,18 @@ impl Transaction {
         self.in_tenant(episode.tenant)?;
         let rows = self
             .query(
-                "select gnomon.record_episode($1, $2, $3, $4, $5)",
+                "select gnomon.record_episode($1, $2, $3, $4, $5, $6, $7)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.scope.as_str(), Type::TEXT),
                     (&episode.content, Type::TEXT),
                     (&episode.reference_time, Type::TIMESTAMPTZ),
                     (&episode.authority, Type::INT4),
+                    (&episode.speaker, Type::TEXT),
+                    (
+                        &episode.conversation.as_ref().map(Conversation::as_str),
+                        Type::TEXT,
+                    ),
                 ],
             )
             .await?;
@@ -48,7 +53,7 @@ impl Transaction {
         self.in_tenant(episode.tenant)?;
         let rows = self
             .query(
-                "select gnomon.record_episode_with_id($1, $2, $3, $4, $5, $6)",
+                "select gnomon.record_episode_with_id($1, $2, $3, $4, $5, $6, $7, $8)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.scope.as_str(), Type::TEXT),
@@ -56,6 +61,11 @@ impl Transaction {
                     (&episode.content, Type::TEXT),
                     (&episode.reference_time, Type::TIMESTAMPTZ),
                     (&episode.authority, Type::INT4),
+                    (&episode.speaker, Type::TEXT),
+                    (
+                        &episode.conversation.as_ref().map(Conversation::as_str),
+                        Type::TEXT,
+                    ),
                 ],
             )
             .await?;
@@ -138,7 +148,7 @@ impl Transaction {
 
 /// The columns of `gnomon.read_episode`, in the order [`episode_record`]
 /// reads them.
-const EPISODE: [&str; 10] = [
+const EPISODE: [&str; 12] = [
     "tenant_id",
     "scope",
     "id",
@@ -149,6 +159,8 @@ const EPISODE: [&str; 10] = [
     "recorded_by",
     "retracted_at",
     "retracted_by",
+    "speaker",
+    "conversation",
 ];
 
 /// The columns of `gnomon.retract_episode`, in the order [`retraction`] reads
@@ -181,6 +193,8 @@ fn episode_record<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<Episode, 
         content: columns.get(3)?,
         reference_time: columns.get(4)?,
         authority: columns.get(5)?,
+        speaker: columns.get(10)?,
+        conversation: columns.get::<Option<String>>(11)?.map(Conversation::new),
         recorded_at: columns.get(6)?,
         recorded_by: columns.get(7)?,
         retracted,
@@ -227,6 +241,8 @@ mod tests {
             .with(&Some("writer"), Type::TEXT)
             .with(&Some(at("2024-03-01T00:00:00Z")), Type::TIMESTAMPTZ)
             .with(&Some("retractor"), Type::TEXT)
+            .with(&Some("Ada"), Type::TEXT)
+            .with(&Some("thread-1"), Type::TEXT)
     }
 
     fn decode(row: &FakeRow) -> Result<Episode, Error> {
@@ -244,6 +260,8 @@ mod tests {
                 content: "Ada works at Acme.".into(),
                 reference_time: at("2024-01-01T00:00:00Z"),
                 authority: Some(3),
+                speaker: Some("Ada".into()),
+                conversation: Some(Conversation::new("thread-1")),
                 recorded_at: at("2024-02-01T00:00:00Z"),
                 recorded_by: Some("writer".into()),
                 retracted: Some(EpisodeRetracted {
@@ -261,7 +279,7 @@ mod tests {
             &row(),
             "gnomon.read_episode",
             &EPISODE,
-            &[5, 7, 8, 9],
+            &[5, 7, 8, 9, 10, 11],
             &[],
             decode,
         );

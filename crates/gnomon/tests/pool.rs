@@ -29,10 +29,11 @@ use tokio_postgres::types::Type;
 fn episode(tenant: TenantId, content: &str) -> NewEpisode {
     NewEpisode {
         tenant: Some(tenant),
-        scope: Scope::new("support"),
-        content: content.to_owned(),
-        reference_time: "2024-03-14T09:30:00Z".parse().unwrap(),
-        authority: None,
+        ..NewEpisode::new(
+            Scope::new("support"),
+            content.to_owned(),
+            "2024-03-14T09:30:00Z".parse().unwrap(),
+        )
     }
 }
 

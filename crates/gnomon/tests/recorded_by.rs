@@ -19,10 +19,7 @@ async fn record(caller: &gnomon::Caller<'_>, w: &World, content: &str) -> Episod
     caller
         .record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new(SCOPE),
-            content: content.into(),
-            reference_time: at(2024, 1, 1),
-            authority: None,
+            ..NewEpisode::new(Scope::new(SCOPE), content, at(2024, 1, 1))
         })
         .await
         .unwrap()

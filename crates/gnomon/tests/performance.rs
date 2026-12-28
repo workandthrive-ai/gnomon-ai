@@ -893,10 +893,11 @@ impl Writes {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(perf::SCOPE),
-                content: format!("an Episode from {reference_time}"),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(perf::SCOPE),
+                    format!("an Episode from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()

@@ -57,10 +57,11 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("an Episode from {reference_time}"),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("an Episode from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()
@@ -1093,10 +1094,11 @@ async fn a_statement_about_another_nodes_version_or_citing_another_scopes_episod
     let billing = user
         .record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new("billing"),
-            content: "an Episode in billing".into(),
-            reference_time: at(2024, 6, 1, 0),
-            authority: None,
+            ..NewEpisode::new(
+                Scope::new("billing"),
+                "an Episode in billing",
+                at(2024, 6, 1, 0),
+            )
         })
         .await
         .unwrap();

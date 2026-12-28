@@ -56,7 +56,7 @@ only on demand: see [The performance suite](testing/performance.md).
 | [The prompt set](testing/prompt-set.md) | `prompt_set.rs` and `prompt_set_grading.rs` (#47): hand-labelled cases run against live models for Valid time, Resolution and contradiction labels, the thresholds and the recorded run. On demand, behind the `prompt-set` feature. |
 | `untrusted_episode.rs` | Untrusted Episode text (#34, ADR-0007): with ranked merge on, injected text that makes the model label pairs `contradicts_and_ended`, `contradicts_and_wrong` or `retracted_by_source` ends nothing a higher-Authority Episode stated, the statement stays held and applies if that Episode is erased, Retract Episode undoes it, and a reply outside the labels or schema fails the stage. Fixtures in `tests/recordings/untrusted/cases.json`. A scripted model client. |
 | [Search](testing/search.md) | `search.rs`, the one call that fuses the branches. |
-| [Tenants, Scopes and who recorded an Episode](testing/tenants-and-scopes.md) | `tenancy.rs`, `writable_scopes.rs` and `recorded_by.rs`. |
+| [Tenants, Scopes and what an Episode records about its source](testing/tenants-and-scopes.md) | `tenancy.rs`, `writable_scopes.rs`, `recorded_by.rs`, `episode_fields.rs` and `scope_length.rs`. |
 | [The SQL boundary](testing/sql-boundary.md) | `tests/sql_boundary/`, the adversarial tests that connect as a caller role. |
 | [The performance suite](testing/performance.md) | `performance.rs`, `scripts/perf.sh`, the budgets and how a case measures. |
 | [Query plans](testing/query-plans.md) | `query_plans.rs` and exploring plans with `scripts/plans.sh`. |

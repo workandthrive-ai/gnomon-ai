@@ -448,10 +448,11 @@ async fn an_episode_edge_or_summary_of_a_scope_the_caller_cannot_see_changes_no_
         let e = both
             .record_episode(&NewEpisode {
                 tenant: Some(t1),
-                scope: Scope::new("billing"),
-                content: format!("hidden {i}"),
-                reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new("billing"),
+                    format!("hidden {i}"),
+                    "2024-01-01T00:00:00Z".parse().unwrap(),
+                )
             })
             .await
             .unwrap();

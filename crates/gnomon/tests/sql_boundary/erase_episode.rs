@@ -145,10 +145,11 @@ async fn erasable(n: &Nodes) -> Uuid {
     let f = caller
         .record_episode(&NewEpisode {
             tenant: Some(TenantId(n.w.t1)),
-            scope: Scope::new("support"),
-            content: "another source".into(),
-            reference_time: "2024-02-01T00:00:00Z".parse().unwrap(),
-            authority: None,
+            ..NewEpisode::new(
+                Scope::new("support"),
+                "another source",
+                "2024-02-01T00:00:00Z".parse().unwrap(),
+            )
         })
         .await
         .unwrap();

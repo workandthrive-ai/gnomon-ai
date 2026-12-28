@@ -243,10 +243,7 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
         caller
             .record_episode(&NewEpisode {
                 tenant: Some(t),
-                scope: Scope::new(READ_ONLY),
-                content: "a new Episode".into(),
-                reference_time: at(2024, 3, 1),
-                authority: None,
+                ..NewEpisode::new(Scope::new(READ_ONLY), "a new Episode", at(2024, 3, 1))
             })
             .await,
         "recording an Episode",
@@ -879,10 +876,7 @@ async fn a_deployments_functions_that_read_a_membership_table_work_for_reads_wri
     let written = member
         .record_episode(&NewEpisode {
             tenant: Some(t),
-            scope: Scope::new(SCOPE),
-            content: "the member's Episode".into(),
-            reference_time: at(2024, 3, 1),
-            authority: None,
+            ..NewEpisode::new(Scope::new(SCOPE), "the member's Episode", at(2024, 3, 1))
         })
         .await
         .unwrap();
@@ -906,10 +900,11 @@ async fn a_deployments_functions_that_read_a_membership_table_work_for_reads_wri
         member
             .record_episode(&NewEpisode {
                 tenant: Some(t),
-                scope: Scope::new(READ_ONLY),
-                content: "the member's billing Episode".into(),
-                reference_time: at(2024, 3, 1),
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(READ_ONLY),
+                    "the member's billing Episode",
+                    at(2024, 3, 1),
+                )
             })
             .await,
         "the member recording in billing",
