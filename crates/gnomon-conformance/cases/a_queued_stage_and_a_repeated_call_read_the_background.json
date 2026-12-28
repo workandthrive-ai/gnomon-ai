@@ -53,6 +53,22 @@
       }
     },
     {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Carla} wrote before that.",
+        "reference_time": "2026-03-01T09:30:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
       "operation": "run_queue",
       "input": {
         "tenant": "${tenant}"
@@ -88,6 +104,21 @@
               "scope": "support"
             }
           ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Carla",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
         }
       }
     },

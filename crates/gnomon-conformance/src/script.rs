@@ -13,6 +13,10 @@
 //! Episode's own names. A response does not say what background was read, so
 //! this is how a case sees it: a Search finds the Node only when it was.
 //!
+//! Content with the words `fails once` fails the first attempt at its graph
+//! stage: the reply that lists its mentions fits no schema, and neither does
+//! the repair. The attempt after that is answered.
+//!
 //! When a verb is asked for, it is the words between the first two names, or
 //! [`VERB`] when there are none. An Edge has no Valid time unless the content
 //! says `since` and a month, as in `since 2024-03`, which is then its start.
@@ -28,6 +32,9 @@
 //! runner in another language reaches the same rules through
 //! [`crate::endpoint::ScriptedEndpoint`].
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use serde_json::{Value, json};
 
 /// The Sentence of every Edge Version.
@@ -39,14 +46,38 @@ pub const SUMMARY: &str = "Known from the Episodes.";
 /// The verb of an Edge whose Episode has no words between its names.
 pub const VERB: &str = "knows";
 
+/// How many replies in turn are for an Episode that says `fails once`: the two
+/// of the attempt that fails, a reply and its repair, and the one after them.
+const FAILS_ONCE_REPLIES: usize = 3;
+
+/// How many times the mentions of each Episode that says `fails once` were
+/// asked for, by its content. The count starts over after an attempt that is
+/// answered, so one process can run a case on more than one surface.
+static ASKED: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// Whether this request for the mentions of `content` is one to fail.
+fn fails(content: &str) -> bool {
+    if !says(content, "fails once") {
+        return false;
+    }
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let count = asked.entry(content.to_owned()).or_default();
+    *count += 1;
+    !count.is_multiple_of(FAILS_ONCE_REPLIES)
+}
+
 /// The reply to one model request, from the request's JSON Schema and the
 /// text of its user turn.
 pub fn scripted_reply(schema: &Value, prompt: &str) -> Value {
     let properties = &schema["properties"];
     let has = |key: &str| properties.get(key).is_some();
     if has("mentions") {
+        let content = episode_content(prompt);
+        if fails(&content) {
+            return json!({});
+        }
         let kind = first_enum(&properties["mentions"]["items"]["properties"]["kind"]);
-        let mut names = bracketed(&episode_content(prompt));
+        let mut names = bracketed(&content);
         for name in background(prompt)
             .iter()
             .flat_map(|b| delimited(b, '{', '}'))
@@ -232,6 +263,16 @@ mod tests {
                 { "name": "Ada", "kind": "node" },
             ] })
         );
+    }
+
+    #[test]
+    fn an_episode_that_fails_once_is_answered_after_a_reply_and_its_repair() {
+        let prompt = "The Episode, as a JSON string:\n\"[Ada] wrote, and it fails once.\"";
+        let schema = schema("mentions", Some("node"));
+        let answer = json!({ "mentions": [{ "name": "Ada", "kind": "node" }] });
+        for expected in [json!({}), json!({}), answer].iter().cycle().take(6) {
+            assert_eq!(&scripted_reply(&schema, prompt), expected);
+        }
     }
 
     #[test]

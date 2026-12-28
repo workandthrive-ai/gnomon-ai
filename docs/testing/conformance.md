@@ -116,7 +116,8 @@ brackets in an Episode is a Node of the first Node Kind offered, the first Node 
 of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary and
 Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A name
 in braces is no Node of its own Episode, and is one of an Episode that reads that Episode as
-background, so a Search shows what was read. A root
+background, so a Search shows what was read. An Episode that says `fails once` fails the first
+attempt at its graph stage and is answered at the next, so a case can retry a stage. A root
 Edge's verb is the words between the first two names, or "knows". The word `again` repeats the first
 Edge each statement is offered, `since 2024-03` starts an Edge in that month, and `no longer` ends
 what the new Edge is compared with. A runner whose surface reaches its model over HTTP, such
