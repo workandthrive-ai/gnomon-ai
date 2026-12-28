@@ -1164,6 +1164,12 @@ impl Surface for Mcp {
                         ran: Ran::by_the_runner(),
                     }
                 }
+                // The tool takes no Speaker, so a step that names one is
+                // setup over the HTTP API (ADR-0034).
+                "add_episode" if input.get("speaker").is_some() => Reply {
+                    outcome: http_outcome(&self.waits, &caller, &operation, input).await,
+                    ran: Ran::setup_on(SurfaceName::Http),
+                },
                 "add_episode" => {
                     let mut input = input;
                     let wait = input.as_object_mut().unwrap().remove("wait");
@@ -1471,6 +1477,37 @@ async fn add_episode_refuses_a_wait_argument() {
         result.structured_content.unwrap()["code"],
         "invalid_request"
     );
+}
+
+/// The tool takes no `speaker`: a model does not say who said an Episode
+/// (ADR-0034), so a call that names one is refused, and the schema leaves it
+/// out. The Conversation is an argument.
+#[tokio::test]
+async fn add_episode_refuses_a_speaker_argument() {
+    Capture::install();
+    let server = Running::start(no_database(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    let add = tools.iter().find(|t| t.name == "add_episode").unwrap();
+    assert!(add.input_schema["properties"].get("speaker").is_none());
+    assert!(add.input_schema["properties"].get("conversation").is_some());
+    for speaker in [json!("Priya"), Value::Null] {
+        let mut episode = new_episode("support");
+        episode["speaker"] = speaker;
+        let result = call(&client, "add_episode", episode).await;
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.structured_content.unwrap()["code"],
+            "invalid_request"
+        );
+    }
 }
 
 /// A Tenant left out is the token's, even in a multi-tenant deployment, as

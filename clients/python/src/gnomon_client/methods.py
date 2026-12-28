@@ -272,13 +272,13 @@ class Methods(ABC):
     def call_sync(self, operation: str, request: Mapping[str, object] | None = None) -> Json:
         """The sync form of `call`."""
 
-    async def add_episode(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, episode_id: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
+    async def add_episode(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, conversation: str | None = None, episode_id: str | None = None, speaker: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
         """Stores an Episode and runs the Pipeline's stages on it (ADR-0011)."""
-        return cast(AddEpisodeResponse, await self.call("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "episode_id": episode_id, "tenant": tenant, "wait": wait})))
+        return cast(AddEpisodeResponse, await self.call("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "conversation": conversation, "episode_id": episode_id, "speaker": speaker, "tenant": tenant, "wait": wait})))
 
-    def add_episode_sync(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, episode_id: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
+    def add_episode_sync(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, conversation: str | None = None, episode_id: str | None = None, speaker: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
         """The sync form of `add_episode`, for a plain script."""
-        return cast(AddEpisodeResponse, self.call_sync("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "episode_id": episode_id, "tenant": tenant, "wait": wait})))
+        return cast(AddEpisodeResponse, self.call_sync("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "conversation": conversation, "episode_id": episode_id, "speaker": speaker, "tenant": tenant, "wait": wait})))
 
     async def citations(self, version_id: str, *, cursor: str | None = None, limit: int | None = None, tenant: str | None = None) -> CitationsResponse:
         """Lists the Citations of a Version."""

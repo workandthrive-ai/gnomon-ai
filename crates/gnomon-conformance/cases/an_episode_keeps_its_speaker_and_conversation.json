@@ -1,0 +1,118 @@
+{
+  "name": "an Episode keeps its Speaker and Conversation",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "said": "/episode_id"
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "${said}"
+        }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "speaker": "Priya",
+            "conversation": "thread-1"
+          }
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "threaded": "/episode_id"
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "${threaded}"
+        }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "speaker": null,
+            "conversation": "thread-1"
+          }
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "alone": "/episode_id"
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "${alone}"
+        }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "speaker": null,
+            "conversation": null
+          }
+        }
+      }
+    }
+  ]
+}

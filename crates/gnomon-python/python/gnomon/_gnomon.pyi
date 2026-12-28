@@ -31,13 +31,13 @@ class Caller:
     keyword arguments, the required ones also by position, and return the
     response as a dict.
     """
-    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> Coroutine[Any, Any, AddEpisodeResponse]:
+    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, speaker: str | None = None, conversation: str | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> Coroutine[Any, Any, AddEpisodeResponse]:
         """
         Stores an Episode and runs its stages. `wait` defaults to true: the
         call returns when every stage has run. With `wait=False` it returns
         once the Episode is stored and `run_queue` runs the stages.
         """
-    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> AddEpisodeResponse:
+    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, speaker: str | None = None, conversation: str | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> AddEpisodeResponse:
         """
         The sync form of `add_episode`, for a plain script.
         """

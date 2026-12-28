@@ -24,6 +24,11 @@ export interface AddEpisodeRequest {
    */
   content: string
   /**
+   * The key of the Conversation the Episode belongs to, if any. It is
+   * opaque to gnomon.
+   */
+  conversation?: string | null
+  /**
    * The Episode's ID, a UUID. Left out, the call makes one. An ID that
    * exists with the same content, Scope, Reference time, Authority,
    * Speaker and Conversation resumes at the first unfinished stage, and
@@ -38,6 +43,10 @@ export interface AddEpisodeRequest {
    * The Scope of the Episode.
    */
   scope: string
+  /**
+   * Who said the Episode's text, if the consumer names them.
+   */
+  speaker?: string | null
   /**
    * The Tenant to write in. Left out, it is the caller's, or the default
    * Tenant of a single-tenant deployment when the claims carry none.
@@ -532,6 +541,10 @@ export interface EpisodeView {
    */
   content: string
   /**
+   * The key of the Conversation the Episode belongs to, or `null`.
+   */
+  conversation?: string | null
+  /**
    * The Episode's ID.
    */
   id: string
@@ -556,6 +569,10 @@ export interface EpisodeView {
    * The Episode's Scope.
    */
   scope: string
+  /**
+   * Who said the Episode's text, or `null`.
+   */
+  speaker?: string | null
   /**
    * The Tenant's ID.
    */

@@ -37,6 +37,13 @@
             "description": "The Episode's text.",
             "type": "string"
           },
+          "conversation": {
+            "description": "The key of the Conversation the Episode belongs to, if any. It is\nopaque to gnomon.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "episode_id": {
             "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time, Authority,\nSpeaker and Conversation resumes at the first unfinished stage, and\nwith other values it fails with the code `episode_id_reused`.",
             "format": "uuid",
@@ -53,6 +60,13 @@
           "scope": {
             "description": "The Scope of the Episode.",
             "type": "string"
+          },
+          "speaker": {
+            "description": "Who said the Episode's text, if the consumer names them.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tenant": {
             "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
@@ -995,6 +1009,13 @@
             "description": "The Episode's text.",
             "type": "string"
           },
+          "conversation": {
+            "description": "The key of the Conversation the Episode belongs to, or `null`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "The Episode's ID.",
             "format": "uuid",
@@ -1031,6 +1052,13 @@
           "scope": {
             "description": "The Episode's Scope.",
             "type": "string"
+          },
+          "speaker": {
+            "description": "Who said the Episode's text, or `null`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tenant": {
             "description": "The Tenant's ID.",
