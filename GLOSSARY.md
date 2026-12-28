@@ -173,7 +173,7 @@ The unit of isolation: one customer's graph, isolated from every other Tenant's.
 _Avoid_: organization, account, workspace
 
 **Scope**:
-An opaque key below the Tenant that partitions a Tenant's graph. gnomon gives it no meaning of its own.
+An opaque key below the Tenant that partitions a Tenant's graph, of 1 to 1,024 bytes. gnomon gives it no meaning of its own.
 _Avoid_: namespace, tier, partition
 
 ### Parts of gnomon

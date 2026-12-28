@@ -24,7 +24,7 @@ Erasing a user erases their private Scopes. What they recorded in a shared Scope
 
 ## Consequences
 
-Four changes to gnomon follow. None is built yet.
+Four changes to gnomon follow. The Store's refusal of an empty or over-long Scope is built. The other three are not built yet.
 
 - The reference `gnomon.writable_scopes()` reads an optional `app_metadata.writable_scopes` claim, so a deployment can make a Scope read-only for a user without replacing the function (amends ADR-0005). Without the claim, what a caller may write stays what it may read.
 - The Store refuses an empty Scope and one longer than 1,024 bytes.

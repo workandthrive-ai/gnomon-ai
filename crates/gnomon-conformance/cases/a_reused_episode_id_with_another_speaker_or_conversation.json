@@ -1,0 +1,217 @@
+{
+  "name": "an Episode ID reused with another Speaker or Conversation is refused, and an identical retry matches",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "speaker": "Priya",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "speaker": "Sam",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "speaker": "Priya",
+        "conversation": "thread-2"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "speaker": "Priya"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "speaker": "Priya",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+        "speaker": "Priya",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "episode_id": "0192e5a0-0000-7000-8000-000000000041",
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "0192e5a0-0000-7000-8000-000000000041"
+        }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "speaker": "Priya",
+            "conversation": "thread-1"
+          }
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000042",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "episode_id": "0192e5a0-0000-7000-8000-000000000042",
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000042",
+        "conversation": "thread-2"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000042"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000042",
+        "conversation": "thread-1",
+        "speaker": "Priya"
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000042",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "episode_id": "0192e5a0-0000-7000-8000-000000000042",
+          "complete": true
+        }
+      }
+    }
+  ]
+}

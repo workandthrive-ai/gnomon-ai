@@ -27,6 +27,9 @@ class AddEpisodeRequest(TypedDict):
     background: NotRequired[list[str]]
     # The Episode's text.
     content: str
+    # The key of the Conversation the Episode belongs to, if any. It is
+    # opaque to gnomon.
+    conversation: NotRequired[str | None]
     # The Episode's ID, a UUID. Left out, the call makes one. An ID that
     # exists with the same content, Scope, Reference time, Authority,
     # Speaker and Conversation resumes at the first unfinished stage, and
@@ -36,6 +39,8 @@ class AddEpisodeRequest(TypedDict):
     reference_time: str
     # The Scope of the Episode.
     scope: str
+    # Who said the Episode's text, if the consumer names them.
+    speaker: NotRequired[str | None]
     # The Tenant to write in. Left out, it is the caller's, or the default
     # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
@@ -346,6 +351,8 @@ class EpisodeView(TypedDict):
     authority: NotRequired[int | None]
     # The Episode's text.
     content: str
+    # The key of the Conversation the Episode belongs to, or `null`.
+    conversation: NotRequired[str | None]
     # The Episode's ID.
     id: str
     # When gnomon recorded the Episode, as an RFC 3339 time.
@@ -359,6 +366,8 @@ class EpisodeView(TypedDict):
     retracted: NotRequired[RetractedView | None]
     # The Episode's Scope.
     scope: str
+    # Who said the Episode's text, or `null`.
+    speaker: NotRequired[str | None]
     # The Tenant's ID.
     tenant: str
 

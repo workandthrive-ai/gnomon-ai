@@ -23,6 +23,8 @@
 //! - `add_episode` takes no `wait`: it returns at once when a worker will
 //!   run its stages, this process's worker or one elsewhere
 //!   (`server.worker.elsewhere`), and waits for them otherwise;
+//! - `add_episode` takes no `speaker`: a model does not say who said an
+//!   Episode (ADR-0034). It takes a `conversation`;
 //! - `context` returns only the text, because its reader is a model
 //!   (ADR-0016).
 //!
@@ -383,8 +385,10 @@ fn tool(name: &'static str, exposure: McpTool) -> Tool {
         "the input schema of {name}"
     );
     if let Some(Value::Object(properties)) = input.get_mut("properties") {
-        // The deployment decides whether `add_episode` waits.
+        // The deployment decides whether `add_episode` waits, and a model
+        // never says who said an Episode (ADR-0034).
         properties.remove("wait");
+        properties.remove("speaker");
         if let Some(Value::Object(tenant)) = properties.get_mut("tenant") {
             tenant.insert("description".into(), TENANT_DESCRIPTION.into());
         }
@@ -461,6 +465,13 @@ impl Tools {
             return Err(ApiError::InvalidRequest(
                 "`wait` is not an argument of the MCP tool: whether add_episode \
                  waits is the deployment's choice"
+                    .into(),
+            ));
+        }
+        if arguments.get("speaker").is_some() {
+            return Err(ApiError::InvalidRequest(
+                "`speaker` is not an argument of the MCP tool: a model does not say who \
+                 said an Episode"
                     .into(),
             ));
         }

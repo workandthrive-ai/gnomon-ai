@@ -388,7 +388,7 @@ operations! {
     /// once the Episode is stored and `run_queue` runs the stages.
     add_episode, add_episode_sync = api::ADD_EPISODE => AddEpisodeResponse;
     required(scope: Text, content: Text, reference_time: Text);
-    optional(tenant: Text, authority: Count, episode_id: Text, wait: Flag, background: Texts);
+    optional(tenant: Text, authority: Count, speaker: Text, conversation: Text, episode_id: Text, wait: Flag, background: Texts);
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).

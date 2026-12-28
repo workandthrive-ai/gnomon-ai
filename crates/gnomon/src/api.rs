@@ -53,7 +53,7 @@ use uuid::Uuid;
 use self::span::{operation_span, traced};
 use crate::auth::AuthError;
 use crate::pipeline::{AddEpisode, ContextRow, Format, Pipeline, PipelineError, StageReport};
-use crate::{Caller, EdgeId, Episode, EpisodeId, Error, NodeId, Scope, TenantId};
+use crate::{Caller, Conversation, EdgeId, Episode, EpisodeId, Error, NodeId, Scope, TenantId};
 
 /// The operation name, and so the HTTP route (`POST /v1/add_episode`) and
 /// the MCP tool name, of [`AddEpisodeRequest`].
@@ -191,6 +191,13 @@ pub struct AddEpisodeRequest {
     /// to choose between values that Episodes state for one property.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<i32>,
+    /// Who said the Episode's text, if the consumer names them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// The key of the Conversation the Episode belongs to, if any. It is
+    /// opaque to gnomon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     /// The Episode's ID, a UUID. Left out, the call makes one. An ID that
     /// exists with the same content, Scope, Reference time, Authority,
     /// Speaker and Conversation resumes at the first unfinished stage, and
@@ -329,6 +336,10 @@ pub struct EpisodeView {
     pub reference_time: String,
     /// The rank the consumer gave this Episode, if any.
     pub authority: Option<i32>,
+    /// Who said the Episode's text, or `null`.
+    pub speaker: Option<String>,
+    /// The key of the Conversation the Episode belongs to, or `null`.
+    pub conversation: Option<String>,
     /// When gnomon recorded the Episode, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
@@ -693,6 +704,8 @@ fn episode_view(e: Episode, known_at: Option<Timestamp>) -> EpisodeView {
         content: e.content,
         reference_time: e.reference_time.to_string(),
         authority: e.authority,
+        speaker: e.speaker,
+        conversation: e.conversation.map(|c| c.to_string()),
         recorded_at: e.recorded_at.to_string(),
         recorded_by: e.recorded_by,
         retracted,
@@ -726,6 +739,8 @@ pub async fn add_episode(
         call.tenant = request.tenant.map(TenantId);
         call.id = request.episode_id.map(EpisodeId);
         call.authority = request.authority;
+        call.speaker.clone_from(&request.speaker);
+        call.conversation = request.conversation.clone().map(Conversation::new);
         call.wait = request.wait;
         call.background = request.background.iter().copied().map(EpisodeId).collect();
         let result = pipeline.add_episode(caller, call).await?;
