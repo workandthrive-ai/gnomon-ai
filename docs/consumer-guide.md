@@ -370,12 +370,13 @@ Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Op
 - When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
 - A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
 - The queue worker has no Operation span yet. The Store calls and model attempts of the stages it runs, and its `maintain` runs, have spans of their own, which have no parent, and an event it logs outside them is in the log only. The Store calls by which it looks for work and claims it have no span, whether or not they find any, so an idle worker exports none. A poll that fails logs `the queue call failed`. `run_queue` over the HTTP API polls the same way, so its Operation span has beneath it only the work it claimed.
+- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the spans, the usage events and the [Erasure events](#erasure-events) are dropped from both. `RUST_LOG=info,gnomon::store=warn` drops only the Store spans.
 
 [Spans beneath an Operation](#spans-beneath-an-operation) show where a slow call spent its time.
 
 #### Spans beneath an Operation
 
-Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for one dropped before it answered; and `duration`, in seconds. At the server's request deadline, one still running says `unavailable`, as the Operation's span does.
+Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for one dropped before it answered; and `duration`, in seconds. At the server's request deadline, one still running says `unavailable`, as the Operation's span does. So does one still running when a `maintain` run reaches its own deadline or, in the queue, its lease.
 
 | Span | Covers |
 |---|---|
@@ -420,7 +421,6 @@ Each attempt on a chat model, the embedder or the reranker is a span too, a chil
 | `error.type` | The outcome of a failed attempt, which also has the status `Error` |
 
 One attempt can send more than one request, when the embedder or the reranker splits a long list into batches. The span holds no prompt, reply, query or document, and not yet the tokens or cost of the reply, which `stage usage` and the stage records hold.
-- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the spans, the usage events and the [Erasure events](#erasure-events) are dropped from both. `RUST_LOG=info,gnomon::store=warn` drops only the Store spans.
 
 ### Erasure events
 

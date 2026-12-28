@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::span::{operation_span, traced};
+use super::span::{at_most, operation_span, traced};
 use super::{ApiError, parse_time};
 use crate::pipeline::{
     CommunityOutcome, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop,
@@ -357,9 +357,9 @@ pub async fn maintain(
         let run = pipeline.maintain(caller, request.tenant.map(TenantId), &scope, valid_at);
         // Each repair commits on its own, so a run cut off here keeps what it
         // wrote. The model call in flight is dropped.
-        match tokio::time::timeout(deadline, run).await {
-            Ok(report) => Ok(maintain_view(report?)),
-            Err(_) => Err(ApiError::DeadlinePassed(deadline)),
+        match at_most(deadline, run).await {
+            Some(report) => Ok(maintain_view(report?)),
+            None => Err(ApiError::DeadlinePassed(deadline)),
         }
     })
     .await

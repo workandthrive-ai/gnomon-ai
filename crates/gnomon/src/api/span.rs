@@ -24,7 +24,7 @@
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{Instrument, Span};
 
@@ -87,15 +87,41 @@ tokio::task_local! {
     /// own names none here.
     static RAN_IN: Arc<OnceLock<TenantId>>;
 
-    /// When whoever runs the Operation will drop it.
+    /// When whoever runs the Operation, or a run within it that has a limit
+    /// of its own ([`at_most`]), will drop it.
     static CUT_OFF: Option<Instant>;
 }
 
-/// When the running Operation will be dropped ([`Caller::cut_off_at`]), for
-/// what it drops with it. `None` outside an Operation and for one with no
-/// such time.
+/// When the running Operation will be dropped ([`Caller::cut_off_at`]), or
+/// the run within it that [`at_most`] limits, for what is dropped with it.
+/// `None` outside both and for an Operation with no such time.
 pub(crate) fn cut_off() -> Option<Instant> {
     CUT_OFF.try_with(|cut_off| *cut_off).ok().flatten()
+}
+
+/// Runs `run` for at most `limit` from now, or drops it and gives `None`.
+/// The spans dropped with it then say that its time ran out, and not that it
+/// was cancelled.
+pub(crate) fn at_most<F: Future>(
+    limit: Duration,
+    run: F,
+) -> impl Future<Output = Option<F::Output>> {
+    // Boxed, since a `maintain` run is large and each future that holds it
+    // would add its size to the stack.
+    let run = Box::pin(run);
+    let ends = tokio::time::Instant::now().checked_add(limit);
+    let first = cut_off()
+        .into_iter()
+        .chain(ends.map(|at| at.into_std()))
+        .min();
+    let run = CUT_OFF.scope(first, run);
+    async move {
+        match ends {
+            Some(ends) => tokio::time::timeout_at(ends, run).await.ok(),
+            // A limit past the clock's end never falls.
+            None => Some(run.await),
+        }
+    }
 }
 
 /// Tells the running Operation's span which Tenant a transaction of the call

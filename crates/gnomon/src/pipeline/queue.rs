@@ -27,6 +27,7 @@ use tokio::time::Instant;
 
 use super::{Pipeline, PipelineError, Recorded, graph, usage};
 use crate::api::ApiError;
+use crate::api::span::at_most;
 use crate::child_span::untraced;
 use crate::model::{deadline, for_tenant};
 use crate::{Caller, DueCount, Error, MaintainClaim, MaintainOutcome, StageStatus, TenantId};
@@ -379,7 +380,7 @@ impl Pipeline {
         ends: Instant,
         stop: &Stop,
     ) -> Result<Result<(), Abandoned>, PipelineError> {
-        let run = tokio::time::timeout(
+        let run = at_most(
             self.queue.maintain_lease,
             self.maintain(caller, tenant, &claim.scope, Timestamp::now()),
         );
@@ -387,7 +388,7 @@ impl Pipeline {
             return Ok(Err(Abandoned));
         };
         let outcome = match run {
-            Ok(Ok(report)) => match report.retry_code() {
+            Some(Ok(report)) => match report.retry_code() {
                 None => MaintainOutcome::Succeeded {
                     next: self.queue.maintain_every,
                 },
@@ -396,7 +397,7 @@ impl Pipeline {
                     retry_after: self.queue.backoff(claim.attempt),
                 },
             },
-            Ok(Err(e)) => MaintainOutcome::Failed {
+            Some(Err(e)) => MaintainOutcome::Failed {
                 error_code: match e {
                     Error::Unavailable { .. } => "store.unavailable",
                     Error::Conflict(_) => "store.conflict",
@@ -405,7 +406,7 @@ impl Pipeline {
                 .into(),
                 retry_after: self.queue.backoff(claim.attempt),
             },
-            Err(_) => MaintainOutcome::Failed {
+            None => MaintainOutcome::Failed {
                 error_code: "maintain.deadline".into(),
                 retry_after: self.queue.backoff(claim.attempt),
             },

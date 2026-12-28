@@ -464,6 +464,53 @@ async fn a_step_dropped_with_its_operation_says_what_it_does() {
     }
 }
 
+/// A chat model that never answers.
+struct Hangs;
+
+impl ModelClient for Hangs {
+    fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// `maintain` ends at a deadline of its own, not at the server's: the
+/// request's, or the lease of a run the queue claimed.
+#[tokio::test]
+async fn a_maintain_run_past_its_deadline_says_so_down_to_the_attempt() {
+    let (_db, store, tenant) = told().await;
+    let model = Arc::new(Hangs);
+    let limit = Duration::from_secs(1);
+    let pipeline = Pipeline::new(Models::new(model.clone(), model), Ontology::default())
+        .with_queue(QueueSettings {
+            maintain_every: Some(Duration::from_secs(3600)),
+            maintain_lease: limit,
+            ..QueueSettings::default()
+        });
+    let cut_off = |spans: &[Span]| {
+        assert_eq!(outcomes(spans, "pipeline.maintain"), ["unavailable"]);
+        let chats: Vec<_> = spans.iter().filter(|s| s.name == "chat").collect();
+        assert_eq!(chats.len(), 1, "{spans:#?}");
+        assert_eq!(chats[0].value("gnomon.outcome"), Some("timeout"));
+        assert_eq!(chats[0].value("error.type"), Some("timeout"));
+        assert_complete(spans);
+    };
+
+    let request = json!({ "scope": "support", "deadline_ms": 1000 });
+    let run = api::call(&pipeline, &user(&store, &tenant), api::MAINTAIN, request).await;
+
+    assert_eq!(run.unwrap_err().code(), ErrorCode::Unavailable);
+    let spans = spans::take();
+    assert_eq!(outcomes(&spans, "maintain"), ["unavailable"]);
+    cut_off(&spans);
+
+    let tenant = TenantId(tenant.parse().unwrap());
+    let worker = store.as_worker(tenant, Scope::new("support"), None);
+    let ran = api::call(&pipeline, &worker, api::RUN_QUEUE, json!({})).await;
+
+    assert_eq!(ran.unwrap()["maintained"], 1);
+    cut_off(&spans::take());
+}
+
 #[tokio::test]
 async fn a_maintain_run_that_is_refused_has_the_code_of_the_refusal() {
     let (_db, store, tenant) = told().await;

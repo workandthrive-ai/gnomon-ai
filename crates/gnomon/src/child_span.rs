@@ -2,7 +2,8 @@
 //! slow call spent its time. Each has two fields:
 //!
 //! - `outcome`, `ok` or the error's code, or `cancelled` for one dropped
-//!   before it answered;
+//!   before it answered, `unavailable` when what dropped it was the server's
+//!   request deadline, or the deadline or the lease of a `maintain` run;
 //! - `duration`, in seconds.
 //!
 //! A span opened inside another is its child. Outside an Operation, as in the
