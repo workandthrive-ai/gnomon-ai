@@ -19,7 +19,7 @@ Lane 3 exists apart from lane 2 because the two test different things. The bare 
 
 ## What CI runs, and when
 
-GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Its eight jobs run in parallel:
+GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Its nine jobs run in parallel:
 
 | Job | Runs | Required |
 |---|---|---|
@@ -29,6 +29,7 @@ GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each mer
 | `test-python` | `scripts/test-python.sh`, the Python binding's tests | Yes |
 | `test-node` | `mise run test:node`, the Node binding's tests | Yes |
 | `test-clients` | `mise run test:client-typescript` and `mise run test:client-python`, the HTTP clients' tests | No |
+| `test-adapter-eve` | `mise run test:adapter-eve`, the eve adapter's tests (ADR-0041) | No |
 | `mutants` | `scripts/mutants.py`, mutation testing of the lines a pull request changes (ADR-0027), on pull request runs only | No |
 | `advisories` | `cargo deny check advisories` | No |
 
