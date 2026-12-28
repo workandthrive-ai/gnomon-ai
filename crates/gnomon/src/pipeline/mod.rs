@@ -354,8 +354,8 @@ pub struct AddEpisode {
     /// them. At most [`PipelineConfig::max_background_episodes`].
     ///
     /// Empty, an Episode with a [`conversation`](AddEpisode::conversation)
-    /// gets the Episodes just before it in that Conversation and its Scope
-    /// (ADR-0034), and any other Episode none. A list is read in their place,
+    /// gets the Episodes just before it in that Conversation and its Scope, of
+    /// those recorded by then (ADR-0034), and any other Episode none. A list is read in their place,
     /// by this call alone: no stage record holds it, so a stage the queue runs
     /// reads the Conversation's.
     pub background: Vec<EpisodeId>,

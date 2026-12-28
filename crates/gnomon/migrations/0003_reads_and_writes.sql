@@ -517,10 +517,12 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
 -- The Episodes Extraction reads as background for one: at most `p_limit` of
 -- the Episodes just before it in its Conversation and Scope, oldest first.
 -- One Episode is before another by Reference time, then Recorded time, then
--- ID, so an imported Conversation is read in the order it was said. An
+-- ID, so an imported Conversation is read in the order it was said. One
+-- recorded later than this Episode is left out, whatever its Reference time,
+-- so a queued or retried stage reads what a waiting call read (ADR-0034). An
 -- Episode with no Conversation has none. A retracted Episode is left out: a
 -- Retraction leaves the graph as an Erasure would, so what it said is not
--- read again for a later one (ADR-0034).
+-- read again for a later one.
 --
 -- The read starts at the Episode's place in the Conversation and stops at the
 -- limit, so it never sorts the whole Conversation. So the Episode is read on
@@ -544,6 +546,7 @@ create function gnomon.read_background(p_tenant_id uuid, p_episode_id uuid, p_li
           and p.conversation_key = e.conversation_key
           and p.conversation = e.conversation
           and (p.reference_time, p.recorded_at, p.id) < (e.reference_time, e.recorded_at, e.id)
+          and p.recorded_at <= e.recorded_at
           and not exists (
             select from gnomon.episode_retraction r
             where r.tenant_id = p.tenant_id and r.episode_id = p.id

@@ -95,9 +95,9 @@ impl Transaction {
         self.done(call, episode)
     }
 
-    /// The Episodes just before `episode` in its Conversation and Scope, at
-    /// most `limit` of them, oldest first, each with its content. None for an
-    /// Episode with no Conversation.
+    /// The Episodes just before `episode` in its Conversation and Scope, of
+    /// those recorded no later than it, at most `limit` of them, oldest first,
+    /// each with its content. None for an Episode with no Conversation.
     pub(crate) async fn read_background(
         &mut self,
         episode: EpisodeId,

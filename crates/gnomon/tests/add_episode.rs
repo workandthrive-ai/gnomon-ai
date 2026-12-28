@@ -1122,7 +1122,8 @@ enum Run {
 }
 
 /// What the model was shown by the attempt that committed the graph stage.
-/// Messages of the same Conversation arrive after the Episode is stored.
+/// Messages of the same Conversation arrive after the Episode is stored: one
+/// said after it, and one said before it.
 async fn prompt_of(run: Run) -> String {
     let w = world().await;
     let thread = Some("thread-1");
@@ -1165,6 +1166,7 @@ async fn prompt_of(run: Run) -> String {
         .checked_add(Duration::from_secs(1))
         .unwrap();
     said(&w, SCOPE, thread, later, "A later message.").await;
+    said(&w, SCOPE, thread, at(2024, 2, 3), "Said before, sent late.").await;
     if !matches!(run, Run::Waiting) {
         pipeline
             .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 10)
@@ -1196,6 +1198,37 @@ async fn a_queued_and_a_retried_stage_read_the_background_of_a_waiting_call() {
     assert!(waiting.contains("Book the second one?"), "{waiting}");
     assert_eq!(prompt_of(Run::Queued).await, waiting);
     assert_eq!(prompt_of(Run::Retried).await, waiting);
+}
+
+#[tokio::test]
+async fn episodes_recorded_in_one_transaction_are_read_in_the_order_they_were_said() {
+    let w = world().await;
+    let mut r = request_in_thread(&w);
+    r.wait = false;
+    // One Recorded time, and an ID that sorts before the earlier Episode's.
+    let id = EpisodeId(uuid::Uuid::from_u128(1));
+    r.id = Some(id);
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+    let new = |content: &str, reference_time| NewEpisode {
+        tenant: Some(w.tenant),
+        conversation: r.conversation.clone(),
+        ..NewEpisode::new(Scope::new(SCOPE), content, reference_time)
+    };
+    tx.record_episode_with_id(id, &new(&r.content, r.reference_time))
+        .await
+        .unwrap();
+    let earlier = tx
+        .record_episode(&new("earlier", at(2024, 2, 1)))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+
+    r.wait = true;
+    let result = pipeline.add_episode(&caller, r).await.unwrap();
+
+    assert_eq!(background_read(&result), [earlier]);
 }
 
 #[tokio::test]
