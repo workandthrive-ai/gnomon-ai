@@ -956,14 +956,14 @@ fn t8(g: &Generated) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// T9. ADR-0034: "Equal Authority gives the order that latest-wins gives".
+/// T9. ADR-0034: "Equal Authority chooses values as latest-wins does".
 ///
 /// Give every Episode one Authority and take out the rule changes. A Kind
 /// nobody set then gives the reads a latest-wins Kind gives, provided that the
-/// sequence states no bound, by a statement or by a repeat. A statement of a
-/// bound is ordered by Reference time under ranked merge and by Recorded time
-/// alone under latest-wins (ADR-0007), so equal Authority does not give one
-/// order there.
+/// sequence states no bound, by a statement or by a repeat. ADR-0034 leaves
+/// statements of a bound out of the promise. Ranked merge orders them by
+/// Reference time first and can hold a group whole for a lost bound, where
+/// latest-wins orders them by Recorded time alone (ADR-0007).
 fn t9(g: &Generated) -> Result<(), TestCaseError> {
     let mut unset = g.case.clone();
     let authority = unset.episodes[0].authority;
