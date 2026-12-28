@@ -514,6 +514,47 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
     where e.tenant_id = p_tenant_id and e.id = p_episode_id
   $$;
 
+-- The Episodes Extraction reads as background for one: at most `p_limit` of
+-- the Episodes just before it in its Conversation and Scope, oldest first.
+-- One Episode is before another by Reference time, then Recorded time, then
+-- ID, so an imported Conversation is read in the order it was said. An
+-- Episode with no Conversation has none. A retracted Episode is left out: a
+-- Retraction leaves the graph as an Erasure would, so what it said is not
+-- read again for a later one (ADR-0034).
+--
+-- The read starts at the Episode's place in the Conversation and stops at the
+-- limit, so it never sorts the whole Conversation. So the Episode is read on
+-- its own, not joined to the earlier ones, and the `offset 0` keeps the
+-- planner from making an anti-join of the Retraction lookup.
+create function gnomon.read_background(p_tenant_id uuid, p_episode_id uuid, p_limit integer)
+  returns table (id uuid, content text)
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    e gnomon.episode%rowtype;
+  begin
+    select x.* into e from gnomon.episode x
+    where x.tenant_id = p_tenant_id and x.id = p_episode_id;
+    return query
+      select b.id, b.content
+      from (
+        select p.id, p.content, p.reference_time, p.recorded_at
+        from gnomon.episode p
+        where p.tenant_id = e.tenant_id and p.scope = e.scope
+          and p.conversation_key = e.conversation_key
+          and p.conversation = e.conversation
+          and (p.reference_time, p.recorded_at, p.id) < (e.reference_time, e.recorded_at, e.id)
+          and not exists (
+            select from gnomon.episode_retraction r
+            where r.tenant_id = p.tenant_id and r.episode_id = p.id
+            offset 0)
+        order by p.reference_time desc, p.recorded_at desc, p.id desc
+        limit p_limit
+      ) b
+      order by b.reference_time, b.recorded_at, b.id;
+  end
+  $$;
+
 -- An Episode never changes (ADR-0003). The eraser holds UPDATE of its
 -- content only because `select ... for update` needs an UPDATE right on some
 -- column (see 0006), and the tables' owner may update every row. So the

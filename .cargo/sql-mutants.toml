@@ -4198,3 +4198,23 @@ operator = "drop term"
 original = "c.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the function refuses another Tenant before the lookup, and the count's select policy shows its caller roles their own Tenant's rows alone."
+
+# gnomon.read_background (0003_reads_and_writes.sql) names the Tenant at each
+# table it reads. The Episode it starts from is found under `p_tenant_id`, so
+# a direct call that names another Tenant finds none
+# (`every_read_returns_nothing_to_a_direct_call_naming_another_tenant`).
+# Row-level security holds the two later reads to the caller's one Tenant,
+# which is that Episode's, so dropping either term is equivalent.
+[[accepted]]
+function = "gnomon.read_background"
+operator = "drop term"
+original = "p.tenant_id = e.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode holds the earlier Episodes to the caller's Tenant, which is the Tenant of the Episode they are read for."
+
+[[accepted]]
+function = "gnomon.read_background"
+operator = "drop term"
+original = "r.tenant_id = p.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode_retraction holds the Retractions to the caller's Tenant, which is the earlier Episode's."

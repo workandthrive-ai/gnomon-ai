@@ -95,6 +95,36 @@ impl Transaction {
         self.done(call, episode)
     }
 
+    /// The Episodes just before `episode` in its Conversation and Scope, at
+    /// most `limit` of them, oldest first, each with its content. None for an
+    /// Episode with no Conversation.
+    pub(crate) async fn read_background(
+        &mut self,
+        episode: EpisodeId,
+        limit: usize,
+    ) -> Result<Vec<(EpisodeId, String)>, Error> {
+        let call = self.call();
+        let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+        let rows = self
+            .query(
+                "select id, content from gnomon.read_background($1, $2, $3)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&episode.0, Type::UUID),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await?;
+        let background = rows
+            .iter()
+            .map(|r| {
+                let columns = Columns::new(r, 0, &["id", "content"], "gnomon.read_background");
+                Ok((EpisodeId(columns.get(0)?), columns.get(1)?))
+            })
+            .collect::<Result<_, Error>>()?;
+        self.done(call, background)
+    }
+
     /// As [`Caller::retract_episode`](crate::Caller::retract_episode), in
     /// this transaction.
     pub async fn retract_episode(

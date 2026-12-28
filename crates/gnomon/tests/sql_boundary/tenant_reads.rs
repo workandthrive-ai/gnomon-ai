@@ -46,6 +46,10 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select r.* from pg_catalog.unnest($5) e(id), gnomon.read_episode($1, e.id) r",
         ),
         (
+            "read_background",
+            "select r.* from pg_catalog.unnest($5) e(id), gnomon.read_background($1, e.id, 5) r",
+        ),
+        (
             "read_node",
             "select r.* from pg_catalog.unnest($3) n(id),
                              gnomon.read_node($1, n.id, '2024-06-01', null) r",
@@ -198,7 +202,8 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
 /// `product` Nodes, whose Kind marks `tagline` and ranks its merge, each
 /// named with the word "engine", a Correction of the first, an Edge each
 /// way between them, a Summary of the first and a Community of both, all
-/// cited by one Episode, which has stage records. Every text of the Nodes has `embedding`. The Edges'
+/// cited by one Episode, which has stage records and follows another in its
+/// Conversation. Every text of the Nodes has `embedding`. The Edges'
 /// Versions have no Sentence, so they are gaps, and one has a failure
 /// recorded.
 struct Readable {
@@ -230,9 +235,23 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
         .set_merge_rule(t, "product", gnomon::MergeRule::LatestWins)
         .await
         .unwrap();
+    let conversation = Some(gnomon::Conversation::new("engines"));
+    caller
+        .record_episode(&NewEpisode {
+            tenant: Some(t),
+            conversation: conversation.clone(),
+            ..NewEpisode::new(
+                scope.clone(),
+                "which engines",
+                "2023-12-31T00:00:00Z".parse().unwrap(),
+            )
+        })
+        .await
+        .unwrap();
     let episode = caller
         .record_episode(&NewEpisode {
             tenant: Some(t),
+            conversation,
             ..NewEpisode::new(
                 scope.clone(),
                 "two engines",

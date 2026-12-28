@@ -45,6 +45,8 @@ pub(super) struct Context<'a> {
     pub lock_stats: &'a super::LockStats,
     /// Whether a `retracted_by_source` label may be written.
     pub allow_source_retractions: bool,
+    /// The most Episodes of a Conversation read as background.
+    pub max_background: usize,
 }
 
 /// Why a stage did not commit.
@@ -317,8 +319,13 @@ pub(super) async fn run(
         let mut tx = caller.transaction(tenant).await?;
         let row = tx.read_episode(episode).await?;
         // Background Episodes are read under the caller's row-level
-        // security. One that has gone since the call began is skipped.
+        // security. A list the caller passed is read in place of the
+        // Conversation's Episodes, and one of them that has gone since the
+        // call began is skipped.
         let mut read = Vec::new();
+        if background.is_empty() && row.as_ref().is_some_and(|r| r.conversation.is_some()) {
+            read = tx.read_background(episode, cx.max_background).await?;
+        }
         for id in background {
             if let Some(b) = tx.read_episode(*id).await? {
                 // Text from another Scope must not reach a prompt whose

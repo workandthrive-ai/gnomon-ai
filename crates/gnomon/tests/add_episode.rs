@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,9 +16,12 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
 };
 use gnomon::pipeline::{
-    AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, PipelineError, StageReport, Timing,
+    AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, PipelineError, QueueSettings,
+    StageReport, Timing,
 };
-use gnomon::{Conversation, EpisodeId, KindOf, NewKind, Scope, StageStatus, Store, WriteStatus};
+use gnomon::{
+    Conversation, EpisodeId, KindOf, NewEpisode, NewKind, Scope, StageStatus, Store, WriteStatus,
+};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
 
@@ -890,6 +893,359 @@ async fn more_background_episodes_than_configured_fail_the_call() {
         matches!(err, PipelineError::TooMuchBackground { limit: 1, given: 2 }),
         "{err:?}"
     );
+}
+
+/// Records an Episode of `conversation` in `scope`, running nothing.
+async fn said(
+    w: &World,
+    scope: &str,
+    conversation: Option<&str>,
+    reference_time: jiff::Timestamp,
+    content: &str,
+) -> EpisodeId {
+    w.worker_in(scope)
+        .record_episode(&NewEpisode {
+            tenant: Some(w.tenant),
+            conversation: conversation.map(Conversation::new),
+            ..NewEpisode::new(Scope::new(scope), content, reference_time)
+        })
+        .await
+        .unwrap()
+}
+
+/// [`request`] in the Conversation `thread-1`.
+fn request_in_thread(w: &World) -> AddEpisode {
+    let mut r = request(w);
+    r.conversation = Some(Conversation::new("thread-1"));
+    r
+}
+
+/// The background Episodes the graph stage of `result` read.
+fn background_read(result: &AddEpisodeResult) -> &[EpisodeId] {
+    let StageReport::Written(write) = graph(result) else {
+        panic!("{result:?}")
+    };
+    &write.background_read
+}
+
+#[tokio::test]
+async fn an_episode_of_a_conversation_is_read_after_the_episodes_before_it() {
+    let w = world().await;
+    let thread = Some("thread-1");
+    // Recorded out of the order they were said in.
+    let second = said(&w, SCOPE, thread, at(2024, 2, 2), "Book the second one?").await;
+    let first = said(
+        &w,
+        SCOPE,
+        thread,
+        at(2024, 2, 1),
+        "Which flights are there?",
+    )
+    .await;
+    // Said after the new Episode, so it is not before it.
+    let later = request(&w)
+        .reference_time
+        .checked_add(Duration::from_secs(1))
+        .unwrap();
+    said(&w, SCOPE, thread, later, "A later message.").await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request_in_thread(&w))
+        .await
+        .unwrap();
+
+    assert_eq!(background_read(&result), [first, second]);
+    let text = model.requests()[0].messages[0].text.clone();
+    let order = ["Which flights", "Book the second", "owns Acme Ltd"]
+        .map(|part| text.find(part).unwrap_or_else(|| panic!("{part}: {text}")));
+    assert!(order.is_sorted(), "{text}");
+    assert!(!text.contains("A later message."), "{text}");
+}
+
+#[tokio::test]
+async fn an_episode_of_another_conversation_or_scope_is_not_read_as_background() {
+    let w = world().await;
+    let day = at(2024, 2, 1);
+    let same = said(&w, SCOPE, Some("thread-1"), day, "In the thread.").await;
+    said(&w, SCOPE, Some("thread-2"), day, "In another thread.").await;
+    said(&w, SCOPE, None, day, "In no thread.").await;
+    said(&w, "billing", Some("thread-1"), day, "In another Scope.").await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    // A caller that sees both Scopes.
+    let caller = w.seeing(&[SCOPE, "billing"]);
+
+    let result = pipeline
+        .add_episode(&caller, request_in_thread(&w))
+        .await
+        .unwrap();
+
+    assert_eq!(background_read(&result), [same]);
+    for request in model.requests() {
+        let text = &request.messages[0].text;
+        assert!(!text.contains("another thread"), "{text}");
+        assert!(!text.contains("no thread"), "{text}");
+        assert!(!text.contains("another Scope"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_episode_of_no_conversation_has_no_background() {
+    let w = world().await;
+    said(&w, SCOPE, None, at(2024, 2, 1), "In no thread.").await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+
+    assert!(background_read(&result).is_empty());
+    assert!(
+        !model.requests()[0].messages[0]
+            .text
+            .contains("In no thread.")
+    );
+}
+
+#[tokio::test]
+async fn the_background_is_the_latest_episodes_up_to_the_configured_limit() {
+    let w = world().await;
+    let thread = Some("thread-1");
+    said(&w, SCOPE, thread, at(2024, 2, 1), "first").await;
+    let second = said(&w, SCOPE, thread, at(2024, 2, 2), "second").await;
+    let third = said(&w, SCOPE, thread, at(2024, 2, 3), "third").await;
+    let pipeline = Pipeline::new(Script::steady().models(), ontology())
+        .with_config(&PipelineConfig {
+            max_background_episodes: 2,
+            ..PipelineConfig::default()
+        })
+        .with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request_in_thread(&w))
+        .await
+        .unwrap();
+
+    assert_eq!(background_read(&result), [second, third]);
+}
+
+#[tokio::test]
+async fn episodes_of_one_reference_time_are_ordered_by_when_they_were_recorded() {
+    let w = world().await;
+    let thread = Some("thread-1");
+    let mut r = request_in_thread(&w);
+    r.wait = false;
+    let when = r.reference_time;
+    let first = said(&w, SCOPE, thread, when, "first").await;
+    let second = said(&w, SCOPE, thread, when, "second").await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    r.id = Some(
+        pipeline
+            .add_episode(&w.caller(), r.clone())
+            .await
+            .unwrap()
+            .episode,
+    );
+    said(&w, SCOPE, thread, when, "recorded after it").await;
+
+    r.wait = true;
+    let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+    assert_eq!(background_read(&result), [first, second]);
+}
+
+#[tokio::test]
+async fn a_retracted_episode_is_not_read_as_background() {
+    let w = world().await;
+    let thread = Some("thread-1");
+    let first = said(&w, SCOPE, thread, at(2024, 2, 1), "I bank with Acme.").await;
+    let second = said(&w, SCOPE, thread, at(2024, 2, 2), "I live in Leeds.").await;
+    w.caller().retract_episode(w.tenant, second).await.unwrap();
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_config(&PipelineConfig {
+            max_background_episodes: 1,
+            ..PipelineConfig::default()
+        })
+        .with_timing(fast());
+
+    let result = pipeline
+        .add_episode(&w.caller(), request_in_thread(&w))
+        .await
+        .unwrap();
+
+    // The retracted Episode takes none of the limit.
+    assert_eq!(background_read(&result), [first]);
+}
+
+#[tokio::test]
+async fn a_list_of_background_ids_is_read_in_place_of_the_conversation() {
+    let w = world().await;
+    said(
+        &w,
+        SCOPE,
+        Some("thread-1"),
+        at(2024, 2, 1),
+        "In the thread.",
+    )
+    .await;
+    let listed = said(&w, SCOPE, None, at(2024, 2, 2), "A listed document.").await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let mut r = request_in_thread(&w);
+    r.background = vec![listed];
+
+    let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+    assert_eq!(background_read(&result), [listed]);
+    assert!(
+        !model.requests()[0].messages[0]
+            .text
+            .contains("In the thread.")
+    );
+}
+
+/// How the graph stage of an Episode comes to run.
+#[derive(Debug, Clone, Copy)]
+enum Run {
+    /// In the call that adds it.
+    Waiting,
+    /// From the queue, after a call that did not wait.
+    Queued,
+    /// From the queue, after the attempt of a waiting call failed.
+    Retried,
+}
+
+/// What the model was shown by the attempt that committed the graph stage.
+/// Messages of the same Conversation arrive after the Episode is stored.
+async fn prompt_of(run: Run) -> String {
+    let w = world().await;
+    let thread = Some("thread-1");
+    said(
+        &w,
+        SCOPE,
+        thread,
+        at(2024, 2, 1),
+        "Which flights are there?",
+    )
+    .await;
+    said(&w, SCOPE, thread, at(2024, 2, 2), "Book the second one?").await;
+    let fail_next = AtomicBool::new(matches!(run, Run::Retried));
+    let model = Script::new(move |r| {
+        let fail = fail_next.swap(false, Ordering::SeqCst);
+        let reply = canned(r);
+        Box::pin(async move {
+            if fail {
+                return Err(ModelError::Status {
+                    status: 500,
+                    code: None,
+                    retry_after: None,
+                });
+            }
+            Ok(reply)
+        })
+    });
+    let pipeline = Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_queue(QueueSettings {
+            retry_backoff: Duration::ZERO,
+            maintain_every: None,
+            ..QueueSettings::default()
+        });
+    let mut r = request_in_thread(&w);
+    r.wait = !matches!(run, Run::Queued);
+    let result = pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+    let later = r
+        .reference_time
+        .checked_add(Duration::from_secs(1))
+        .unwrap();
+    said(&w, SCOPE, thread, later, "A later message.").await;
+    if !matches!(run, Run::Waiting) {
+        pipeline
+            .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 10)
+            .await
+            .unwrap();
+    }
+    let records = w.stage_records_of(SCOPE, result.episode).await;
+    assert_eq!(records[0].status, StageStatus::Succeeded, "{run:?}");
+
+    let mentions: Vec<String> = model
+        .requests()
+        .iter()
+        .filter(|r| r.schema["properties"].get("mentions").is_some())
+        .map(|r| r.messages[0].text.clone())
+        .collect();
+    assert_eq!(
+        mentions.len(),
+        if matches!(run, Run::Retried) { 2 } else { 1 },
+        "{run:?}"
+    );
+    mentions.last().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_queued_and_a_retried_stage_read_the_background_of_a_waiting_call() {
+    let waiting = prompt_of(Run::Waiting).await;
+
+    assert!(waiting.contains("Which flights are there?"), "{waiting}");
+    assert!(waiting.contains("Book the second one?"), "{waiting}");
+    assert_eq!(prompt_of(Run::Queued).await, waiting);
+    assert_eq!(prompt_of(Run::Retried).await, waiting);
+}
+
+#[tokio::test]
+async fn a_conversation_key_of_any_length_is_recorded_and_read() {
+    let w = world().await;
+    // 7,200 bytes that do not compress, past what a B-tree entry can hold.
+    let key: String = (0..200).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let earlier = said(&w, SCOPE, Some(&key), at(2024, 2, 1), "earlier").await;
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+    let mut r = request(&w);
+    r.conversation = Some(Conversation::new(key));
+
+    let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+    assert_eq!(background_read(&result), [earlier]);
+}
+
+#[tokio::test]
+async fn a_conversation_that_hashes_like_another_is_kept_apart_from_it() {
+    let w = world().await;
+    let day = at(2024, 2, 1);
+    let same = said(&w, SCOPE, Some("thread-1"), day, "In the thread.").await;
+    said(&w, SCOPE, Some("thread-2"), day, "In another thread.").await;
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+    let mut r = request_in_thread(&w);
+    r.wait = false;
+    r.id = Some(
+        pipeline
+            .add_episode(&w.caller(), r.clone())
+            .await
+            .unwrap()
+            .episode,
+    );
+    // Two keys with one hash cannot be chosen here, so the index column is
+    // made to say they have one. It is generated and no role may update an
+    // Episode, so both rules are taken off first.
+    w.db.admin()
+        .await
+        .batch_execute(
+            "alter table gnomon.episode alter column conversation_key drop expression;
+             alter table gnomon.episode disable trigger episode_refuse_update;
+             update gnomon.episode set conversation_key = 1;",
+        )
+        .await
+        .unwrap();
+
+    r.wait = true;
+    let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+    assert_eq!(background_read(&result), [same]);
 }
 
 /// The suites' UUID v7 for an Episode ID, from the database's clock order

@@ -348,6 +348,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.list_statements(uuid,uuid)",
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.period_end(timestamp with time zone,gnomon.time_precision)",
+    "gnomon.read_background(uuid,uuid,integer)",
     "gnomon.read_communities(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_scope_communities(uuid,text)",
     "gnomon.read_scope_edges(uuid,text,timestamp with time zone,timestamp with time zone)",

@@ -16,8 +16,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, EndOfValidity, KindOf, Mention, NewEpisode, NewKind,
-    NewNode, Patch, ROOT_NODE_KIND, Retraction, Scope, SearchRequest, Store, TenantId, ValidTime,
+    AsOf, Bound, BoundSide, BoundStatement, Conversation, EndOfValidity, KindOf, Mention,
+    NewEpisode, NewKind, NewNode, Patch, ROOT_NODE_KIND, Retraction, Scope, SearchRequest, Store,
+    TenantId, ValidTime,
 };
 use serde_json::{Value, json};
 use support::erasure::World;
@@ -1455,6 +1456,78 @@ async fn a_kinds_merge_rule_reads_the_latest_change_of_each_kind_of_its_lineage_
             (0, 3, 2),
             "with {setting:?}, the call read gnomon.kind_merge by {r:?}, where one probe for each \
              of the 3 Kinds of the lineage, reading its latest change, is the plan"
+        );
+    }
+}
+
+/// What `gnomon.read_background` reads, which the graph stage of an Episode
+/// with a Conversation calls once (#678). The Conversation holds 500 earlier
+/// Episodes and 500 later ones, in a Scope with 10,000 Episodes of other Conversations and of
+/// none. The call reads the Episode by its key and then, under row-level
+/// security, the last 5 entries of `episode_conversation`, one for each
+/// Episode it returns, so its cost grows with the limit and not with the
+/// Conversation or the Scope. No timing is asserted.
+#[tokio::test]
+async fn the_background_of_an_episode_is_read_from_the_end_of_its_conversation() {
+    let w = World::new().await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
+        .await
+        .unwrap();
+    for insert in [
+        "insert into gnomon.episode
+           (tenant_id, scope, id, content, reference_time, conversation)
+         select $1, $2, gnomon.uuid_v7(), 'elsewhere', '2024-01-01',
+                case when i % 2 = 0 then 'thread ' || i end
+         from generate_series(1, 10000) i",
+        "insert into gnomon.episode
+           (tenant_id, scope, id, content, reference_time, conversation)
+         select $1, $2, gnomon.uuid_v7(), 'earlier',
+                timestamptz '2025-01-01' + i * interval '1 minute', 'here'
+         from generate_series(-500, 500) i
+         where i <> 0",
+    ] {
+        tx.execute_typed(
+            insert,
+            &[
+                (&w.tenant.0, Type::UUID),
+                (&support::erasure::SCOPE, Type::TEXT),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let episode = w
+        .caller()
+        .record_episode(&NewEpisode {
+            tenant: Some(w.tenant),
+            conversation: Some(Conversation::new("here")),
+            ..NewEpisode::new(
+                Scope::new(support::erasure::SCOPE),
+                "the new one",
+                support::utc(2025, 1, 1),
+            )
+        })
+        .await
+        .unwrap();
+    support::texts::vacuum_until_clean(&w.db, "gnomon.episode").await;
+
+    for (setting, r, found) in support::texts::reads_of_call(
+        &w,
+        "gnomon.episode",
+        "select count(*) from gnomon.read_background($1, $2, 5)",
+        &[(&w.tenant.0, Type::UUID), (&episode.0, Type::UUID)],
+    )
+    .await
+    {
+        assert_eq!(found, 5, "with {setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 2, 6),
+            "with {setting:?}, the call read gnomon.episode by {r:?}, where the Episode by its \
+             key and the last 5 entries of its Conversation are the plan"
         );
     }
 }

@@ -227,8 +227,10 @@ impl Pipeline {
     /// running when the deadline passes gets [`QueueSettings::deadline_grace`]
     /// and is then abandoned to its lease.
     ///
-    /// The graph stage runs without background Episodes: the stage record
-    /// holds none, because it holds no Episode text (ADR-0011).
+    /// The graph stage of an Episode with a Conversation reads the background a
+    /// waiting call reads, from the Store. It reads no list a caller passed as
+    /// [`AddEpisode::background`](super::AddEpisode::background): the stage
+    /// record holds none (ADR-0011).
     ///
     /// The Store calls that look for work and claim it open no span, so a
     /// call that finds nothing due adds nothing to a trace. What it claims

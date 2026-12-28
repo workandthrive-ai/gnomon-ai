@@ -452,6 +452,8 @@ grant execute on function
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_episode(uuid, uuid)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.read_background(uuid, uuid, integer)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.check_node_value(uuid, text, text, jsonb)
   to gnomon_writer;
 grant execute on function gnomon.node_lock_key(uuid, uuid)

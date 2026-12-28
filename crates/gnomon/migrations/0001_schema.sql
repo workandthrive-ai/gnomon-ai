@@ -539,6 +539,12 @@ create table gnomon.episode (
   -- reads no meaning into either, and both are optional (ADR-0034).
   speaker text,
   conversation text,
+  -- What an index on the Conversation holds. A key has no length limit, and
+  -- a B-tree entry has one. It is a column and not an index expression,
+  -- because `hashtextextended` is not leakproof, so under row-level security
+  -- a call of it on a column can be no index condition.
+  conversation_key bigint
+    generated always as (pg_catalog.hashtextextended(conversation, 0)) stored,
   recorded_at timestamptz not null default transaction_timestamp(),
   -- Who recorded the Episode, as `gnomon.user_id()` names them, or null. No
   -- role but the owner may insert a value, so it is always the default.
@@ -552,6 +558,12 @@ create table gnomon.episode (
 
 -- Serves the policy's (tenant_id, scope) conditions (ADR-0005, ADR-0010).
 create index episode_tenant_scope on gnomon.episode (tenant_id, scope, reference_time);
+
+-- Serves `gnomon.read_background`: one Conversation's Episodes in a Scope, in
+-- the order they are read.
+create index episode_conversation on gnomon.episode
+  (tenant_id, scope, conversation_key, reference_time, recorded_at, id)
+  where conversation_key is not null;
 
 alter table gnomon.episode enable row level security;
 

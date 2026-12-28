@@ -352,6 +352,12 @@ pub struct AddEpisode {
     /// Earlier Episodes the model reads as background, to understand "she"
     /// and "the project". They are read-only: nothing the call writes cites
     /// them. At most [`PipelineConfig::max_background_episodes`].
+    ///
+    /// Empty, an Episode with a [`conversation`](AddEpisode::conversation)
+    /// gets the Episodes just before it in that Conversation and its Scope
+    /// (ADR-0034), and any other Episode none. A list is read in their place,
+    /// by this call alone: no stage record holds it, so a stage the queue runs
+    /// reads the Conversation's.
     pub background: Vec<EpisodeId>,
 }
 
@@ -386,7 +392,9 @@ pub struct GraphWrite {
     pub nodes: Vec<(NodeId, WriteStatus)>,
     /// Each Edge written to, and whether its Versions changed.
     pub edges: Vec<(EdgeId, WriteStatus)>,
-    /// The background Episodes the model read, in the order given.
+    /// The background Episodes the model read: those
+    /// [`AddEpisode::background`] listed, in the order given, or else those
+    /// of the Conversation, oldest first.
     pub background_read: Vec<EpisodeId>,
 }
 
@@ -896,6 +904,7 @@ impl Pipeline {
                     scope_lock_timeout: self.scope_lock_timeout,
                     lock_stats: &self.lock_stats,
                     allow_source_retractions: self.allow_source_retractions,
+                    max_background: self.max_background,
                 },
                 caller,
                 tenant,
