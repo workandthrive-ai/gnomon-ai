@@ -23,8 +23,8 @@ GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each mer
 
 | Job | Runs | Required |
 |---|---|---|
-| `test-pg17` | `cargo nextest run --workspace`, which is lane 1 | Yes |
-| `test-supabase` | The same with `GNOMON_TEST_IMAGE=supabase`, which is lane 2 | Yes |
+| `test-pg17` | `cargo nextest run --workspace`, which is lane 1, then `cargo nextest run -p gnomon-server --features otlp`, for the tests behind the feature that is off by default (#229) | Yes |
+| `test-supabase` | The workspace run with `GNOMON_TEST_IMAGE=supabase`, which is lane 2, without the `otlp` run | Yes |
 | `lint` | The migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check`, ESLint on the Node package's tests, the tests of the release notes script, the freeze check, the coverage map, the mutation runner and the SQL mutation script, `cargo deny check bans licenses sources`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `scripts/notices/generate.sh --check` for `THIRD-PARTY-NOTICES` | Yes |
 | `test-python` | `scripts/test-python.sh`, the Python binding's tests | Yes |
 | `test-node` | `mise run test:node`, the Node binding's tests | Yes |

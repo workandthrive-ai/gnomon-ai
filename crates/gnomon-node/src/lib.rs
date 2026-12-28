@@ -19,7 +19,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gnomon::api::{self, ApiError, ErrorCode};
+use gnomon::api::{self, ApiError, ErrorCode, Surface};
 use gnomon::callback::{
     Callback, CallbackError, CallbackFuture, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
 };
@@ -351,7 +351,8 @@ async fn execute(
         } => inner
             .store
             .as_worker(*tenant, scope.clone(), user.as_deref()),
-    };
+    }
+    .on_surface(Surface::Node);
     // A body the request type refuses, or an operation that does not
     // exist, is `invalid_request`, as the server answers it.
     api::call(&inner.pipeline, &caller, operation, request).await

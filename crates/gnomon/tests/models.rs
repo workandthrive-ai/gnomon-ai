@@ -1724,17 +1724,17 @@ async fn an_attempt_that_is_never_answered_ends_at_the_configured_timeout() {
         ended(roles.reranker.as_ref().unwrap().rerank("Ada", &texts)),
     );
 
-    assert!(matches!(main, Err(ModelError::Network { .. })), "{main:?}");
+    assert!(matches!(main, Err(ModelError::Timeout { .. })), "{main:?}");
     assert!(
-        matches!(small, Err(ModelError::Network { .. })),
+        matches!(small, Err(ModelError::Timeout { .. })),
         "{small:?}"
     );
     assert!(
-        matches!(embedded, Err(EmbedError::Network { .. })),
+        matches!(embedded, Err(EmbedError::Timeout { .. })),
         "{embedded:?}"
     );
     assert!(
-        matches!(ranked, Err(RerankError::Http(HttpError::Network { .. }))),
+        matches!(ranked, Err(RerankError::Http(HttpError::Timeout { .. }))),
         "{ranked:?}"
     );
     for took in [main_took, small_took, embed_took, rerank_took] {

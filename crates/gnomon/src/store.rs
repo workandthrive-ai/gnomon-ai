@@ -9,12 +9,15 @@
 //! returns (ADR-0005). The `transaction` module holds the calls themselves.
 
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
+use crate::api::{Surface, ran_in};
+use crate::auth::{DEFAULT_TENANT_CLAIM, claimed_tenant};
+use crate::child_span::{self, child_span};
 use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::{
@@ -134,11 +137,7 @@ impl Store {
     /// go to `request.jwt.claims` unchanged, and the deployment's
     /// `gnomon.tenant_id()` and `gnomon.allowed_scopes()` read them.
     pub fn as_user(&self, claims: Map<String, Value>) -> Caller<'_> {
-        Caller {
-            store: self,
-            role: CallerRole::User,
-            claims: Value::Object(claims).to_string(),
-        }
+        self.caller(CallerRole::User, claims)
     }
 
     /// Acts as a worker for one Tenant and Scope, under a role that cannot
@@ -178,11 +177,7 @@ impl Store {
             claims.insert("sub".into(), Value::String(user.to_owned()));
         }
         claims.insert("app_metadata".into(), Value::Object(app_metadata));
-        Caller {
-            store: self,
-            role: CallerRole::Worker,
-            claims: Value::Object(claims).to_string(),
-        }
+        self.caller(CallerRole::Worker, claims)
     }
 
     /// Acts as the worker a verified worker token describes, under
@@ -195,10 +190,17 @@ impl Store {
     /// that `Verifier::verify` accepted for `Route::Queue`. A binding or the
     /// server's own worker holds no token and calls `as_worker` (ADR-0018).
     pub fn as_worker_with_claims(&self, claims: Map<String, Value>) -> Caller<'_> {
+        self.caller(CallerRole::Worker, claims)
+    }
+
+    fn caller(&self, role: CallerRole, claims: Map<String, Value>) -> Caller<'_> {
         Caller {
             store: self,
-            role: CallerRole::Worker,
+            role,
+            claimed: claimed_tenant(&claims, DEFAULT_TENANT_CLAIM).map(TenantId),
             claims: Value::Object(claims).to_string(),
+            surface: Surface::default(),
+            cut_off: None,
         }
     }
 
@@ -290,19 +292,30 @@ pub struct Caller<'s> {
     store: &'s Store,
     role: CallerRole,
     claims: String,
+    /// The Tenant the claims bind.
+    claimed: Option<TenantId>,
+    /// The Surface the span of an Operation call names.
+    surface: Surface,
+    /// When whoever runs this caller's calls will drop them.
+    cut_off: Option<Instant>,
 }
 
 /// Runs one call on a new transaction of `$caller` in `$tenant`, commits it
 /// if the call succeeds and rolls it back if not, and runs it again from the
 /// start after a conflict.
 macro_rules! single {
-    ($caller:expr, $tenant:expr, $tx:ident => $call:expr) => {{
+    ($caller:expr, $tenant:expr, $tx:ident => $receiver:ident.$method:ident($($arg:expr),*)) => {{
         let caller: &Caller<'_> = $caller;
         let tenant: Option<TenantId> = $tenant;
         let mut attempt = 0;
         loop {
-            let mut $tx = caller.begin(tenant).await?;
-            let done = $call.await;
+            // One span for each run, named for the call.
+            let span = child_span!(
+                target: "gnomon::store",
+                concat!("store.", stringify!($method))
+            );
+            let mut $tx = caller.begin(tenant, span, false).await?;
+            let done = $tx.$method($($arg),*).await;
             match $tx.finish(done).await {
                 Err(e) if attempt < CONFLICT_RETRIES && e.is_conflict() => attempt += 1,
                 done => break done,
@@ -312,21 +325,56 @@ macro_rules! single {
 }
 
 impl Caller<'_> {
-    /// The Tenant this caller's claims bind at `app_metadata.tenant_id`,
-    /// where the reference `gnomon.tenant_id()` reads it and where
-    /// [`Store::as_worker`] writes it, or `None` when they bind none there.
-    /// `gnomon::api::call` fills a left-out Tenant with it. A deployment
-    /// whose `gnomon.tenant_id()` reads another claim gets `None`, and its
-    /// calls name their Tenant.
+    /// The same caller, whose Operation calls name `surface` on their spans
+    /// (ADR-0051). A server or a binding says which Surface it is.
+    #[must_use]
+    pub fn on_surface(mut self, surface: Surface) -> Self {
+        self.surface = surface;
+        self
+    }
+
+    /// The same caller, whose Operation calls the one running them drops at
+    /// `at`. The span of a call dropped then says `unavailable`, as the
+    /// server's answer does, and not `cancelled`. It sets no deadline: the
+    /// one running the calls keeps its own.
+    #[must_use]
+    pub fn cut_off_at(mut self, at: Instant) -> Self {
+        self.cut_off = Some(at);
+        self
+    }
+
+    /// The same caller, whose claims bind `tenant`, or no Tenant for `None`:
+    /// what [`claimed_tenant`](Self::claimed_tenant) then returns, for a
+    /// deployment that holds the Tenant at another claim. Pass one read from
+    /// the verified claims, as the server does. It gives the caller no
+    /// access, because the database checks each call's Tenant against the
+    /// claims themselves.
+    #[must_use]
+    pub fn with_claimed_tenant(mut self, tenant: Option<TenantId>) -> Self {
+        self.claimed = tenant;
+        self
+    }
+
+    pub(crate) fn surface(&self) -> Surface {
+        self.surface
+    }
+
+    pub(crate) fn cut_off(&self) -> Option<Instant> {
+        self.cut_off
+    }
+
+    /// The Tenant this caller's claims bind, or `None` when they bind none.
+    /// `gnomon::api::call` fills a left-out Tenant with it, and it is the
+    /// Tenant on the span of an Operation call that ends before the database
+    /// runs it.
+    ///
+    /// It is read at `app_metadata.tenant_id`, where the reference
+    /// `gnomon.tenant_id()` reads it and where [`Store::as_worker`] writes
+    /// it. In a deployment whose `gnomon.tenant_id()` reads another claim,
+    /// it is `None` and calls name their Tenant, unless
+    /// [`with_claimed_tenant`](Self::with_claimed_tenant) gave it.
     pub fn claimed_tenant(&self) -> Option<TenantId> {
-        let claims: Value = serde_json::from_str(&self.claims).ok()?;
-        claims
-            .get("app_metadata")?
-            .get("tenant_id")?
-            .as_str()?
-            .parse()
-            .ok()
-            .map(TenantId)
+        self.claimed
     }
 
     /// Starts a transaction of this caller in one Tenant, `None` naming the
@@ -342,19 +390,37 @@ impl Caller<'_> {
         &self,
         tenant: impl Into<Option<TenantId>>,
     ) -> Result<Transaction, Error> {
-        self.begin(tenant.into()).await
+        let span = child_span!(target: "gnomon::store", "store.transaction");
+        self.begin(tenant.into(), span, true).await
     }
 
     /// Takes a connection, opens a transaction on it with this caller's role
     /// and claims set locally, and checks the Tenant. A connection that
     /// turns out to be dead is closed, and the transaction starts once more
     /// on another.
-    async fn begin(&self, tenant: Option<TenantId>) -> Result<Transaction, Error> {
+    async fn begin(
+        &self,
+        tenant: Option<TenantId>,
+        span: tracing::Span,
+        held: bool,
+    ) -> Result<Transaction, Error> {
+        let mut open = child_span::Open::new(span);
+        match self.begun(tenant).await {
+            Ok((conn, tenant)) => Ok(Transaction::new(conn, tenant, open, held)),
+            Err(e) => {
+                open.end(e.code().as_str());
+                Err(e)
+            }
+        }
+    }
+
+    /// The connection and Tenant of a transaction that has started.
+    async fn begun(&self, tenant: Option<TenantId>) -> Result<(Conn, TenantId), Error> {
         let mut replaced = false;
         loop {
             let mut conn = self.store.connection().await?;
             match self.start(&mut conn, tenant).await {
-                Ok(tenant) => return Ok(Transaction::new(conn, tenant)),
+                Ok(tenant) => return Ok((conn, tenant)),
                 // Dropping `conn` closes it, since its transaction is open.
                 Err(e) if e.is_lost_connection() && !replaced => replaced = true,
                 Err(e) => {
@@ -379,7 +445,9 @@ impl Caller<'_> {
                 ],
             )
             .await?;
-        call_tenant(&rows)
+        let tenant = call_tenant(&rows)?;
+        ran_in(tenant);
+        Ok(tenant)
     }
 }
 
@@ -870,6 +938,10 @@ impl Caller<'_> {
     /// It runs under
     /// [`ConnectOptions::long_statement_timeout`](crate::ConnectOptions::long_statement_timeout),
     /// which has no limit by default, and so do the other three Erasures.
+    ///
+    /// Once it commits it emits an event, and so do the other three
+    /// (ADR-0051), at `info` with the target `gnomon::erasure`. The consumer
+    /// guide's "Observing gnomon" lists its fields.
     pub async fn erase_episode(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -1115,9 +1187,7 @@ impl Caller<'_> {
         erasure_count: i64,
         node_erasure_count: i64,
     ) -> Result<SummaryId, Error> {
-        single!(self, tenant.into(), tx => {
-            tx.write_summary(summary, erasure_count, node_erasure_count)
-        })
+        single!(self, tenant.into(), tx => tx.write_summary(summary, erasure_count, node_erasure_count))
     }
 
     /// Writes a Community of Nodes with its Summary and returns its ID. The

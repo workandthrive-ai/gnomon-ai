@@ -107,8 +107,13 @@ impl Transaction {
     /// As [`Caller::erase_node`](crate::Caller::erase_node), in this
     /// transaction.
     pub async fn erase_node(&mut self, node: NodeId) -> Result<GraphErasure, Error> {
-        self.erase_graph("gnomon.erase_node", &node.0, Type::UUID)
-            .await
+        self.erase_graph(
+            crate::api::ERASE_NODE,
+            "gnomon.erase_node",
+            &node.0,
+            Type::UUID,
+        )
+        .await
     }
 }
 

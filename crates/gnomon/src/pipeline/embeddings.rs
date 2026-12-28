@@ -27,6 +27,7 @@ use super::rerun::{Committer, Finish, commit_with_usage};
 use super::usage::{self, Metered};
 use super::{EmbeddingWrite, Timing};
 use crate::embed::{EmbedError, Embedder, InputKind};
+use crate::model::attempt::{Model, Task, attempt};
 use crate::model::{AttemptBudget, Retries};
 use crate::{
     Caller, EpisodeId, Error, Gap, GapCursor, Scope, StageOutcome, StageRecord, StageUsage,
@@ -167,8 +168,11 @@ async fn gather_in(mut tx: crate::Transaction, scope: &Scope) -> Result<Vec<Miss
 async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Failure> {
     let texts: Vec<String> = batch.iter().map(|m| m.text.clone()).collect();
     let mut retries = Retries::new(cx.budget);
+    let model = Model::of_embedder(cx.embedder);
+    let mut number = 1;
     let embedded = loop {
-        match cx.embedder.embed(&texts, InputKind::Document).await {
+        let call = cx.embedder.embed(&texts, InputKind::Document);
+        match attempt(Task::Embeddings, &model, number, call).await {
             Ok(embedded) => break embedded,
             Err(error) => {
                 if !retries
@@ -179,9 +183,9 @@ async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Fai
                 }
             }
         }
+        number += 1;
     };
-    cx.models
-        .embedded(&cx.embedder.model_name(), embedded.usage.as_ref());
+    cx.models.embedded(&model.name, embedded.usage.as_ref());
     if embedded.vectors.len() != batch.len() {
         return Err(Failure::Embed(EmbedError::UnexpectedResponse(
             "it does not embed each text once",

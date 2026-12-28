@@ -6,6 +6,7 @@ use tokio_postgres::types::{FromSql, Type};
 
 use super::Transaction;
 use super::columns::{ColumnSource, Columns};
+use crate::child_span;
 use crate::{
     BranchRank, CommunityId, EdgeId, Error, FullTextNameMatch, LastingCommunityId, Mention, NodeId,
     ResolutionCandidate, Scope, SearchHit, SearchRequest, SearchResult, SignalRank, SummaryId,
@@ -68,6 +69,21 @@ impl Transaction {
 
     /// As [`Caller::search`](crate::Caller::search), in this transaction.
     pub async fn search(
+        &mut self,
+        request: &SearchRequest<'_>,
+        limit: i32,
+    ) -> Result<Vec<SearchResult>, Error> {
+        match self.search_span() {
+            Some(span) => {
+                let search = self.search_rows(request, limit);
+                child_span::within(span, search, child_span::of_store).await
+            }
+            None => self.search_rows(request, limit).await,
+        }
+    }
+
+    /// The Search of [`search`](Self::search), in whichever span it is.
+    async fn search_rows(
         &mut self,
         request: &SearchRequest<'_>,
         limit: i32,

@@ -1,0 +1,31 @@
+{
+  "name": "a date that does not exist is stored as unknown",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Pat] met [Quinn] since 2024-13.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Pat", "weights": { "neighbourhood": 0 } },
+      "expect": { "ok": { "results": [{ "hit": { "type": "version", "of": "node" } }] } },
+      "save": { "pat": "/results/0/hit/id" }
+    },
+    {
+      "operation": "traverse",
+      "input": { "tenant": "${tenant}", "node_id": "${pat}" },
+      "expect": {
+        "ok": {
+          "steps": [{ "edge": { "valid_time": { "from": { "at": null, "precision": "unknown" } } } }]
+        }
+      }
+    }
+  ]
+}

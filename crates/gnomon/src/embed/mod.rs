@@ -89,6 +89,12 @@ pub trait Embedder: Send + Sync {
         "embedder".to_owned()
     }
 
+    /// The API format of the model, as an attempt's span names it
+    /// (`gen_ai.provider.name`, ADR-0051).
+    fn provider_name(&self) -> &'static str {
+        "_OTHER"
+    }
+
     /// Embeds `texts`. The result has one vector for each text, in the order
     /// of the texts, and each has the length of the Store's embedding
     /// dimension.
@@ -102,6 +108,10 @@ impl<E: Embedder + ?Sized> Embedder for Arc<E> {
 
     fn model_name(&self) -> String {
         (**self).model_name()
+    }
+
+    fn provider_name(&self) -> &'static str {
+        (**self).provider_name()
     }
 
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {

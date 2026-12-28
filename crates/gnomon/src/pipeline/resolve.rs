@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use super::graph::{Context, Failure, Mention, Reads, with_deployment};
 use crate::embed::InputKind;
+use crate::model::attempt::{Model, Task, attempt};
 use crate::model::{Call, ChatRequest};
 use crate::resolution::Mention as Query;
 use crate::{
@@ -308,9 +309,10 @@ async fn embed_names(cx: &Context<'_>, mentions: &[Mention]) -> Option<Vec<Vec<f
     if names.is_empty() {
         return None;
     }
-    let embedded = embedder.embed(&names, InputKind::Query).await.ok()?;
-    cx.models
-        .embedded(&embedder.model_name(), embedded.usage.as_ref());
+    let model = Model::of_embedder(embedder);
+    let call = embedder.embed(&names, InputKind::Query);
+    let embedded = attempt(Task::Embeddings, &model, 1, call).await.ok()?;
+    cx.models.embedded(&model.name, embedded.usage.as_ref());
     (embedded.vectors.len() == names.len()).then_some(embedded.vectors)
 }
 

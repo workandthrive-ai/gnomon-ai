@@ -36,7 +36,9 @@ use serde_json::{Map, Value};
 
 use super::format::{Format, Formatter};
 use super::{Pipeline, PipelineError};
+use crate::child_span::{self, child_span};
 use crate::embed::InputKind;
+use crate::model::attempt::{Failed, Model, Task, attempt};
 use crate::model::for_tenant;
 use crate::{
     AsOf, Bound, Community, DIFFERENT_FROM_KIND, Direction, EdgeVersion, Error, NodeId,
@@ -601,6 +603,18 @@ impl Pipeline {
         caller: &crate::Caller<'_>,
         request: ContextRequest,
     ) -> Result<Context, PipelineError> {
+        let span = child_span!(target: "gnomon::pipeline", "pipeline.context");
+        let answer = self.answer(caller, request);
+        let context = child_span::within(span, answer, child_span::of_store).await;
+        Ok(context?)
+    }
+
+    /// [`context`](Self::context), whose only errors are the Store's.
+    async fn answer(
+        &self,
+        caller: &crate::Caller<'_>,
+        request: ContextRequest,
+    ) -> Result<Context, Error> {
         let counter: &dyn TokenCounter = &*self.token_counter;
         let chosen: Arc<dyn Formatter>;
         let formatter: &dyn Formatter = match request.format {
@@ -636,8 +650,19 @@ impl Pipeline {
             let texts = [request.query.clone()];
             // The call itself runs inside `for_tenant`, so an embedder or a
             // reranker that reads the Tenant before its future starts sees it.
-            let embed = async { embedder.embed(&texts, InputKind::Query).await };
-            if let Ok(mut done) = for_tenant(share, embed).await
+            let model = Model::of_embedder(embedder.as_ref());
+            let embed = async {
+                let call = embedder.embed(&texts, InputKind::Query);
+                attempt(Task::Embeddings, &model, 1, call).await
+            };
+            let span = child_span!(target: "gnomon::pipeline", "pipeline.embed_query");
+            let step = for_tenant(share, embed);
+            let done = child_span::within(span, step, |done| match done {
+                Ok(done) if done.vectors.len() == 1 => "ok".into(),
+                Ok(_) => "embedder.unexpected_response".into(),
+                Err(error) => error.outcome().into(),
+            });
+            if let Ok(mut done) = done.await
                 && done.vectors.len() == 1
             {
                 embedding = done.vectors.pop();
@@ -660,8 +685,18 @@ impl Pipeline {
         let mut reranked = false;
         if let (Some(reranker), true) = (&self.reranker, candidates.len() > 1) {
             let texts: Vec<String> = candidates.iter().map(|c| c.text.clone()).collect();
-            let rerank = async { reranker.rerank(&request.query, &texts).await };
-            if let Ok(ranked) = for_tenant(share, rerank).await {
+            let model = Model::of_reranker(reranker.as_ref());
+            let rerank = async {
+                let call = reranker.rerank(&request.query, &texts);
+                attempt(Task::Rerank, &model, 1, call).await
+            };
+            let span = child_span!(target: "gnomon::pipeline", "pipeline.rerank");
+            let step = for_tenant(share, rerank);
+            let done = child_span::within(span, step, |done| match done {
+                Ok(_) => "ok".into(),
+                Err(error) => error.outcome().into(),
+            });
+            if let Ok(ranked) = done.await {
                 order = reordered(&ranked, candidates.len());
                 reranked = true;
             }

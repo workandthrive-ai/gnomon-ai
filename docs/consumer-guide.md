@@ -1,6 +1,6 @@
 # Using gnomon from an application
 
-This guide helps you pick the way your application reaches gnomon and use it safely. It assumes the schema is installed (see "Installing the schema" in the [README](../README.md#installing-the-schema)) and uses the words of the [glossary](../GLOSSARY.md): Tenant, Scope, Episode, Version and so on.
+This guide helps you pick the way your application reaches gnomon and use it safely. It assumes the schema is installed (see "Installing the schema" in the [README](../README.md#installing-the-schema)) and uses the words of the [glossary](../GLOSSARY.md): Tenant, Scope, Episode, Version and so on. To set up logs, traces and metrics, see [Observing gnomon](#observing-gnomon).
 
 ## The interfaces
 
@@ -203,7 +203,7 @@ Each long call has a deadline of its own, and these hold whatever the language d
 - Each attempt on a chat model, the embedder or the reranker gives up after `[models] request_timeout_seconds`, which defaults to 120. In a stage it gets no longer than the time the stage has left. The configuration is refused unless this is less than `[pipeline] stage_deadline`, so set it too when you set a `stage_deadline` of 120 or less. It does not apply to a callback, which has the binding's callback deadline ([below](#model-callbacks-and-their-cost)). A Rust consumer who builds an adapter with `embed::embedder` or `rerank::reranker` gets 120 seconds, and `Roles::from_config` applies the configured value.
 - `max_output_tokens`, under `[models.main]` or `[models.small]`, is the most tokens one reply of that role can have. It is optional and at least 1. When it is unset, the `anthropic` adapter sends 16,000 as `max_tokens`, and the `openai` adapter sends no limit, so the vendor's applies. When it is set, the `openai` adapter sends it as `max_completion_tokens`, which an endpoint that knows only `max_tokens` may ignore or refuse. It does not apply to a callback. gnomon does not stream, so a reply must arrive whole within one attempt: with a much larger limit, raise `request_timeout_seconds` above its default of 120 too.
 - A chat reply that the limit cut off is not sent again inside the call, because the same limit would likely cut it off again. The call fails. In a stage, the stage record's error code is `model.cut_off`, and the stage is retried later after its backoff and fails for good when its attempts run out. A later attempt succeeds only if its reply fits, which a higher `max_output_tokens` in the process that retries it makes possible. An OpenAI-compatible endpoint can report a reply as cut off when it filled the model's context window or reached a limit of the endpoint's own, and then a higher `max_output_tokens` does not help.
-- A chat model call, or an embedder call of the embeddings stage or `maintain`, that fails with a network error, a 429 or a 5xx is sent again up to 3 times. Each wait is a random time of up to 1, 2 and then 4 seconds, so workers that failed together do not retry together. When the response has a `Retry-After`, in seconds or as an HTTP date, the wait is the longer of the two. In a stage, a wait that would not end before the stage does is not slept: the call fails at once with the last error. Outside a stage, such as in `maintain`, the same happens to a wait over 30 seconds. A reranker call, and the embedder call of a search or of Resolution, is not retried. A Rust consumer sets the chat budget with `Models::with_budget` and the embedder's with `Pipeline::with_embed_budget`.
+- A chat model call, or an embedder call of the embeddings stage or `maintain`, that fails with a network error, a timeout, a 429 or a 5xx is sent again up to 3 times. Each wait is a random time of up to 1, 2 and then 4 seconds, so workers that failed together do not retry together. When the response has a `Retry-After`, in seconds or as an HTTP date, the wait is the longer of the two. In a stage, a wait that would not end before the stage does is not slept: the call fails at once with the last error. Outside a stage, such as in `maintain`, the same happens to a wait over 30 seconds. A reranker call, and the embedder call of a search or of Resolution, is not retried. A Rust consumer sets the chat budget with `Models::with_budget` and the embedder's with `Pipeline::with_embed_budget`.
 - A 429 whose code reports a spend or quota cap is not retried: `insufficient_quota`, `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded` or `organization_usage_limit_exceeded`. The stage record's error code names it, such as `model.insufficient_quota` or `embedder.project_spend_limit_exceeded`, in place of `model.status` or `embedder.status`, and its status is 429. The stage is still retried later after its backoff, and fails for good when its attempts run out, so it finishes by itself only if you raise the cap before then. A callback reports no code, so its 429 is always retried.
 - A response from a model or a reranker is read up to 4 MiB. A response from an embedder is read up to 64 KiB, plus, for each of `max_batch` texts, 1 KiB and 32 bytes for each of `dimensions` numbers (16,000 when `dimensions` is unset). A larger success fails as a response that cannot be read, and is not retried. A larger error response is still the error its status says, so a 429 or a 5xx is retried.
 - The `jina` and `vllm` reranker adapters ask the endpoint not to echo the documents (`return_documents: false`). vLLM 0.34.0 and older ignore that and echo each one, so there a large batch can pass the 4 MiB cap. Lower `max_documents` under `[models.reranker]` to avoid that.
@@ -268,7 +268,7 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 
 - Each call crosses from Rust to your language and back, with its arguments and result passed as JSON. That cost is small beside the network round trip a model call makes, but it has not been measured.
 - A callback runs on your language's event loop. A slow or blocking callback holds up the other work on that loop, and the stage that called it.
-- Every callback call runs under a deadline. A callback that has not returned by then is cut off and counts as a network error, which the Pipeline retries within its attempt budget. Neither binding can stop your function: it runs to its end, and its result is not read. So make the function stop its own work, for example with its HTTP client's timeout.
+- Every callback call runs under a deadline. A callback that has not returned by then is cut off and counts as a timeout, which the Pipeline retries within its attempt budget. Neither binding can stop your function: it runs to its end, and its result is not read. So make the function stop its own work, for example with its HTTP client's timeout.
 - What a callback raises becomes a typed error by the same rules as a built-in adapter's failure: an error with HTTP status 429 or 5xx is retried, and other statuses and refusals are not.
 - What a model says about why it refused can repeat the Episode, so gnomon stores it nowhere: the stage record holds the code `model.refused`. Printing a `ModelError`, with `Display` or `Debug`, leaves those words out, and so does the `Debug` output of a `CallbackError`. `ModelError::Refused` shows the vendor's category, such as `cyber`, when it is an identifier. A Rust caller that holds the error can read the words from its `words` field. A reason you give `ModelRefused` in a binding is dropped with the error.
 
@@ -306,10 +306,220 @@ Every failed call carries one of the stable error codes, such as `forbidden`, `t
 
 The message of an error is its public detail, which is safe to show to your own users. `database`, `invalid_connection`, `forbidden` and `conflict` get a fixed text, because the full text can name a host, a table or a value (ADR-0030). Every other code keeps its own text.
 
-In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users.
+In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users. [Observing gnomon](#observing-gnomon) covers what to log and count.
 
 A call that reaches the statement timeout, the long statement timeout or the idle timeout ([Connections and the pool](#connections-and-the-pool)) fails with `database`, and the transaction that reached it saves nothing. `private_detail` says which limit it was, and a Rust caller gets `Error::Timeout`, which names it. With `idle_in_transaction_timeout` at 0, a session that the login role's own idle timeout ends usually fails with `unavailable` instead, as a lost connection does.
 
 Only the server's Surfaces raise the codes `unauthenticated` and `rate_limited`, so an in-process client never sees them. The Python package keeps `UnauthenticatedError` and `RateLimitedError` so that every code has a class.
 
 A call that conflicts with a concurrent transaction fails with `conflict` (HTTP 409). The Store runs a single call again, up to 8 times, before it returns `conflict`, so a call that returns it has lost each time. Run the call again. An Erasure and a write, or two writes, that share a stored text can deadlock on its full vector and cause this, and PostgreSQL rolls one back in full (ADR-0007, #131). Two Erasures do not, because one waits for the other at the erasure count of the text's Scope (ADR-0054). By reading, no erased value is left. A Rust caller that holds a Store transaction gets `conflict` from the transaction and must run the whole transaction again. A caller of raw SQL gets the deadlock error, SQLSTATE 40P01, and must do the same.
+
+## Observing gnomon
+
+Telemetry is what gnomon sends out of a call besides its response: logs, spans, metrics and events. This section says what it holds, how to collect it, and what it leaves to your application.
+
+### The rule for Telemetry
+
+Telemetry carries only fields on an allowlist ([ADR-0051](adr/0051-telemetry-carries-only-fields-on-an-allowlist-and-erasure-does-not-reach-it.md)). The list is [`FIELDS`](../crates/gnomon/tests/support/telemetry.rs), and a test fails on any field of an event or span that is not on it.
+
+- It holds no Episode text or recalled text, no token or claim, no model API key, and no text of a database or model error. An error is named by its code and, from the database, its SQLSTATE.
+- It holds no name you chose, such as a Scope, Speaker, Conversation or Kind name, and no `sub`. A Scope such as `user:<sub>` can identify a person.
+- It does hold the Tenant ID and the IDs gnomon generates, such as an Episode's. You can join one to its row in Postgres, under row-level security. To trace by Scope, put the Scope in your application's own spans.
+
+The rule covers what gnomon emits. It does not cover what your application logs.
+
+### Logs and traces from the server
+
+`gnomon serve` and `gnomon mcp` write the log to standard error, filtered by `RUST_LOG` (default `info`).
+
+The server drops every event and span of a library it uses, and `RUST_LOG` cannot let one back in, because a library can log what a client or a database chose. So you will not see, for example, a warning from the MCP library that it refused a request's `Host` header.
+
+These are the main lines, with the fields of each.
+
+| Message | Level | Fields | Means |
+|---|---|---|---|
+| `stage usage` | info | `episode`, `stage`, `model`, `calls`, `input_tokens`, `output_tokens`, `cost_usd` | What one stage attempt used of one model |
+| `a call failed` | warn or error | `operation`, `code`, `sqlstate` | A call on the HTTP API or MCP failed with `database`, `invalid_connection`, `forbidden` or `conflict`. Other codes are not logged |
+| `a call was refused` | info | `reason`, `route`, `operation` | gnomon did not accept the caller's token, or could not check it |
+| `a call ended at the request deadline` | warn | `operation`, `deadline` | `server.request_deadline_seconds` passed |
+| `an Erasure committed` | info | `operation`, `tenant`, `erased_episodes`, `erased_nodes`, `erased_edges`, `recomputed_nodes`, `recomputed_edges`, `outcome`, `duration` | An [Erasure](#erasure-events) committed |
+| `the queue call failed` | warn | `code`, `sqlstate` | The queue worker's call failed, and it runs again |
+| `a Valid-time bound disagrees with its precision, so it is stored as unknown` | warn | `episode`, `bound`, `precision`, `value_length`, `reason` | A model's reply held a date that could not be used |
+| `the traces could not be exported` | warn | none | A batch of spans did not reach the collector |
+| `gnomon is starting` | info | `build_version` | Logged once, as `gnomon serve` or `gnomon mcp` starts |
+
+To export traces, set `server.otlp`:
+
+```toml
+[server.otlp]
+endpoint = "http://collector:4318"
+```
+
+`gnomon serve` then sends spans over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces`, under the service name `gnomon`. The released container image is built with this. A build from source needs `--features otlp`. `gnomon mcp` exports nothing. An `http` endpoint sends the spans unencrypted, so use one only on a network you trust.
+
+Every exported span says which build and which replica made it, in two attributes of its resource: `service.version`, the gnomon release, and `service.instance.id`, a random UUID made when the process starts. It changes on each restart.
+
+Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Operation's span is a child of your span, in your trace.
+
+- gnomon reads no other header for this. It does not record or pass on `tracestate` or `baggage`.
+- A malformed `traceparent` is ignored, and the span starts a trace of its own.
+- gnomon follows the sampling decision in the header. A `traceparent` whose sampled flag is off, such as one that ends `-00`, means the call's spans are not exported.
+
+- Each Operation call over the HTTP API or MCP runs in one span named for the Operation, such as `search`. The events the call makes while it runs are exported with it, or with the span beneath it that they happen in. An exported event has its message as its name and its fields as its attributes, without its level or its target.
+- The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
+- When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
+- A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
+- The queue worker has no Operation span yet. The Store calls and model attempts of the stages it runs, and its `maintain` runs, have spans of their own, which have no parent, and an event it logs outside them is in the log only. The Store calls by which it looks for work and claims it have no span, whether or not they find any, so an idle worker exports none. A poll that fails logs `the queue call failed`. `run_queue` over the HTTP API polls the same way, so its Operation span has beneath it only the work it claimed.
+- `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the spans, the usage events and the [Erasure events](#erasure-events) are dropped from both. `RUST_LOG=info,gnomon::store=warn` drops only the Store spans.
+
+[Spans beneath an Operation](#spans-beneath-an-operation) show where a slow call spent its time.
+
+#### Spans beneath an Operation
+
+Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for one dropped before it answered; and `duration`, in seconds. At the server's request deadline, one still running says `unavailable`, as the Operation's span does. So does one still running when a `maintain` run reaches its own deadline or, in the queue, its lease.
+
+| Span | Covers |
+|---|---|
+| `store.<method>`, such as `store.search` or `store.write_node` | A single Store call: the wait for a connection, its statements and COMMIT. A call that runs again after a conflict has one span for each run, so the reruns show |
+| `store.transaction` | A Store transaction that its holder starts and ends, whether it makes one call or several, from the wait for a connection until it ends. The Pipeline reads and writes a stage's work in these. It is `ok` when it committed or was rolled back with no call failed, and `rolled_back` when a call in it failed or it was dropped between two statements, even at the request deadline. One dropped while a statement was unanswered is `cancelled`, or `unavailable` at the deadline. The calls in it have no span of their own, apart from Search |
+| `store.search`, under `store.transaction` | A Search inside a transaction, as `context` runs it |
+| `pipeline.context` | A request for Context |
+| `pipeline.embed_query` | The embedding of the query, with the embedder's attempt beneath it |
+| `pipeline.rerank` | The reranking, with the reranker's attempt beneath it |
+| `pipeline.maintain` | A `maintain` run, with its Store calls and model attempts beneath it |
+
+Context goes on without a model step that failed, so `pipeline.context` can be `ok` while `pipeline.embed_query` or `pipeline.rerank` has the error its attempt has, such as `embedder.status` or `timeout`, or `embedder.unexpected_response`.
+
+A trace of one `context` call:
+
+```text
+context
+└─ pipeline.context
+   ├─ store.transaction          the Tenant check
+   ├─ pipeline.embed_query
+   │  └─ embeddings <model>
+   ├─ store.transaction
+   │  └─ store.search
+   └─ pipeline.rerank
+      └─ rerank <model>
+```
+
+A `maintain` run has one span for each transaction and each attempt it makes, so a large Scope makes many.
+
+#### Model attempt spans
+
+Each attempt on a chat model, the embedder or the reranker is a span too, a child of the Operation's span or of the step it is part of. A call that is retried has one for each attempt, so a tracing backend counts each as a call. It is exported as `chat`, `embeddings` or `rerank` followed by the model's name, such as `chat gpt-5`, of kind client.
+
+| Attribute | Holds |
+|---|---|
+| `gen_ai.operation.name` | `chat`, `embeddings` or `rerank` |
+| `gen_ai.provider.name` | The adapter's API format: `openai`, `anthropic`, `cohere`, `voyage`, `jina` (for `vllm` too) or `tei`. `_OTHER` for a callback or a client of your own |
+| `gen_ai.request.model` | The model's configured name. A chat callback or client of your own is named for its role, `main` or `small`. An embedder or a reranker reports its own `model_name`, `embedder` or `reranker` unless it says otherwise |
+| `gnomon.model.attempt` | The attempt's number, from 1. The repair of a reply that did not fit its schema counts from 1 again |
+| `gnomon.outcome` | `ok`, `timeout`, the error's code, such as `model.status` or `reranker.network`, or `cancelled` for an attempt dropped before it answered and before its time ran out |
+| `gnomon.duration` | Seconds. In the server it holds the wait for a slot under `server.max_model_calls` too |
+| `error.type` | The outcome of a failed attempt, which also has the status `Error` |
+
+One attempt can send more than one request, when the embedder or the reranker splits a long list into batches. The span holds no prompt, reply, query or document, and not yet the tokens or cost of the reply, which `stage usage` and the stage records hold.
+
+### Erasure events
+
+Each of the four Erasures emits one event, `an Erasure committed`, so that you can show it ran. The database keeps no receipt of one. The event has the target `gnomon::erasure`, and over OTLP it is exported with the Operation's span.
+
+- `operation` is `erase_episode`, `erase_node`, `erase_edge` or `erase_scope`, and `tenant` the Tenant ID.
+- `erased_episodes`, `erased_nodes`, `erased_edges`, `recomputed_nodes` and `recomputed_edges` count what the call's result names, so they leave out what the caller cannot read. `erase_episode` has 1 in `erased_episodes`. The other three recompute nothing.
+- `outcome` is always `ok`, because only an Erasure that committed has an event.
+- `duration` is in seconds, from the start of the Erasure's call until COMMIT was answered. In a Store transaction that you hold, it counts what the transaction did after the Erasure too.
+- It names no actor. Your application logs who ran the Erasure.
+
+The event is emitted after COMMIT is answered. A Rust caller that holds a Store transaction gets one for each Erasure in it when `commit` succeeds. An Erasure that fails, is rolled back or is dropped emits none. Nor does one whose COMMIT got no answer, because the connection was lost (`unavailable`) or the call was dropped while it waited, though that Erasure may have committed. Raw SQL that calls an Erasure emits nothing.
+
+An Operation call that failed has its error code on its span. A Store call or a Store transaction in your own Rust code has no Operation span, only its [Store span](#spans-beneath-an-operation). A transaction in which the Erasure failed says `rolled_back` there, so log the error the call returns.
+
+### Metrics and Prometheus
+
+gnomon sends no metrics yet, and it has no scrape route: there is no `/metrics` for Prometheus to read. Prometheus can take metrics over OTLP, the protocol gnomon exports over, so your application can send it the timings [below](#in-your-own-process) in one of these two ways.
+
+- **Its OTLP receiver.** Start Prometheus with `--web.enable-otlp-receiver`. It then takes OTLP/HTTP metrics at `/api/v1/otlp/v1/metrics`. The receiver is off by default because it accepts writes without authentication unless you add it, so keep it off public networks. It takes metrics only, so do not point `server.otlp.endpoint` at it: the server sends traces, and they would fail to export.
+- **An OpenTelemetry Collector.** The Collector receives OTLP and sends each signal on. Point `server.otlp.endpoint` at it, and let it send metrics to Prometheus's receiver:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  otlphttp/traces:
+    endpoint: https://traces.example.com:4318 # your trace backend
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlphttp/traces]
+    metrics:
+      receivers: [otlp]
+      exporters: [otlphttp/prometheus]
+```
+
+### In your own process
+
+The Python and Node packages set up no tracing subscriber, so gnomon's events and spans go nowhere in them, the [Erasure events](#erasure-events) among them. Take what you need from each call's result, and time calls yourself. Log the result of each Erasure with who ran it.
+
+- **Errors.** An exception carries its `code`, which is safe to count. Its full text is on `private_detail` ([Errors](#errors)). Log that on purpose, knowing that it can name a host, a table or a value and that your log is outside Erasure.
+- **Usage.** `maintain` returns `usage`, by model, and lists the codes of what failed in `failures` and `failed_permanently`. `add_episode` returns each stage's `status` with no Usage or error code, and `context` returns no Usage.
+- **Stage records.** They hold the Usage of each stage and the code of its latest failure. Python and Node have no call that reads them. Query `gnomon.read_stage_records(tenant, episode)` and `gnomon.read_stage_usage(tenant, episode)` in SQL, as the caller's role with its claims.
+- **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work waits.
+
+```python
+import logging
+import time
+
+import gnomon
+
+log = logging.getLogger("memory")
+
+
+async def repair(caller: gnomon.Caller, scope: str):
+    start = time.monotonic()
+    outcome = "interrupted"  # what stays if the task is cancelled
+    try:
+        report = await caller.maintain(scope)
+        outcome = "ok"
+    except gnomon.GnomonError as error:
+        outcome = error.code
+        log.warning("maintain failed: %s: %s", error.code, error.private_detail)
+        raise
+    finally:
+        log.info("maintain outcome=%s seconds=%.3f", outcome, time.monotonic() - start)
+    for used in report["usage"]:
+        log.info(
+            "usage model=%s calls=%d input_tokens=%d output_tokens=%d cost_usd=%s",
+            used["model"],
+            used["calls"],
+            used["input_tokens"],
+            used["output_tokens"],
+            used["cost_usd"],
+        )
+    return report
+```
+
+A Rust application installs its own subscriber, which receives gnomon's events and the span of each Operation call, with the target `gnomon::operation`, the fields [above](#logs-and-traces-from-the-server) and `surface` as `rust`. It receives the span of each model attempt too, with the target `gnomon::model_call`, the name `chat`, `embeddings` or `rerank`, and the fields above, and the [spans beneath an Operation](#spans-beneath-an-operation), with the targets `gnomon::store` and `gnomon::pipeline`. Its own calls of the Store and the Pipeline have those spans with no Operation span above them. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.
+
+### Erasure and retention
+
+An Erasure removes rows from the database, the stage records and Usage counts of an erased Episode among them. So a total you take from those tables drops when you erase. Keep your own totals if you must report what was spent.
+
+It does not reach Telemetry: a log or trace that already left gnomon keeps its Tenant ID and generated IDs, though afterwards they point at no row. It does not reach your application's own logs and traces either, nor WAL, backups and replicas (ADR-0024). gnomon has no call that purges any of these.
+
+So keep logs and traces for the shortest time that still lets you find a fault, such as 30 days, and set that in your log and trace stores. gnomon records nothing about who ran an Erasure, so log that in your application.
+
+### What stage rows cost
+
+An Episode gets one stage record for each stage it reaches: `graph`, `sentences` and, with an embedder configured, `embeddings`. Each stage also has one usage row for each model it called, and the `graph` stage can call more than one.
+
+Nothing prunes these rows. They live as long as their Episode, and only an Erasure removes them.
+
+Count about 200 bytes for a stage record with its index, and 350 bytes for a usage row with its two indexes. An Episode with three stages and one model each then holds about 1.7 kB of them, or 1.7 GB for a million Episodes. These figures are worked out from the column widths with a Scope name of about 40 characters. They are not measured, and leave out the dead rows that autovacuum has yet to reclaim.

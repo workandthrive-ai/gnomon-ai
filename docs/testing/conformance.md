@@ -56,15 +56,34 @@ that ran over MCP and not as setup, so a new tool cannot ship untested on MCP.
 
 `crates/gnomon/tests/support/telemetry.rs` defines the field names and metric labels that Telemetry
 may carry (ADR-0051), and captures in memory the events, spans and metric attributes that gnomon
-emits. A name outside the list fails the test. The capture reads names only, never values. It
-checks events and spans whose target or module is gnomon's, not those of a dependency.
+emits. A name outside the list fails the test. The allowlist check reads names only, never values. It checks
+events and spans whose target or module is gnomon's, and those of a dependency target that
+`gnomon::telemetry::DEPENDENCY_TARGETS` lets in, as the server's filter does. The list is empty, so
+the server drops every dependency's events.
 
 The Rust, HTTP and MCP runners check after every case, the token cases included, and after the
-isolation run. They add no case of their own. The server runs in the test process, so the capture
-sees what it emits. In the two runners' test files, each test that starts a server there calls
+isolation run. They fail when no case reached the warning for a Valid-time bound. The server runs in
+the test process, so the capture sees what it emits. In the two runners' test files, each test that starts a server there calls
 `Capture::install` first. The test emitters in
 `crates/gnomon/tests/conformance.rs` show that a Scope name, Episode text and a token each fail the
 capture.
+
+The same three runners hold every erasure step to its event (`support/erasure_checks.rs`, #498),
+whose values the capture keeps. A step that answers `ok` emitted one, with its Operation and the
+counts of its response, and any other step emitted none. They fail when the four Erasures did not
+all run.
+
+The same three runners also count Operation spans, step by step, by wrapping their Surface in
+`OneSpanEach` from the same file (#668). Each Surface that the [surface report](#the-surface-report)
+names for a step must have opened one span of the step's Operation, under its own name, so a
+`context` step over MCP has two spans and a `rotate_keys` step none. A step answered
+`unauthenticated` or `tenant_mismatch` must have none either: in every case that expects one of
+them, the token check or the Tenant check refuses the call before any Operation runs. A step refused
+with any other code must have its span. The server's gate also refuses with other codes, such as
+`rate_limited`, and the database can answer `tenant_mismatch` inside an Operation. No case does
+either, and one that did would fail the count, not pass it. The count reads each span's `operation`
+and `surface`, and spans are filed by the thread that opened them, so the server must run on the
+test's own runtime thread. The bindings' runners have no capture and count nothing.
 
 Some of the server's events come from no case, so other tests check them:
 
@@ -77,7 +96,7 @@ The listener's failure to accept a connection has no test. It logs `error_kind`,
 connection does.
 
 A test binary declares the module with `#[path]`, and its crate needs `tracing`, `opentelemetry`
-with `metrics`, and `opentelemetry_sdk` with `metrics` and `testing`.
+with `metrics`, `opentelemetry_sdk` with `metrics` and `testing`, and `gnomon-conformance`.
 
 ## Tenant isolation under concurrency
 

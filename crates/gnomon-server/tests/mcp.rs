@@ -8,10 +8,13 @@
 //! runs each tool as `Store::as_user` with the verified claims.
 //!
 //! The conformance runners here also hold what gnomon emitted to the
-//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`).
+//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`), and count one Operation span
+//! for each step that calls an Operation.
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../gnomon/tests/support/erasure_checks.rs"]
+mod erasure_checks;
 #[path = "../../gnomon/tests/issuer/mod.rs"]
 mod issuer;
 mod running;
@@ -23,6 +26,7 @@ mod telemetry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use erasure_checks::Erasures;
 use gnomon::api::{Operation, REGISTRY};
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{EmbedderConfig, McpConfig, WorkerConfig};
@@ -42,7 +46,7 @@ use rmcp::{ClientLifecycleMode, ClientServiceExt, service::ClientInitializeError
 use running::{Running, Scripted};
 use serde_json::{Map, Value, json};
 use support::erasure::{World, at};
-use telemetry::Capture;
+use telemetry::{Capture, OneSpanEach};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Where the metadata of the endpoint at `base` is (RFC 9728 section 3.1).
@@ -1222,14 +1226,16 @@ async fn grant(db: &support::TestDb, grants: &[String]) {
 #[tokio::test]
 async fn every_case_passes_over_mcp() {
     let telemetry = Capture::install();
+    let erasures = Erasures::default();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     let mut over_mcp = HashSet::new();
     for (file, case) in cases {
         let db = support::TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = Mcp::start(&db.login_url()).await;
+        let surface = OneSpanEach(Mcp::start(&db.login_url()).await);
         let tenant = support::tenant();
+        let surface = erasures.checking(&surface);
         let report = match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => report,
             Err(e) => panic!("{file}: {e}"),
@@ -1258,6 +1264,14 @@ async fn every_case_passes_over_mcp() {
             .iter()
             .any(|e| e.target == "gnomon::pipeline::usage"),
         "the capture missed the usage events"
+    );
+    erasures.assert_all_four_ran();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::valid_time"),
+        "no case reached the warning for a Valid-time bound"
     );
 }
 
@@ -1299,7 +1313,7 @@ async fn the_mcp_runner_reports_which_surface_ran_each_step() {
         ]
     }))
     .unwrap();
-    let surface = Mcp::start(no_database()).await;
+    let surface = OneSpanEach(Mcp::start(no_database()).await);
     let tenant = support::tenant();
     let report = run_case(&surface, &case, &tenant.to_string())
         .await
@@ -1324,7 +1338,7 @@ async fn every_token_case_passes_over_mcp() {
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 5, "the token cases were lost");
     for (file, case) in cases {
-        let surface = Mcp::start(no_database()).await;
+        let surface = OneSpanEach(Mcp::start(no_database()).await);
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");

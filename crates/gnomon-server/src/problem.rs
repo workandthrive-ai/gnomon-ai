@@ -157,6 +157,16 @@ impl Problem {
 
 impl From<ApiError> for Problem {
     fn from(error: ApiError) -> Problem {
+        Problem::of_failed(error, None)
+    }
+}
+
+impl Problem {
+    /// The answer to a call that failed with `error`, logged at the level of
+    /// its code. `operation` is the Operation that ran, which the line names
+    /// because the gate that logs it is outside the Operation's span
+    /// (ADR-0051).
+    pub(crate) fn of_failed(error: ApiError, operation: Option<&str>) -> Problem {
         let code = error.code();
         // The error's own text can name a host, a table, a function, a policy
         // or a value from a request, so the response gets the public detail
@@ -166,9 +176,14 @@ impl From<ApiError> for Problem {
             ApiError::Store(e) => e.sqlstate().map(str::to_owned),
             _ => None,
         };
+        let code_name = code.as_str();
         match logged(code) {
-            Logged::Warn => tracing::warn!(code = code.as_str(), sqlstate, "a call failed"),
-            Logged::Error => tracing::error!(code = code.as_str(), sqlstate, "a call failed"),
+            Logged::Warn => {
+                tracing::warn!(operation, code = code_name, sqlstate, "a call failed");
+            }
+            Logged::Error => {
+                tracing::error!(operation, code = code_name, sqlstate, "a call failed");
+            }
             Logged::Not => {}
         }
         let detail = error.public_detail();

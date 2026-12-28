@@ -8,11 +8,13 @@ gnomon's rule for logs was a list of things that must not appear: a token, a cla
 
 ## What Telemetry may carry
 
-- The Operation's name, the Surface and route, the error code, the SQLSTATE, the outcome, durations, counts, token counts, the cost the provider reported, the model's configured name, the build version and an instance ID.
+- The Operation's name, the Surface and route, the error code, the SQLSTATE, the outcome, durations, counts, token counts, the cost the provider reported, the model's configured name, the build version and an instance ID. An exported span has the last two as the resource attributes `service.version` and `service.instance.id`, a random UUID made when the process starts.
+- The counts of an Erasure's event: `erased_episodes`, `erased_nodes`, `erased_edges`, `recomputed_nodes` and `recomputed_edges`.
 - The Tenant ID.
+- On the span of each attempt at a chat model, an embedder or a reranker: what was asked of the model and the API format of its adapter (`gen_ai.operation.name` and `gen_ai.provider.name`, under the names of OpenTelemetry's GenAI conventions), the model's configured name (`gen_ai.request.model`), the attempt's number (`gnomon.model.attempt`), its outcome and duration (`gnomon.outcome` and `gnomon.duration`), the outcome of a failed one (`error.type`), and `otel.name`, `otel.kind` and `otel.status_code`, which tell an exporter the span's name, its kind and that it failed. gnomon sets each of them, and none holds a consumer's text. `docs/research/otel-genai.md` gives the reasons for the names.
 - The IDs that gnomon generates: of an Episode, Node, Edge, Version and stage record. They appear in logs, spans and events, and never as metric labels, because each is a new series.
 - The other fields of gnomon's own events: a Pipeline stage's name (`stage`), the `bound` and `precision` of a Valid-time bound stored as unknown, the `reason` for that or for a refused call, and the log `message`. The server's events add `error_kind`, the kind of IO failure of a connection that failed or was not accepted, the `file` and `line` of a panic, and `api`, `mcp` and `worker`, the components its startup line says are on. gnomon sets each of them, and none holds a consumer's name or text.
-- A metric label is narrower than a field: only the Operation, Surface, outcome, error code, stage, model name and Tenant ID.
+- A metric label is narrower than a field: only the Operation, Surface, outcome, error code, stage, model name, Tenant ID, `gen_ai.operation.name` and `gen_ai.provider.name`.
 - A test with a capturing subscriber fails on any field of an event or span, and any metric attribute, that is not on this list. The adapters' spans follow the same list and add only the framework's own run ID.
 
 ## What it never carries
@@ -20,6 +22,14 @@ gnomon's rule for logs was a list of things that must not appear: a token, a cla
 - Episode text or recalled text, a token or a claim, a model API key, and the text of a database or model error. An error is named by its code and SQLSTATE.
 - A name that a consumer chooses: a Scope, Speaker, Conversation or Kind name, and the `sub`. A Scope can be `user:<sub>` (ADR-0033), so its name can identify a person.
 - gnomon has no mode that exports text. The database holds the content and an ID reaches it under row-level security. The application's own agent tracing already holds the conversation.
+
+## Dependencies
+
+The server drops every event and span of a dependency, from the log and from the trace export, unless its target is let in by name. `RUST_LOG` cannot let one in. A target is let in only after its events and spans have been read at every level it is let in at, and this section records what they carry. The list is `gnomon::telemetry::DEPENDENCY_TARGETS`, which the server's filter and the capturing subscriber both read, so a field outside the allowlist from a target on it fails a test.
+
+No target is let in. `rmcp`, for one, logs strings a client chose at `info` and `warn`, such as an unknown tool's name and a cancellation's reason, and has an `info` event for what it holds about its peer. The OpenTelemetry crates are built without their own logs, so a batch of spans that cannot be exported is reported by gnomon's own `warn` event, which has a message and no other field.
+
+The alternative was to keep dependency events and block the known offenders. A dependency upgrade could then add a leak that no test sees. The price is that an operator loses a dependency's warnings.
 
 ## Erasure
 

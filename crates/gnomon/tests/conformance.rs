@@ -13,20 +13,25 @@
 //! request is valid, and their requests are not.
 //!
 //! Every test here also holds what gnomon emitted while it ran to the
-//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`).
+//! Telemetry allowlist of ADR-0051 (`support/telemetry.rs`), and the cases
+//! also count one Operation span for each step that calls an Operation.
 //!
 //! A runner for another surface implements `gnomon_conformance::Surface`
 //! the same way and replays the same files; see `docs/testing/conformance.md`.
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/erasure_checks.rs"]
+mod erasure_checks;
 mod issuer;
 mod support;
 #[path = "support/telemetry.rs"]
 mod telemetry;
 
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 
+use erasure_checks::Erasures;
 use gnomon::api::{self, ApiError};
 use gnomon::auth::Route;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
@@ -43,7 +48,7 @@ use opentelemetry::{InstrumentationScope, KeyValue};
 use serde::Serialize;
 use serde_json::{Value, json};
 use support::TestDb;
-use telemetry::{Capture, Emitted, Kind};
+use telemetry::{Capture, Emitted, Kind, OneSpanEach};
 
 /// The conformance suite's scripted model.
 struct Scripted;
@@ -171,13 +176,15 @@ impl Surface for Rust {
 #[tokio::test]
 async fn every_case_passes_on_the_rust_api() {
     let telemetry = Capture::install();
+    let erasures = Erasures::default();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
         let db = TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = Rust::with_database(&db).await;
+        let surface = OneSpanEach(Rust::with_database(&db).await);
         let tenant = support::tenant();
+        let surface = erasures.checking(&surface);
         match run_case(&surface, &case, &tenant.to_string()).await {
             Ok(report) => assert_eq!(
                 report,
@@ -196,6 +203,14 @@ async fn every_case_passes_on_the_rust_api() {
             .any(|e| e.target == "gnomon::pipeline::usage"),
         "the capture missed the usage events"
     );
+    erasures.assert_all_four_ran();
+    assert!(
+        telemetry
+            .emitted()
+            .iter()
+            .any(|e| e.target == "gnomon::pipeline::valid_time"),
+        "no case reached the warning for a Valid-time bound"
+    );
 }
 
 /// The token cases: an expired token, a wrong audience, `alg: none`, a
@@ -207,7 +222,7 @@ async fn every_token_case_passes_on_the_rust_api() {
     let cases = load_cases(&tokens_dir()).unwrap();
     assert!(cases.len() >= 8, "the token cases were lost");
     for (file, case) in cases {
-        let surface = Rust::without_database().await;
+        let surface = OneSpanEach(Rust::without_database().await);
         let tenant = support::tenant();
         if let Err(e) = run_case(&surface, &case, &tenant.to_string()).await {
             panic!("tokens/{file}: {e}");
@@ -335,14 +350,126 @@ fn check_metric(record: impl FnOnce(&Meter)) {
     capture.assert_only_allowed("a test emitter");
 }
 
-/// An event of gnomon's with a target of its own is still checked, and a
-/// dependency's is not.
+// The tests below prove the count of Operation spans fails on a step that
+// emits none, two or another Surface's, and on a refused one that emits the
+// wrong count for its code.
+
+/// A Surface that emits `spans`, by `operation` and `surface`, and answers
+/// `outcome` as the Rust API.
+struct Emits {
+    spans: &'static [(&'static str, &'static str)],
+    outcome: Outcome,
+}
+
+impl Surface for Emits {
+    fn call(&self, _: &Caller, _: &str, _: Value) -> impl Future<Output = Reply> {
+        for &(operation, surface) in self.spans {
+            tracing::info_span!(target: "gnomon::operation", "a call", operation, surface);
+        }
+        std::future::ready(self.outcome.clone().on(SurfaceName::Rust))
+    }
+}
+
+/// Runs one `search` step that succeeds on a Surface that emits `spans`.
+async fn check_step(spans: &'static [(&'static str, &'static str)]) {
+    check_step_giving(Outcome::Ok(json!({})), spans).await;
+}
+
+/// Runs one `search` step on a Surface that emits `spans` and answers
+/// `outcome`.
+async fn check_step_giving(outcome: Outcome, spans: &'static [(&'static str, &'static str)]) {
+    Capture::install();
+    let caller = Caller {
+        tenant: String::new(),
+        scopes: Vec::new(),
+        token: None,
+    };
+    OneSpanEach(Emits { spans, outcome })
+        .call(&caller, "search", json!({}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_step_with_its_one_span_passes() {
+    check_step(&[("search", "rust")]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_with_no_span_fails() {
+    check_step(&[]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_with_two_spans_fails() {
+    check_step(&[("search", "rust"), ("search", "rust")]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_with_the_span_of_another_surface_fails() {
+    check_step(&[("search", "http")]).await;
+}
+
+#[tokio::test]
+async fn a_step_refused_before_its_operation_passes_with_no_span() {
+    for code in ["unauthenticated", "tenant_mismatch"] {
+        check_step_giving(Outcome::Error(code.into()), &[]).await;
+    }
+}
+
+/// An Operation that ran is not excused by the code it answered.
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_refused_with_tenant_mismatch_after_its_operation_ran_fails() {
+    let refused = Outcome::Error("tenant_mismatch".into());
+    check_step_giving(refused, &[("search", "rust")]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the Operation spans of a `search` step")]
+async fn a_step_refused_with_any_other_code_and_no_span_fails() {
+    check_step_giving(Outcome::Error("forbidden".into()), &[]).await;
+}
+
+/// Under `cargo test` the tests of a binary share the capture, so a step
+/// counts only the spans of its own thread.
+#[tokio::test]
+async fn a_span_of_another_thread_is_not_the_step_s() {
+    Capture::install();
+    std::thread::spawn(|| {
+        tracing::info_span!(target: "gnomon::operation", "a call", operation = "search");
+    })
+    .join()
+    .unwrap();
+    check_step(&[("search", "rust")]).await;
+}
+
+/// The capture takes what the server's filter takes: a dependency's event is
+/// checked once its target is let in, and is not captured before.
 #[test]
-fn the_capture_checks_what_gnomon_names_by_target_or_by_module() {
-    assert!(telemetry::is_gnomons("gnomon::pipeline::usage", None));
-    assert!(telemetry::is_gnomons("audit", Some("gnomon::pipeline")));
-    assert!(!telemetry::is_gnomons("sqlx::query", Some("sqlx::query")));
-    assert!(!telemetry::is_gnomons("audit", None));
+fn the_capture_checks_a_dependency_that_is_let_in_and_no_other() {
+    let capture = Capture::admitting(&[("driver", tracing::Level::INFO)]);
+    tracing::subscriber::with_default(capture.subscriber(), || {
+        tracing::info!(target: "other", statement = "x", "not let in");
+        tracing::debug!(target: "driver", statement = "x", "too verbose");
+    });
+    capture.assert_only_allowed("a test emitter");
+    assert!(capture.emitted().is_empty());
+
+    tracing::subscriber::with_default(capture.subscriber(), || {
+        tracing::info!(target: "driver::pool", statement = "x", "let in");
+    });
+    let failure = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        capture.assert_only_allowed("a test emitter");
+    }))
+    .expect_err("a field outside the list fails");
+    let failure = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        failure.contains("event of driver::pool: field `statement`"),
+        "{failure}"
+    );
 }
 
 /// The server runners need what a spawned task emits, on another thread,

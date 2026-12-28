@@ -7,8 +7,8 @@ it caches nothing: `crates/gnomon/tests/release.rs` fails when a workflow restor
 
 | Job | Runs |
 |---|---|
-| `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17` |
-| `test-supabase` | The same on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`) |
+| `test-pg17` | `cargo nextest run --workspace` on `pgvector/pgvector:pg17`, then `cargo nextest run -p gnomon-server --features otlp`, for the tests behind the feature that is off by default (#229) |
+| `test-supabase` | The workspace run on `supabase/postgres` 17.x (`GNOMON_TEST_IMAGE=supabase`), without the `otlp` run |
 | `test-python` | `scripts/test-python.sh` on `pgvector/pgvector:pg17`: the conformance cases and the pytest suite through the built wheel, on Python 3.12 |
 | `test-node` | `mise run test:node` (`scripts/test-node.sh`) on `pgvector/pgvector:pg17`: the conformance cases and the `node:test` suite through the packed npm packages, on Node 24.0.0 |
 | `test-clients` | `mise run test:client-typescript` (`scripts/test-ts-client.sh`) on Node 24.0.0, then `mise run test:client-python` (`scripts/test-py-client.sh`) on Python 3.12, both on `pgvector/pgvector:pg17`: each fails when its checked-in client differs from what the OpenAPI document generates, then checks its types and runs its tests against `gnomon serve` |

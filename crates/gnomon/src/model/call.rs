@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::anthropic::Anthropic;
+use super::attempt::{self, Model, OTHER_PROVIDER, Task};
 use super::backoff::Backoff;
 use super::deadline;
 use super::http::{self, Http, HttpModelClient};
@@ -126,9 +127,9 @@ pub struct Models {
     small: Arc<dyn ModelClient>,
     roles: BTreeMap<Call, ModelRole>,
     budget: AttemptBudget,
-    /// The configured model of each role, to name usage whose reply names
-    /// none.
-    names: BTreeMap<ModelRole, String>,
+    /// The configured model of each role, to name its attempts and usage
+    /// whose reply names none.
+    configured: BTreeMap<ModelRole, Model>,
 }
 
 impl Models {
@@ -139,7 +140,7 @@ impl Models {
             small,
             roles: BTreeMap::new(),
             budget: AttemptBudget::default(),
-            names: BTreeMap::new(),
+            configured: BTreeMap::new(),
         }
     }
 
@@ -198,7 +199,12 @@ impl Models {
             (ModelRole::Small, &config.small),
         ] {
             if let Some(config) = config {
-                models.names.insert(role, config.model.clone());
+                let provider = match config.adapter {
+                    ChatAdapter::Openai => "openai",
+                    ChatAdapter::Anthropic => "anthropic",
+                };
+                let name = config.model.clone();
+                models.configured.insert(role, Model { name, provider });
             }
         }
         Ok(models)
@@ -229,11 +235,14 @@ impl Models {
         self
     }
 
-    fn model_name(&self, role: ModelRole) -> String {
-        self.names
+    fn configured_model(&self, role: ModelRole) -> Model {
+        self.configured
             .get(&role)
             .cloned()
-            .unwrap_or_else(|| role.to_string())
+            .unwrap_or_else(|| Model {
+                name: role.to_string(),
+                provider: OTHER_PROVIDER,
+            })
     }
 
     fn client(&self, role: ModelRole) -> &dyn ModelClient {
@@ -283,6 +292,7 @@ impl Models {
             .copied()
             .unwrap_or_else(|| call.default_role());
         let client = self.client(role);
+        let model = self.configured_model(role);
         let mut request = ModelRequest {
             role,
             instructions: request.instructions,
@@ -294,8 +304,8 @@ impl Models {
         };
         let mut retries = Retries::new(self.budget);
 
-        let reply = retries.complete(client, &request).await?;
-        meter.add(self.model_name(role), &reply);
+        let reply = retries.complete(client, &model, &request).await?;
+        meter.add(model.name.clone(), &reply);
         let reply = reply.text;
         let violation = match read(&reply, &request.schema) {
             Ok(value) => return Ok(value),
@@ -316,8 +326,8 @@ impl Models {
                  reply, corrected."
             ),
         });
-        let reply = retries.complete(client, &request).await?;
-        meter.add(self.model_name(role), &reply);
+        let reply = retries.complete(client, &model, &request).await?;
+        meter.add(model.name, &reply);
         read(&reply.text, &request.schema)
             .map_err(|violation| ModelError::InvalidReply { violation })
     }
@@ -377,10 +387,13 @@ impl Retries {
     async fn complete(
         &mut self,
         client: &dyn ModelClient,
+        model: &Model,
         request: &ModelRequest,
     ) -> Result<ModelReply, ModelError> {
+        let mut number = 1;
         loop {
-            match client.complete(request).await {
+            let call = client.complete(request);
+            match attempt::attempt(Task::Chat, model, number, call).await {
                 Ok(reply) => return Ok(reply),
                 Err(error) => {
                     if !self.again(error.is_transient(), error.retry_after()).await {
@@ -388,6 +401,7 @@ impl Retries {
                     }
                 }
             }
+            number += 1;
         }
     }
 }

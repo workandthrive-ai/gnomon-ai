@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gnomon::api::{self, ApiError};
+use gnomon::api::{self, ApiError, Surface};
 use gnomon::callback::{DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH};
 use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
@@ -259,7 +259,8 @@ async fn execute(
             scope,
             user,
         } => inner.store.as_worker(tenant, scope, user.as_deref()),
-    };
+    }
+    .on_surface(Surface::Python);
     api::call(&inner.pipeline, &caller, operation, request).await
 }
 

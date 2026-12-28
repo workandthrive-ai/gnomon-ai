@@ -34,6 +34,7 @@
 pub mod api;
 pub mod auth;
 pub mod callback;
+mod child_span;
 pub mod config;
 mod connect;
 mod edge;
@@ -51,6 +52,7 @@ mod search;
 mod stage;
 mod store;
 mod summary;
+pub mod telemetry;
 mod tokens;
 mod transaction;
 

@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use futures_util::FutureExt;
-use gnomon::api::{self, ApiError, DeadlineClass, ErrorCode, Operation};
+use gnomon::api::{self, ApiError, DeadlineClass, ErrorCode, Operation, Surface};
 use gnomon::auth::{AuthError, Route, Verified, Verifier};
 use gnomon::config::{Config, ConfigError, McpConfig, ServerConfig, WorkerConfig};
 use gnomon::pipeline::{Callbacks, Pipeline, Roles};
@@ -23,6 +23,7 @@ use crate::cap::CallCap;
 use crate::health::{DatabaseState, Readiness, ReadyCache};
 use crate::limits::{Identity, Permit, RateLimiter, TenantCalls, Unlimited, Verdict};
 use crate::problem::Problem;
+use crate::telemetry::CallerTrace;
 
 /// The server's state, built once at start.
 pub struct App {
@@ -187,6 +188,8 @@ impl App {
     /// fills a left-out one with the token's (ADR-0005), builds the caller
     /// and runs `handler` as that caller. A queue route runs as the worker
     /// its token describes, and every other route as the user (ADR-0018).
+    /// `trace` is where the request's `traceparent` puts the span of the call.
+    /// The gate applies it only to what `handler` runs.
     ///
     /// A call whose token is missing or refused never has its body read, and
     /// neither does one the rate limiter refuses.
@@ -205,34 +208,45 @@ impl App {
         token: Token<'_>,
         handler: &H,
         body: Body,
+        trace: CallerTrace,
     ) -> Result<H::Output, Problem> {
         let operation = handler.operation();
-        let call = self.pass(route, token, handler, body);
-        match operation.deadline {
-            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => call.await,
+        // When the deadline falls, or `None` for a call with none.
+        let cut_off = match operation.deadline {
+            DeadlineClass::ExemptOwnDeadline | DeadlineClass::ExemptForNow => None,
             // `Bounded`. `DeadlineClass` is non-exhaustive, and a class this
-            // gate does not name is bounded too.
-            _ => match tokio::time::timeout(self.request_deadline, call).await {
-                Ok(done) => done,
-                Err(_) => {
-                    tracing::warn!(
-                        operation = operation.name,
-                        deadline = ?self.request_deadline,
-                        "a call ended at the request deadline"
-                    );
-                    Err(deadline_passed(self.request_deadline))
-                }
-            },
+            // gate does not name is bounded too. A deadline past the clock's
+            // end never falls.
+            _ => tokio::time::Instant::now().checked_add(self.request_deadline),
+        };
+        let call = self.pass(route, token, handler, body, trace, cut_off);
+        let Some(at) = cut_off else {
+            return call.await;
+        };
+        match tokio::time::timeout_at(at, call).await {
+            Ok(done) => done,
+            Err(_) => {
+                tracing::warn!(
+                    operation = operation.name,
+                    deadline = ?self.request_deadline,
+                    "a call ended at the request deadline"
+                );
+                Err(deadline_passed(self.request_deadline))
+            }
         }
     }
 
-    /// The steps of the gate, with no deadline of the request's.
+    /// The steps of the gate, with no deadline of the request's. `cut_off`
+    /// is when [`invoke`](Self::invoke) drops them, which the span of the
+    /// call is told (ADR-0051).
     async fn pass<H: Handler>(
         &self,
         route: Route,
         token: Token<'_>,
         handler: &H,
         body: Body,
+        trace: CallerTrace,
+        cut_off: Option<tokio::time::Instant>,
     ) -> Result<H::Output, Problem> {
         let operation = handler.operation();
         let name = operation.name;
@@ -254,6 +268,9 @@ impl App {
             .call_tenant(named)
             .map_err(|error| refusal(error, route, Some(name)))?;
         api::fill_tenant(&mut body, tenant);
+        // The Tenant at the issuer's `tenant_claim`, which the Store does not
+        // know, for the call's span.
+        let claimed = verified.tenant();
         let caller = match route {
             Route::Queue => self.store.as_worker_with_claims(verified.into_claims()),
             Route::Api | Route::Mcp => self.store.as_user(verified.into_claims()),
@@ -263,14 +280,23 @@ impl App {
             // logged, as a token not for its route is.
             _ => return Err(refusal(AuthError::NotForRoute, route, Some(name))),
         };
+        // The Surface the Operation's span names. `gnomon mcp` over standard
+        // input and output takes the MCP route too.
+        let mut caller = caller.with_claimed_tenant(claimed).on_surface(match route {
+            Route::Mcp => Surface::Mcp,
+            _ => Surface::Http,
+        });
+        if let Some(at) = cut_off {
+            caller = caller.cut_off_at(at.into_std());
+        }
         // A panic in the call ends this call and no other. MCP runs a tool
         // in a task of rmcp's own, where no layer of the router sees a
         // panic and the request would never be answered.
-        match AssertUnwindSafe(handler.run(self, &caller, body))
-            .catch_unwind()
-            .await
-        {
-            Ok(result) => result.map_err(Problem::from),
+        // The Operation opens its span once this is polled, in the caller's
+        // trace.
+        let run = trace.around(async { handler.run(self, &caller, body).await });
+        match AssertUnwindSafe(run).catch_unwind().await {
+            Ok(result) => result.map_err(|error| Problem::of_failed(error, Some(name))),
             Err(_panic) => Err(Problem::from_panic()),
         }
     }
