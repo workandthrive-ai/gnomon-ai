@@ -43,28 +43,41 @@ use tracing::Span;
 
 use crate::api::span;
 
-/// A span with no value yet for what its end sets. Its name and target are
-/// fixed where it is written, so this is a macro, not a function.
+/// A span with no value yet for what its end sets, or none in what
+/// [`untraced`] runs. Its name and target are fixed where it is written, so
+/// this is a macro, not a function.
 macro_rules! child_span {
     (target: $target:literal, $name:expr) => {
-        ::tracing::info_span!(
-            target: $target,
-            $name,
-            outcome = ::tracing::field::Empty,
-            duration = ::tracing::field::Empty,
-        )
+        $crate::child_span::child_span!(@ $target, $name)
     };
     (target: $target:literal, parent: $parent:expr, $name:expr) => {
-        ::tracing::info_span!(
-            target: $target,
-            parent: $parent,
-            $name,
-            outcome = ::tracing::field::Empty,
-            duration = ::tracing::field::Empty,
-        )
+        $crate::child_span::child_span!(@ $target, $name, parent: $parent)
+    };
+    (@ $target:literal, $name:expr $(, parent: $parent:expr)?) => {
+        if $crate::child_span::is_untraced() {
+            ::tracing::Span::none()
+        } else {
+            ::tracing::info_span!(
+                target: $target,
+                $(parent: $parent,)?
+                $name,
+                outcome = ::tracing::field::Empty,
+                duration = ::tracing::field::Empty,
+            )
+        }
     };
 }
 pub(crate) use child_span;
+
+tokio::task_local! {
+    /// Set in what [`untraced`] runs. A task-local starts no task (ADR-0016).
+    static UNTRACED: ();
+}
+
+/// Whether [`untraced`] runs the caller.
+pub(crate) fn is_untraced() -> bool {
+    UNTRACED.try_with(|()| ()).is_ok()
+}
 
 /// A span that is open. Dropping it before [`end`](Self::end) ends it with
 /// the outcome of one that never answered.
@@ -124,11 +137,14 @@ pub(crate) async fn within<T>(
     answer
 }
 
-/// Runs `call` with no span or event of its own.
+/// Runs `call`, whose [`child_span`]s are none.
+///
+/// It does not set a subscriber that takes nothing. In a process with one
+/// subscriber, tracing asks the current one about a callsite the first time
+/// it is reached and keeps the answer, so a span first reached in `call`
+/// would be off everywhere until the process ends.
 pub(crate) async fn untraced<T>(call: impl Future<Output = T>) -> T {
-    use tracing::instrument::WithSubscriber;
-
-    call.with_subscriber(tracing::Dispatch::none()).await
+    UNTRACED.scope((), call).await
 }
 
 /// The outcome of a Store call or of a Pipeline operation that answered with

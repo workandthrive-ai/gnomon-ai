@@ -570,6 +570,33 @@ async fn an_idle_poll_of_the_queue_opens_no_span() {
     assert_eq!(tree(&spans), [], "{spans:#?}");
 }
 
+/// A server's worker polls before any call comes in. tracing asks a callsite
+/// once, the first time it is reached, whether anything takes its spans, so
+/// this test makes the poll the first thing its process does.
+#[tokio::test]
+async fn a_poll_before_any_call_leaves_the_calls_after_it_their_spans() {
+    spans::take();
+    let db = TestDb::migrated().await;
+    let store = store(&db).await;
+    let tenant = db.default_tenant().await;
+    let worker = store.as_worker(tenant, Scope::new("support"), None);
+    let idle = api::call(&pipeline(), &worker, api::RUN_QUEUE, json!({})).await;
+    assert_eq!(idle.unwrap()["stopped"], "empty");
+    assert_eq!(tree(&spans::take()), [("run_queue", None)]);
+
+    let caller = user(&store, &tenant.to_string());
+    let request = json!({ "query": "Ada Babbage" });
+    api::call(&pipeline(), &caller, api::CONTEXT, request)
+        .await
+        .unwrap();
+
+    let spans = spans::take();
+    assert_eq!(outcomes(&spans, "store.transaction"), ["ok"]);
+    let due = api::call(&pipeline(), &worker, api::COUNT_DUE, json!({})).await;
+    due.unwrap();
+    assert_eq!(outcomes(&spans::take(), "store.count_due"), ["ok"]);
+}
+
 #[tokio::test]
 async fn what_a_poll_of_the_queue_claims_has_its_spans() {
     let (_db, store, tenant) = told().await;
