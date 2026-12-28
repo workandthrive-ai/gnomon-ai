@@ -27,10 +27,10 @@ An agent's memory is fed by Conversations, and until now an Episode was free tex
 
 ## Consequences
 
-None of this is built yet.
+Every Kind ranking by default, and a child Kind taking the nearest setting above it, are built. The speaker, the Conversation and the evidence mark are not built yet.
 
 - A note cannot end or correct what a person said over the same Valid time on a Kind that ranks. The statement is held, and takes effect if the person's Episode is erased or retracted (ADR-0007). Ranking protects only the same Node or Edge, so a note can still add a second Edge beside the person's.
-- Equal Authority gives the order that latest-wins gives, so a consumer that never sets Authority sees no change. One that set it on a Kind that did not rank will see it take effect. No release is tagged.
+- Equal Authority chooses values as latest-wins does, so a consumer that never sets Authority sees no change in them. Statements of a bound, made with `state_bound` and `state_edge_bound`, can differ when Episodes are recorded out of Reference-time order. The Pipeline makes them too, when an Episode repeats an Edge with a different bound. Ranked merge takes the statement with the later Reference time first, where latest-wins takes the one recorded later. Ranked merge can also hold a group of statements whole because it lost one of its bounds, which latest-wins does not (ADR-0007). A consumer that set Authority on a Kind that did not rank will see it take effect. No release is tagged.
 - Only the Rust crate and SQL can set a Kind to latest-wins. The Python and TypeScript adapters cannot make that exception until it is exposed to them.
 - A queued or retried stage gets the same background as a waiting call for an Episode with a Conversation, because the Store holds what the stage record does not (ADR-0011).
 - An Episode is immutable, so reusing its ID with another speaker, Conversation or evidence mark is refused like any other difference.

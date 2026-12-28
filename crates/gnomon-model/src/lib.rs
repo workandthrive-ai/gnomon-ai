@@ -10,7 +10,9 @@
 //! sequence, and every transaction has committed. A read "after `k`
 //! transactions" sees the first `k`.
 //!
-//! A Kind's merge rule can change partway through the sequence. Each
+//! A Kind ranks unless it is set to latest-wins (ADR-0034), and its merge rule
+//! can change partway through the sequence. The model has one Kind for all its
+//! Nodes, so it does not state how a child Kind takes a setting. Each
 //! Contribution and each bound statement records the rule in force when its
 //! transaction stored it, and the merge reads only those recorded rules
 //! (ADR-0055).
@@ -54,11 +56,11 @@ impl ValidTime {
 }
 
 /// A merge rule (ADR-0007, ADR-0055). Ranked merge orders by Authority
-/// first; latest-wins does not. The SQL calls latest-wins `recency`.
+/// first; latest-wins does not. A Kind nobody set ranks (ADR-0034).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rule {
-    #[default]
     LatestWins,
+    #[default]
     Ranked,
 }
 

@@ -19,7 +19,7 @@ jobs of CI do ([What CI runs](ci.md)).
   tests here.
 - `crates/gnomon-model/tests/properties.rs` holds the property tests.
 
-Each of T1 to T8 and T1b takes 5,000 generated cases, on a new random seed each run.
+Each of T1 to T9 and T1b takes 5,000 generated cases, on a new random seed each run.
 `GNOMON_MODEL_CASES` sets that number. Run a long search with `cargo test`, because nextest ends a
 test after 180 s. A change to the merge or to a bound statement's rule is searched at 100,000 cases
 before it merges (#630):
@@ -37,9 +37,9 @@ is kept by writing it as a named test in `tests/model.rs`.
 ## What the properties claim
 
 Each compares reads of the model at every known-at instant, valid-at day and Node of a case. The
-doc comment on each function in `properties.rs` is its exact statement. A case starts under one
-merge rule and can change it partway (ADR-0055). Each Contribution and bound statement records the
-rule in force when it was stored. At each day the rule of the latest recorded Contribution in effect
+doc comment on each function in `properties.rs` is its exact statement. A case starts under ranked
+merge, the default (ADR-0034), or under latest-wins, and can change the rule partway (ADR-0055).
+Each Contribution and bound statement records the rule in force when it was stored. At each day the rule of the latest recorded Contribution in effect
 orders the values there, and each bound statement is judged under its own rule.
 
 - **T1** (`t1_retract_episode_reads_as_erasure`). From its Recorded time on, Episode Retraction
@@ -79,6 +79,11 @@ orders the values there, and each bound statement is judged under its own rule.
   Episode. A real statement that counts gives the bound instead, and with no supplier left the
   Contribution has the bound it would have with its borrowed statements left out, so the borrowed
   bound is unstated.
+- **T9** (`t9_equal_authority_reads_as_latest_wins_where_no_bound_is_stated`). Where every Episode
+  has one Authority and no sequence changes the rule or states a bound, by a statement or by a
+  repeat, a Kind nobody set gives the reads a latest-wins Kind gives (ADR-0034). A stated bound is
+  left out because ranked merge orders it by Reference time and latest-wins by Recorded time alone
+  (ADR-0007).
 
 Four more tests assert that proptest finds a counter-example to T1b with fewer hypotheses:
 `never_existed_without_hypotheses_is_found_false`,
@@ -142,7 +147,9 @@ cargo nextest run -p gnomon --test erase_oracle
 ```
 
 The test needs Docker, as the other database suites do ([Running the database suites](running.md)).
-It calls the model in process, through `mod oracle`.
+It calls the model in process, through `mod oracle`. A case that starts under ranked merge leaves
+its Kinds with no setting, so the database's default is compared with the model's (ADR-0034). The
+cases share a database, so each first deletes the settings an earlier case made.
 
 The extended cases add Ends of validity, Episode Retractions, merge rule changes in both directions,
 bound statements, writes to the Edges, repeats of an Edge's Version, Retractions of a Version of

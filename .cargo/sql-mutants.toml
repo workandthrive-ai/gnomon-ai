@@ -3842,7 +3842,7 @@ function = "gnomon.set_merge_rule"
 operator = "drop term"
 original = "m.tenant_id = p_tenant_id"
 replacement = "true"
-reason = "Equivalent: set_merge_rule has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind_merge repeats the predicate at both of its reads."
+reason = "Equivalent: set_merge_rule has refused a Tenant other than the caller's before this, and row-level security on gnomon.kind_merge repeats the predicate."
 
 [[accepted]]
 function = "gnomon.kind_merge_rule"

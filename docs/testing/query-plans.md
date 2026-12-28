@@ -57,6 +57,10 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   through `episode_retraction_pkey`, each touching at most 6 blocks, with nested loops on and off,
   beside the 10,000 Retractions of other Nodes and Edges above, each with a retracted Episode
   behind it.
+- `crates/gnomon/tests/query_plans.rs` also shows that `gnomon.kind_merge_rule`, which every write
+  calls, reads the latest rule change of each Kind of the lineage by one keyed probe (#557), with
+  nested loops on and off, where two Kinds of the lineage have 1,000 changes each and 4,000 other
+  Kinds have one.
 - `crates/gnomon/tests/query_plans.rs` also shows that a write finds the bounds it supplies (#626) by
   keyed probes: the Node's bound statements through `bound_statement_versioned` and the Episode
   Retractions of their Episodes through `episode_retraction_pkey`, each touching at most 6 blocks,

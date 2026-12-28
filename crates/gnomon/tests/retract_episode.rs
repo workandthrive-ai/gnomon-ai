@@ -1958,10 +1958,11 @@ async fn retract_episode_recomputes_only_what_its_episode_shaped() {
     // The Node the retracted Episode shaped is recomputed under the new
     // rule; the one it never touched keeps its Version.
     let w = World::new().await;
+    w.set_rule("account", MergeRule::LatestWins).await;
     let higher = w.episode(at(2024, 1, 1), Some(5)).await;
     let later = w.episode(at(2024, 3, 1), Some(0)).await;
     let retracted = w.episode(at(2024, 2, 1), Some(0)).await;
-    // Under recency the later Episode's gold wins over silver on each.
+    // Under latest-wins the later Episode's gold wins over silver on each.
     let stale = async || {
         let node = w.account(higher, ValidTime::UNKNOWN, "silver").await;
         w.write(node, later, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
@@ -2662,7 +2663,7 @@ async fn the_required_property_refusal_follows_the_rule_the_write_records(on_edg
         .await
         .unwrap();
 
-    w.set_rule(kind, MergeRule::Recency).await;
+    w.set_rule(kind, MergeRule::LatestWins).await;
     let later = w.episode(at(2024, 10, 1), Some(0)).await;
     let m = invalid(w.try_write_to(s, later, first_half(), ended).await);
     refuses_the_required(&m, required);

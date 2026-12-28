@@ -28,11 +28,12 @@
 -- must already be able to SET ROLE to an existing `gnomon_definer`, so that
 -- it can create the role and hand it the function.
 --
--- Ranked merge and Authority. A Kind can turn ranked merge on. A Node of a
--- Kind that ranks has its Versions' values chosen by Authority, then
--- Reference time, then Recorded time (ADR-0007). Without ranked merge the
--- order is Reference time, then Recorded time. Authority is an integer the
--- consumer gives an Episode, and an Episode with none ranks as 0.
+-- Ranked merge and Authority. Every Kind ranks by default (ADR-0034), and a
+-- Kind can be set to latest-wins. A Node of a Kind that ranks has its
+-- Versions' values chosen by Authority, then Reference time, then Recorded
+-- time (ADR-0007). On a latest-wins Kind the order is Reference time, then
+-- Recorded time. Authority is an integer the consumer gives an Episode, and an
+-- Episode with none ranks as 0.
 --
 -- Authority decides only between Contributions whose Valid times overlap.
 -- The merge cuts a Node's Valid time into segments at every Contribution
@@ -48,13 +49,12 @@
 -- statement is never deleted: it stays held, and takes effect if the
 -- higher-Authority Episode is erased.
 --
--- The rule is a property of a Kind. A child Kind inherits its ancestors'
--- rule: it ranks if it or any ancestor does, so a child Kind may turn ranked
--- merge on and may not turn it off while an ancestor ranks. Each change of a
--- Kind's own rule is a new row of `gnomon.kind_merge`, the latest of which
--- holds, so no row is updated. Only `gnomon.set_merge_rule` writes it, a
--- SECURITY DEFINER function like Kind registration (ADR-0009), granted to no
--- caller role.
+-- The rule is a property of a Kind. A Kind with no setting of its own takes
+-- the nearest one above it, and ranks where there is none, so a child Kind may
+-- set either rule whatever its ancestors hold. Each change of a Kind's own
+-- rule is a new row of `gnomon.kind_merge`, the latest of which holds, so no
+-- row is updated. Only `gnomon.set_merge_rule` writes it, a SECURITY DEFINER
+-- function like Kind registration (ADR-0009), granted to no caller role.
 --
 -- Each Contribution and each bound statement records the rule its Kind had
 -- when it was written, and the merge reads those rows, not the Kind
@@ -102,7 +102,7 @@
 -- registration finds no registered parent of that name, and no Edge Kind
 -- can name one as an endpoint, because neither is a Node Kind. The
 -- merge-rule setter finds no registered Kind of either name either, so both
--- keep the recency rule.
+-- always rank.
 
 -- The root Kinds every Ontology has. Node Kinds search the name and Aliases
 -- by default and Edge Kinds the Sentence (ADR-0002, ADR-0010); child Kinds
@@ -765,38 +765,48 @@ create function gnomon.node_builtin_rules()
       ('aliases', 'strict $.type() == "array" && !exists($[*] ? (@.type() != "string"))'::jsonpath)
   $$;
 
--- The merge rule a Kind has: `ranked` if it or any ancestor ranks, else
--- `recency`. A root Kind, a Kind the Tenant has not registered and a Kind
--- nobody changed use `recency`.
+-- The merge rule a Kind has: the nearest own setting, the Kind's first and
+-- then up its ancestors', and `ranked` where there is none (ADR-0034). Root
+-- and reserved Kinds have no setting of their own, so they rank, as does a
+-- Kind the Tenant has not registered.
+--
+-- Every write calls this, so it reads the latest change of each Kind of the
+-- lineage by key, not each change there has been.
 create function gnomon.kind_merge_rule(p_tenant_id uuid, p_kind text)
   returns text
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select case when exists (
-      select from gnomon.kind k
-      cross join lateral unnest(k.ancestors || k.name) a(name)
-      where k.tenant_id = p_tenant_id and k.name = p_kind
-        and (select m.merge_rule from gnomon.kind_merge m
-              where m.tenant_id = k.tenant_id and m.kind = a.name
-              order by m.id desc limit 1) = 'ranked'
-    ) then 'ranked' else 'recency' end
+    select coalesce(
+      (select own.merge_rule
+         from gnomon.kind k
+         -- The ancestors run from the root down, so the Kind itself is last.
+         cross join lateral unnest(k.ancestors || k.name) with ordinality a(name, depth)
+         cross join lateral (
+           select m.merge_rule from gnomon.kind_merge m
+           where m.tenant_id = k.tenant_id and m.kind = a.name
+           order by m.id desc
+           limit 1
+         ) own
+         where k.tenant_id = p_tenant_id and k.name = p_kind
+         order by a.depth desc
+         limit 1),
+      'ranked')
   $$;
 
--- Sets a Kind's own merge rule, `recency` or `ranked`. It applies to later
--- writes only. A Kind below a Kind that ranks cannot turn ranked merge off,
--- and a root Kind has no rule of its own to set.
+-- Sets a Kind's own merge rule, `latest_wins` or `ranked`, whatever its
+-- ancestors hold. It applies to later writes only. A root Kind has no rule of
+-- its own to set.
 --
 -- This is a definer function, owned by gnomon_definer, so that callers need
 -- no write grant on `kind_merge`. It refuses any Tenant but the caller's, and
--- RLS checks the Tenant again on the row it writes. Setting the rule a Kind
--- already has changes nothing.
+-- RLS checks the Tenant again on the row it writes. Setting a Kind's own rule
+-- again changes nothing. A rule it only inherits is recorded as its own, so a
+-- later change above it does not reach it.
 create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text)
   returns void
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
-    v_ancestors text[];
-    v_blocker text;
     v_own text;
   begin
     perform gnomon.require_read_committed();
@@ -804,43 +814,27 @@ create function gnomon.set_merge_rule(p_tenant_id uuid, p_kind text, p_rule text
       raise exception using errcode = 'insufficient_privilege',
         message = 'setting a merge rule may set it only in the caller''s own Tenant';
     end if;
-    -- Rule changes of a Tenant serialise, so a parent turning ranked on and a
-    -- child turning it off cannot both pass their checks.
+    -- Rule changes of a Tenant serialise, so a call that finds the rule already
+    -- set and writes nothing cannot miss a change that is about to commit.
     perform pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('gnomon.set_merge_rule/' || p_tenant_id::text, 0));
-    if p_rule is null or p_rule not in ('recency', 'ranked') then
+    if p_rule is null or p_rule not in ('latest_wins', 'ranked') then
       raise exception using errcode = '9GK01',
-        message = 'a merge rule is recency or ranked';
+        message = 'a merge rule is latest_wins or ranked';
     end if;
     if exists (select from gnomon.root_kinds() r where r.name = p_kind) then
       raise exception using errcode = '9GK01',
         message = format('"%s" is a root Kind, which has no merge rule of its own; register a Kind', p_kind);
     end if;
-    select k.ancestors into v_ancestors
-      from gnomon.kind k where k.tenant_id = p_tenant_id and k.name = p_kind;
-    if not found then
+    if not exists (select from gnomon.kind k where k.tenant_id = p_tenant_id and k.name = p_kind) then
       raise exception using errcode = '9GK01',
         message = format('Kind "%s" is not registered', p_kind);
-    end if;
-    if p_rule = 'recency' then
-      select a.name into v_blocker
-        from unnest(v_ancestors) a(name)
-        where (select m.merge_rule from gnomon.kind_merge m
-                where m.tenant_id = p_tenant_id and m.kind = a.name
-                order by m.id desc limit 1) = 'ranked'
-        limit 1;
-      if v_blocker is not null then
-        raise exception using errcode = '9GK01',
-          message = format(
-            'Kind "%s" cannot turn ranked merge off: its ancestor "%s" ranks, and a child Kind '
-            'may turn ranked merge on but not off', p_kind, v_blocker);
-      end if;
     end if;
     select m.merge_rule into v_own
       from gnomon.kind_merge m
       where m.tenant_id = p_tenant_id and m.kind = p_kind
       order by m.id desc limit 1;
-    if coalesce(v_own, 'recency') = p_rule then
+    if v_own = p_rule then
       return;
     end if;
     insert into gnomon.kind_merge (tenant_id, kind, merge_rule) values (p_tenant_id, p_kind, p_rule);

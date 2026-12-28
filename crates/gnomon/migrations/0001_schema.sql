@@ -596,9 +596,9 @@ create policy kind_rule_tenant_register on gnomon.kind_rule
 -- -infinity at the start and infinity at the end.
 create type gnomon.time_precision as enum ('unknown', 'year', 'month', 'day', 'instant');
 
--- The rule that chose a Version's values (ADR-0007). `recency` orders by
+-- The rule that chose a Version's values (ADR-0007). `latest_wins` orders by
 -- Reference time, then Recorded time.
-create type gnomon.merge_rule as enum ('recency', 'ranked');
+create type gnomon.merge_rule as enum ('latest_wins', 'ranked');
 
 
 -- A Node: a stable identity of a Kind, in one Scope. What is known about it
@@ -951,7 +951,7 @@ create table gnomon.kind_merge (
   tenant_id uuid not null,
   id bigint generated always as identity,
   kind text not null,
-  merge_rule text not null check (merge_rule in ('recency', 'ranked')),
+  merge_rule text not null check (merge_rule in ('latest_wins', 'ranked')),
   set_at timestamptz not null default transaction_timestamp(),
   primary key (tenant_id, id),
   foreign key (tenant_id, kind) references gnomon.kind (tenant_id, name)

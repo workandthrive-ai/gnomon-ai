@@ -256,7 +256,7 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
                        valid_to_precision, episode_reference_time, episode_recorded_at,
                        statement_id, merge_rule)
                      values ($1, 'support', $3, $2, 'name', '{value}', '2024-01-01', 'day',
-                       '{valid_to}', 'day', {episode}, $4, 'recency')"
+                       '{valid_to}', 'day', {episode}, $4, 'latest_wins')"
                 ),
                 &[
                     (&t1, Type::UUID),
@@ -298,7 +298,7 @@ async fn as_the_writer_role_inserting_a_row_no_write_function_makes_is_refused()
             "insert into gnomon.bound_statement (tenant_id, scope, {versioned}, episode_id,
                contribution_id, side, bound_at, bound_precision, episode_reference_time,
                episode_recorded_at, merge_rule)
-             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode}, 'recency')"
+             values ($1, 'support', $3, $2, $4, 'to', '{at}', 'day', {episode}, 'latest_wins')"
         )
     };
     let tx = as_writer(&mut client, &claims).await;

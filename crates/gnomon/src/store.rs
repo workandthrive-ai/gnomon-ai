@@ -420,11 +420,14 @@ impl Caller<'_> {
         single!(self, kind.tenant, tx => tx.register_kind(kind))
     }
 
-    /// Sets a Kind's own merge rule. Ranked merge orders a Node's values by
-    /// Authority, then Reference time, then Recorded time (ADR-0007). A
-    /// Kind below a Kind that ranks inherits the rule, and cannot turn it
-    /// off: the call fails with [`Error::InvalidKind`]. A change applies to
-    /// later writes only. It changes no existing Version.
+    /// Sets a Kind's own merge rule. Every Kind ranks until it is set to
+    /// latest-wins, and ranked merge orders a Node's values by Authority, then
+    /// Reference time, then Recorded time (ADR-0007, ADR-0034). A Kind with
+    /// no setting of its own takes the nearest one above it, and a child Kind
+    /// may set either rule whatever its ancestors hold. A change applies to
+    /// later writes only. It changes no existing Version. A root Kind, a
+    /// reserved Kind and an unregistered name have no rule to set: the call
+    /// fails with [`Error::InvalidKind`].
     ///
     /// The deployment decides who may set it: without its EXECUTE grant on
     /// `gnomon.set_merge_rule`, the call fails with [`Error::Forbidden`].
@@ -437,8 +440,8 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.set_merge_rule(kind, rule))
     }
 
-    /// The merge rule a Kind has in the Tenant's Ontology: ranked if it or
-    /// any ancestor ranks, else recency.
+    /// The merge rule a Kind has in the Tenant's Ontology: its own setting,
+    /// else the nearest one above it, else ranked.
     pub async fn merge_rule(
         &self,
         tenant: impl Into<Option<TenantId>>,

@@ -10,8 +10,8 @@ mod support;
 
 use gnomon::{
     AsOf, Bound, BoundChange, BoundSide, BoundStatement, EdgeId, EdgeVersion, EndOfValidity,
-    EpisodeId, NewEdge, NewEpisode, NewNode, NodeId, NodeVersion, Patch, Precision, ROOT_EDGE_KIND,
-    ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime,
+    EpisodeId, KindOf, MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NodeId, NodeVersion,
+    Patch, Precision, ROOT_EDGE_KIND, ROOT_NODE_KIND, Scope, Store, TenantId, ValidTime,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
@@ -68,13 +68,43 @@ impl World {
 
     /// A Node named `name` over `valid_time`, written by a fresh Episode.
     async fn node(&self, name: &str, valid_time: ValidTime) -> (NodeId, gnomon::WriteOutcome) {
+        self.node_of(ROOT_NODE_KIND, name, valid_time).await
+    }
+
+    /// Registers the Node Kind `vendor`, set to latest-wins.
+    async fn latest_wins_kind(&self) {
+        self.db.grant_kind_registration("gnomon_worker").await;
+        self.caller()
+            .register_kind(&NewKind {
+                tenant: Some(self.tenant),
+                name: "vendor".into(),
+                of: KindOf::Node,
+                parent: None,
+                properties: json!({ "type": "object", "properties": {} }),
+                search: vec![],
+            })
+            .await
+            .unwrap();
+        self.caller()
+            .set_merge_rule(self.tenant, "vendor", MergeRule::LatestWins)
+            .await
+            .unwrap();
+    }
+
+    /// As [`World::node`], of Kind `kind`.
+    async fn node_of(
+        &self,
+        kind: &str,
+        name: &str,
+        valid_time: ValidTime,
+    ) -> (NodeId, gnomon::WriteOutcome) {
         let ep = self.episode(at(2024, 1, 1, 0)).await;
         self.caller()
             .create_node(
                 &NewNode {
                     tenant: Some(self.tenant),
                     scope: Scope::new(SCOPE),
-                    kind: ROOT_NODE_KIND.to_owned(),
+                    kind: kind.to_owned(),
                 },
                 &Patch::new(ep, valid_time, values(json!({ "name": name }))),
             )
@@ -1199,11 +1229,13 @@ async fn bounds_stated_earlier_in_the_transaction_or_before_an_unrelated_retract
         .await;
     assert_eq!(back.change, BoundChange::Correction);
 
-    // Under recency merge the statement recorded last gives the bound,
+    // Under latest-wins merge the statement recorded last gives the bound,
     // whatever its Episode's Reference time, so the end the other one named
     // is a change.
+    w.latest_wins_kind().await;
     let (node, first) = w
-        .node(
+        .node_of(
+            "vendor",
             "Hooli",
             ValidTime::between(at(2024, 1, 1, 0), at(2024, 4, 1, 0)),
         )
