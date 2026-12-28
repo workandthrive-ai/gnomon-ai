@@ -773,11 +773,11 @@ async fn with_the_otlp_feature_a_failed_export_is_logged() {
 async fn what_an_mcp_client_chose_reaches_neither_the_log_nor_a_span() {
     use rmcp::model::{
         CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
-        Implementation, NumberOrString, ProtocolVersion,
+        ErrorCode, Implementation, NumberOrString, ProtocolVersion,
     };
     use rmcp::transport::StreamableHttpClientTransport;
     use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-    use rmcp::{ClientLifecycleMode, ClientServiceExt};
+    use rmcp::{ClientLifecycleMode, ClientServiceExt, ServiceError};
 
     let issuer = TestIssuer::start().await;
     let dir = tempfile::tempdir().unwrap();
@@ -815,10 +815,13 @@ async fn what_an_mcp_client_chose_reaches_neither_the_log_nor_a_span() {
         )
         .await
         .unwrap();
-    client
+    let refused = client
         .call_tool(CallToolRequestParams::new("zq_marker_tool"))
-        .await
-        .expect_err("there is no such tool");
+        .await;
+    assert!(
+        matches!(&refused, Err(ServiceError::McpError(e)) if e.code == ErrorCode::INVALID_PARAMS),
+        "{refused:?}"
+    );
     client
         .notify_cancelled(CancelledNotificationParam::new(
             Some(NumberOrString::Number(99)),
