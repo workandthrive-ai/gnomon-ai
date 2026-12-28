@@ -375,6 +375,12 @@ async fn equal_authority_falls_back_to_reference_time_then_recorded_time_and_non
     w.register("lead", None, json!({ "plan": { "type": "string" } }))
         .await;
     w.set_rule("lead", MergeRule::LatestWins).await.unwrap();
+    // Both Kinds read the same below, so nothing else shows that `lead` does
+    // not rank.
+    assert_eq!(
+        w.caller().merge_rule(w.tenant, "lead").await.unwrap(),
+        MergeRule::LatestWins
+    );
     let from = ValidTime::since(at(2024, 1, 1));
 
     for kind in ["account", "lead"] {

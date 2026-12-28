@@ -305,55 +305,75 @@ impl World {
             .unwrap();
     }
 
-    /// Registers the Node Kind `name` under ranked merge.
-    async fn ranked_node_kind(&self, name: &str) {
+    /// Registers the Kind `name` and sets its merge rule. A root Kind ranks and
+    /// cannot be set, so a test under latest-wins needs a Kind from here. The
+    /// rule is read back, because many tests read the same under both rules
+    /// and would pass on a Kind of the other one.
+    async fn kind_under(&self, name: &str, of: KindOf, properties: Value, rule: MergeRule) {
         self.caller()
             .register_kind(&NewKind {
                 tenant: Some(self.tenant),
                 name: name.into(),
-                of: KindOf::Node,
+                of,
                 parent: None,
-                properties: json!({ "type": "object", "properties": {} }),
+                properties: json!({ "type": "object", "properties": properties }),
                 search: vec![],
             })
             .await
             .unwrap();
         self.caller()
-            .set_merge_rule(self.tenant, name, MergeRule::Ranked)
+            .set_merge_rule(self.tenant, name, rule)
             .await
             .unwrap();
+        let read = self.caller().merge_rule(self.tenant, name).await.unwrap();
+        assert_eq!(read, rule, "{name}");
+    }
+
+    /// Registers the Node Kind `name` under `rule`.
+    async fn node_kind(&self, name: &str, rule: MergeRule) {
+        self.kind_under(name, KindOf::Node, json!({}), rule).await;
+    }
+
+    /// Registers the Edge Kind `name`, between root Nodes, under `rule`.
+    async fn edge_kind(&self, name: &str, rule: MergeRule) {
+        let of = KindOf::Edge {
+            source: vec![ROOT_NODE_KIND.into()],
+            target: vec![ROOT_NODE_KIND.into()],
+        };
+        self.kind_under(name, of, json!({ "verb": { "type": "string" } }), rule)
+            .await;
+    }
+
+    /// Registers the Node Kind `name` under ranked merge.
+    async fn ranked_node_kind(&self, name: &str) {
+        self.node_kind(name, MergeRule::Ranked).await;
     }
 
     /// Registers the Edge Kind `employs`, between root Nodes, under ranked
     /// merge.
     async fn ranked_kind(&self) {
-        self.caller()
-            .register_kind(&NewKind {
-                tenant: Some(self.tenant),
-                name: "employs".into(),
-                of: KindOf::Edge {
-                    source: vec![ROOT_NODE_KIND.into()],
-                    target: vec![ROOT_NODE_KIND.into()],
-                },
-                parent: None,
-                properties: json!({ "type": "object", "properties": { "verb": { "type": "string" } } }),
-                search: vec![],
-            })
-            .await
-            .unwrap();
-        self.caller()
-            .set_merge_rule(self.tenant, "employs", MergeRule::Ranked)
-            .await
-            .unwrap();
+        self.edge_kind("employs", MergeRule::Ranked).await;
     }
 
     /// As [`World::ranked_kind`], with `employs` set to latest-wins.
     async fn latest_wins_kind(&self) {
-        self.ranked_kind().await;
-        self.caller()
-            .set_merge_rule(self.tenant, "employs", MergeRule::LatestWins)
-            .await
-            .unwrap();
+        self.edge_kind("employs", MergeRule::LatestWins).await;
+    }
+
+    /// Registers an Edge Kind under each merge rule: `advises` under
+    /// latest-wins and `employs` under ranked merge.
+    async fn edge_kinds_of_both_rules(&self) -> [&'static str; 2] {
+        self.edge_kind("advises", MergeRule::LatestWins).await;
+        self.edge_kind("employs", MergeRule::Ranked).await;
+        ["advises", "employs"]
+    }
+
+    /// Registers a Node Kind under each merge rule: `vendor` under latest-wins
+    /// and `person` under ranked merge.
+    async fn node_kinds_of_both_rules(&self) -> [&'static str; 2] {
+        self.node_kind("vendor", MergeRule::LatestWins).await;
+        self.node_kind("person", MergeRule::Ranked).await;
+        ["vendor", "person"]
     }
 
     /// The Episodes that own a borrowed bound statement, and its side, in the
@@ -2520,54 +2540,70 @@ impl World {
 
 /// While every Episode stands, a Correction that borrows reads and lists as one
 /// that states the Version's Valid time itself, and it leaves another period of
-/// the Edge as it was.
+/// the Edge as it was. Under latest-wins that is so whichever Authority is
+/// higher: ranked merge would hold the Correction in the case where the
+/// Version's Episode has the higher one.
 #[tokio::test]
 async fn while_every_episode_stands_a_borrowing_correction_reads_as_a_copy() {
-    let w = World::new().await;
-    let (e1, e2, e3, e4) = (
-        w.episode(2019, 0).await,
-        w.episode(2020, 0).await,
-        w.episode(2021, 0).await,
-        w.episode(2022, 0).await,
-    );
-    let (copied, borrowed) = (
-        w.edge(e1, span(Some(2018), Some(2025))).await,
-        w.edge(e1, span(Some(2018), Some(2025))).await,
-    );
-    for edge in [copied, borrowed] {
-        w.another_stint(edge, e4, 2030).await;
-    }
-    let held = w.read(copied, 2020).await.unwrap();
-    let mut nothing = Map::new();
-    nothing.insert("holds".into(), Value::Null);
-    w.caller()
-        .correct_edge(w.tenant, copied, &Patch::new(e2, held.valid_time, nothing))
-        .await
-        .unwrap();
-    w.correct_both_sides(borrowed, e3, 2020).await;
+    // The merge rule, and the Authority of the Version's Episode and of the
+    // Corrections'.
+    let cases = [
+        (MergeRule::Ranked, 0, 0),
+        (MergeRule::LatestWins, 5, 0),
+        (MergeRule::LatestWins, 0, 5),
+    ];
+    for (rule, stated, correcting) in cases {
+        let case = format!("{rule:?}, {stated} against {correcting}");
+        let w = World::new().await;
+        w.edge_kind("employs", rule).await;
+        let (e1, e2, e3, e4) = (
+            w.episode(2019, stated).await,
+            w.episode(2020, correcting).await,
+            w.episode(2021, correcting).await,
+            w.episode(2022, 0).await,
+        );
+        let (copied, borrowed) = (
+            w.edge_of("employs", e1, span(Some(2018), Some(2025))).await,
+            w.edge_of("employs", e1, span(Some(2018), Some(2025))).await,
+        );
+        for edge in [copied, borrowed] {
+            w.another_stint(edge, e4, 2030).await;
+        }
+        let held = w.read(copied, 2020).await.unwrap();
+        let mut nothing = Map::new();
+        nothing.insert("holds".into(), Value::Null);
+        w.caller()
+            .correct_edge(w.tenant, copied, &Patch::new(e2, held.valid_time, nothing))
+            .await
+            .unwrap();
+        w.correct_both_sides(borrowed, e3, 2020).await;
 
-    for y in YEARS {
-        let (a, b) = (w.read(copied, y).await, w.read(borrowed, y).await);
+        for y in YEARS {
+            let (a, b) = (w.read(copied, y).await, w.read(borrowed, y).await);
+            assert_eq!(
+                a.map(|v| (v.valid_time, v.values, v.uncertain)),
+                b.map(|v| (v.valid_time, v.values, v.uncertain)),
+                "{case}, {y}"
+            );
+        }
+        // The Correction ends where the Version did, so the later stint holds.
+        assert_eq!(w.holds(borrowed, &YEARS).await, [2030], "{case}");
         assert_eq!(
-            a.map(|v| (v.valid_time, v.values, v.uncertain)),
-            b.map(|v| (v.valid_time, v.values, v.uncertain)),
-            "{y}"
+            w.corrections(copied).await,
+            [(e2, span(Some(2018), Some(2025)))],
+            "{case}"
+        );
+        assert_eq!(
+            w.corrections(borrowed).await,
+            [(e3, span(Some(2018), Some(2025)))],
+            "{case}"
+        );
+        assert_eq!(
+            w.borrowed().await,
+            [(e1, "from".to_owned()), (e1, "to".to_owned())],
+            "{case}"
         );
     }
-    // The Correction ends where the Version did, so the later stint holds.
-    assert_eq!(w.holds(borrowed, &YEARS).await, [2030]);
-    assert_eq!(
-        w.corrections(copied).await,
-        [(e2, span(Some(2018), Some(2025)))]
-    );
-    assert_eq!(
-        w.corrections(borrowed).await,
-        [(e3, span(Some(2018), Some(2025)))]
-    );
-    assert_eq!(
-        w.borrowed().await,
-        [(e1, "from".to_owned()), (e1, "to".to_owned())]
-    );
 }
 
 /// The Correction's open stored bounds widen nothing while its suppliers stand,
@@ -4264,8 +4300,7 @@ const UNDOINGS: [[bool; 3]; 4] = [
 #[tokio::test]
 async fn a_later_supplier_of_an_edge_holds_in_every_order_of_undoing() {
     let w = World::new().await;
-    w.ranked_kind().await;
-    for kind in [ROOT_EDGE_KIND, "employs"] {
+    for kind in w.edge_kinds_of_both_rules().await {
         for how in [Again::Statement, Again::Write] {
             for order in ORDERS {
                 for undoing in UNDOINGS {
@@ -4319,8 +4354,7 @@ async fn a_later_supplier_of_an_edge_holds_in_every_order_of_undoing() {
 async fn a_later_supplier_of_a_node_holds_in_every_order_of_undoing() {
     const AT: [i16; 4] = [2018, 2020, 2023, 2026];
     let w = World::new().await;
-    w.ranked_node_kind("person").await;
-    for kind in [ROOT_NODE_KIND, "person"] {
+    for kind in w.node_kinds_of_both_rules().await {
         for how in [Again::Statement, Again::Write] {
             for order in ORDERS {
                 for undoing in UNDOINGS {
@@ -4407,7 +4441,8 @@ impl World {
 }
 
 /// Builds a history with `build`, which gets the Edge Kind and the Node Kind
-/// to use, and undoes its three Episodes in every order. `read` gives what it
+/// to use, both of one merge rule, and undoes its three Episodes in every
+/// order. It does so under latest-wins and then ranked. `read` gives what it
 /// reads as, which must be what `expected` gives for the Episodes that stand,
 /// before the first undoing and after each.
 async fn in_every_order<T, R: PartialEq + std::fmt::Debug>(
@@ -4416,9 +4451,9 @@ async fn in_every_order<T, R: PartialEq + std::fmt::Debug>(
     expected: impl Fn([bool; 3]) -> R,
 ) {
     let w = World::new().await;
-    w.ranked_kind().await;
-    w.ranked_node_kind("person").await;
-    for (edge_kind, node_kind) in [(ROOT_EDGE_KIND, ROOT_NODE_KIND), ("employs", "person")] {
+    let edge_kinds = w.edge_kinds_of_both_rules().await;
+    let node_kinds = w.node_kinds_of_both_rules().await;
+    for (edge_kind, node_kind) in edge_kinds.into_iter().zip(node_kinds) {
         for order in ORDERS {
             for undoing in UNDOINGS {
                 let why = format!("{edge_kind}, {order:?}, erase: {undoing:?}");
