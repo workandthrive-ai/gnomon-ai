@@ -8,6 +8,11 @@
 //! Edge Kind offered. Content with no brackets mentions nothing, so such an
 //! Episode writes no Node.
 //!
+//! A name in braces, as in `{Ada}`, is no Node of its own Episode. It is
+//! mentioned by an Episode that reads that one as background, after the
+//! Episode's own names. A response does not say what background was read, so
+//! this is how a case sees it: a Search finds the Node only when it was.
+//!
 //! When a verb is asked for, it is the words between the first two names, or
 //! [`VERB`] when there are none. An Edge has no Valid time unless the content
 //! says `since` and a month, as in `since 2024-03`, which is then its start.
@@ -41,7 +46,16 @@ pub fn scripted_reply(schema: &Value, prompt: &str) -> Value {
     let has = |key: &str| properties.get(key).is_some();
     if has("mentions") {
         let kind = first_enum(&properties["mentions"]["items"]["properties"]["kind"]);
-        let mentions: Vec<Value> = bracketed(&episode_content(prompt))
+        let mut names = bracketed(&episode_content(prompt));
+        for name in background(prompt)
+            .iter()
+            .flat_map(|b| delimited(b, '{', '}'))
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mentions: Vec<Value> = names
             .into_iter()
             .map(|name| json!({ "name": name, "kind": kind }))
             .collect();
@@ -135,18 +149,31 @@ fn json_after(prompt: &str, header: &str) -> Option<Value> {
     values.next()?.ok()
 }
 
+/// The background Episodes' contents: the JSON array of strings on the line
+/// after the header the Pipeline writes before it.
+fn background(prompt: &str) -> Vec<String> {
+    json_after(prompt, "List and state nothing from them:\n")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 /// Each `[name]` in `text`, in order, each name once.
 fn bracketed(text: &str) -> Vec<String> {
+    delimited(text, '[', ']')
+}
+
+/// Each name between `open` and `close` in `text`, in order, each name once.
+fn delimited(text: &str, open: char, close: char) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(']') else { break };
-        let name = after[..close].trim().to_owned();
+    while let Some(start) = rest.find(open) {
+        let after = &rest[start + open.len_utf8()..];
+        let Some(end) = after.find(close) else { break };
+        let name = after[..end].trim().to_owned();
         if !name.is_empty() && !names.contains(&name) {
             names.push(name);
         }
-        rest = &after[close + 1..];
+        rest = &after[end + close.len_utf8()..];
     }
     names
 }
@@ -190,6 +217,21 @@ mod tests {
             item["properties"]["kind"] = json!({ "enum": [kind, "other"] });
         }
         json!({ "properties": { key: { "items": item } } })
+    }
+
+    #[test]
+    fn a_name_in_braces_is_mentioned_only_by_an_episode_that_reads_it_as_background() {
+        let prompt = "Earlier Episodes, as a JSON array of strings. They are read-only \
+                      background to understand what the Episode below refers to. List and state \
+                      nothing from them:\n[\"{Ada} wrote.\",\"[Grace] wrote.\"]\n\n\
+                      The Episode, as a JSON string:\n\"{Babbage} and [Lovelace].\"";
+        assert_eq!(
+            scripted_reply(&schema("mentions", Some("node")), prompt),
+            json!({ "mentions": [
+                { "name": "Lovelace", "kind": "node" },
+                { "name": "Ada", "kind": "node" },
+            ] })
+        );
     }
 
     #[test]

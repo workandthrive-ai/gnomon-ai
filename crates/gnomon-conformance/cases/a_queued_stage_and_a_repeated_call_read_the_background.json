@@ -1,0 +1,181 @@
+{
+  "name": "a queued stage and a repeated call read the background a waiting call reads",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Anna} asked for a refund.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Please do that today.",
+        "reference_time": "2026-03-01T10:00:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Anna",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "failed": 0,
+          "stopped": "empty",
+          "left_due": {
+            "stages": 0,
+            "maintains": 0
+          }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Anna",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Bruno} asked for a quote.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "conversation": "thread-2"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Please send it.",
+        "reference_time": "2026-03-01T10:00:00Z",
+        "conversation": "thread-2",
+        "wait": false,
+        "episode_id": "0192e5a0-0000-7000-8000-000000000003"
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Bruno",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Please send it.",
+        "reference_time": "2026-03-01T10:00:00Z",
+        "conversation": "thread-2",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000003"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Bruno",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

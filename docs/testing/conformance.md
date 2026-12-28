@@ -114,7 +114,9 @@ A case that asserts on the graph needs every surface to write the same graph, so
 model answers with the rules in `crates/gnomon-conformance/src/script.rs`: a name in square
 brackets in an Episode is a Node of the first Node Kind offered, the first Node gets an Edge to each
 of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary and
-Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A root
+Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A name
+in braces is no Node of its own Episode, and is one of an Episode that reads that Episode as
+background, so a Search shows what was read. A root
 Edge's verb is the words between the first two names, or "knows". The word `again` repeats the first
 Edge each statement is offered, `since 2024-03` starts an Edge in that month, and `no longer` ends
 what the new Edge is compared with. A runner whose surface reaches its model over HTTP, such
