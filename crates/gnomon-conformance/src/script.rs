@@ -13,6 +13,10 @@
 //! Episode's own names. A response does not say what background was read, so
 //! this is how a case sees it: a Search finds the Node only when it was.
 //!
+//! The name `I`, as in `[I]` or `{I}`, is the Speaker the request gives for
+//! the Episode that says it, and stays `I` when the request gives none. So a
+//! Search for a Speaker's name shows whom the model was told said what.
+//!
 //! Content with the words `fails once` fails the first attempt at its graph
 //! stage: the reply that lists its mentions fits no schema, and neither does
 //! the repair. The attempt after that is answered.
@@ -35,6 +39,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The Sentence of every Edge Version.
@@ -77,11 +82,12 @@ pub fn scripted_reply(schema: &Value, prompt: &str) -> Value {
             return json!({});
         }
         let kind = first_enum(&properties["mentions"]["items"]["properties"]["kind"]);
-        let mut names = bracketed(&content);
-        for name in background(prompt)
-            .iter()
-            .flat_map(|b| delimited(b, '{', '}'))
-        {
+        let own = said_by(bracketed(&content), speaker(prompt));
+        let earlier = background(prompt)
+            .into_iter()
+            .flat_map(|b| said_by(delimited(&b.content, '{', '}'), b.speaker));
+        let mut names: Vec<String> = Vec::new();
+        for name in own.into_iter().chain(earlier) {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -180,12 +186,57 @@ fn json_after(prompt: &str, header: &str) -> Option<Value> {
     values.next()?.ok()
 }
 
-/// The background Episodes' contents: the JSON array of strings on the line
-/// after the header the Pipeline writes before it.
-fn background(prompt: &str) -> Vec<String> {
+/// The Speaker of the Episode: the JSON string on the line after the block the
+/// Pipeline writes about it. The block's last words end a line, which no
+/// Episode's JSON string can, so a content that holds them is not read.
+fn speaker(prompt: &str) -> Option<String> {
+    let (_, rest) = prompt.rsplit_once("by one of those words:\n")?;
+    serde_json::from_str(rest.lines().next()?).ok()
+}
+
+/// One background Episode as the Pipeline writes it: its content alone, or
+/// with its Speaker.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Said { speaker: String, content: String },
+    Unsaid(String),
+}
+
+struct Earlier {
+    speaker: Option<String>,
+    content: String,
+}
+
+/// The background Episodes: the JSON array on the line after the header the
+/// Pipeline writes before it.
+fn background(prompt: &str) -> Vec<Earlier> {
     json_after(prompt, "List and state nothing from them:\n")
-        .and_then(|v| serde_json::from_value(v).ok())
+        .and_then(|v| serde_json::from_value::<Vec<Written>>(v).ok())
         .unwrap_or_default()
+        .into_iter()
+        .map(|w| match w {
+            Written::Said { speaker, content } => Earlier {
+                speaker: Some(speaker),
+                content,
+            },
+            Written::Unsaid(content) => Earlier {
+                speaker: None,
+                content,
+            },
+        })
+        .collect()
+}
+
+/// `names` with `I` as `speaker`, when there is one.
+fn said_by(names: Vec<String>, speaker: Option<String>) -> Vec<String> {
+    names
+        .into_iter()
+        .map(|name| match &speaker {
+            Some(speaker) if name == "I" => speaker.clone(),
+            _ => name,
+        })
+        .collect()
 }
 
 /// Each `[name]` in `text`, in order, each name once.
@@ -261,6 +312,21 @@ mod tests {
             json!({ "mentions": [
                 { "name": "Lovelace", "kind": "node" },
                 { "name": "Ada", "kind": "node" },
+            ] })
+        );
+    }
+
+    #[test]
+    fn the_name_i_is_the_speaker_given_for_the_episode_that_says_it() {
+        let prompt = "List and state nothing from them:\n[{\"speaker\":\"Ada\",\"content\":\"{I} \
+                      wrote.\"},\"{I} too.\"]\n\nThe speaker of the Episode below ... by one of \
+                      those words:\n\"Grace\"\n\nThe Episode, as a JSON string:\n\"[I] replied.\"";
+        assert_eq!(
+            scripted_reply(&schema("mentions", Some("node")), prompt),
+            json!({ "mentions": [
+                { "name": "Grace", "kind": "node" },
+                { "name": "Ada", "kind": "node" },
+                { "name": "I", "kind": "node" },
             ] })
         );
     }

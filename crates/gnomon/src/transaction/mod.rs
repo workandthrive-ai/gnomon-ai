@@ -46,6 +46,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use columns::{ColumnSource, Columns, scalar};
+pub(crate) use episode::BackgroundEpisode;
 use erasure::Erased;
 
 use crate::child_span::{self, child_span};
