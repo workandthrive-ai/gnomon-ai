@@ -79,6 +79,9 @@
 //!   as Kind registration or a queue call, runs over the HTTP API as setup.
 //!   It still has to match `expect`, so that the case can go on, but it is
 //!   never an MCP pass.
+//! - An `add_episode` step that names an argument the MCP tool does not take,
+//!   such as `speaker`, is first refused by the tool and then runs over the
+//!   HTTP API as setup. It names both.
 //! - `context` over MCP names both MCP and HTTP: the runner compares MCP's
 //!   text with the HTTP answer, and gives the case the HTTP rows.
 //! - A step the runner answers itself, such as `rotate_keys`, names no

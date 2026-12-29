@@ -79,7 +79,7 @@ An immutable record of a source, such as a message, a document, an event or a pe
 _Avoid_: document, source, input
 
 **Note**:
-An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say.
+An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say: its Authority is below zero. What the MCP `add_episode` tool records is a Note.
 _Avoid_: memory, annotation
 
 **Conversation**:

@@ -198,10 +198,21 @@ pub struct AddEpisodeRequest {
     /// opaque to gnomon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// Whether Versions may be derived from the Episode. An agent's reply is
+    /// not evidence: gnomon keeps it and reads it as background, and runs no
+    /// stage on it, so the call returns no stages and is complete. Left out,
+    /// it is `true`.
+    #[serde(default = "evidence_by_default")]
+    pub evidence: bool,
+    /// Whether the Episode is a person's own message. Only the application or
+    /// its adapter sets it, never a model. Left out, it is `false`.
+    #[serde(default)]
+    pub from_person: bool,
     /// The Episode's ID, a UUID. Left out, the call makes one. An ID that
     /// exists with the same content, Scope, Reference time, Authority,
-    /// Speaker and Conversation resumes at the first unfinished stage, and
-    /// with other values it fails with the code `episode_id_reused`.
+    /// Speaker, Conversation, evidence mark and person mark resumes at the
+    /// first unfinished stage, and with other values it fails with the code
+    /// `episode_id_reused`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode_id: Option<Uuid>,
     /// `false` stores the Episode and returns its ID without running the
@@ -216,6 +227,10 @@ pub struct AddEpisodeRequest {
     pub background: Vec<Uuid>,
 }
 
+fn evidence_by_default() -> bool {
+    true
+}
+
 fn wait_by_default() -> bool {
     true
 }
@@ -226,9 +241,11 @@ fn wait_by_default() -> bool {
 pub struct AddEpisodeResponse {
     /// The Episode's ID.
     pub episode_id: Uuid,
-    /// Whether every stage is committed.
+    /// Whether every stage is committed. It is `true` for an Episode that is
+    /// not evidence, which has none.
     pub complete: bool,
-    /// One entry for each stage, in order.
+    /// One entry for each stage, in order. An Episode that is not evidence
+    /// has none.
     pub stages: Vec<StageView>,
 }
 
@@ -343,6 +360,10 @@ pub struct EpisodeView {
     pub speaker: Option<String>,
     /// The key of the Conversation the Episode belongs to, or `null`.
     pub conversation: Option<String>,
+    /// Whether Versions may be derived from the Episode.
+    pub evidence: bool,
+    /// Whether the Episode is a person's own message.
+    pub from_person: bool,
     /// When gnomon recorded the Episode, as an RFC 3339 time.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: String,
@@ -420,7 +441,7 @@ pub enum ErrorCode {
     /// names.
     Database,
     /// An Episode ID that exists with other content, Scope, Reference time,
-    /// Authority, Speaker or Conversation.
+    /// Authority, Speaker, Conversation, evidence mark or person mark.
     EpisodeIdReused,
     /// A background Episode of `add_episode` does not exist, or the caller
     /// cannot read it.
@@ -543,10 +564,10 @@ pub enum ApiError {
     #[error(transparent)]
     Store(#[from] Error),
     /// The Episode ID exists with other content, Scope, Reference time,
-    /// Authority, Speaker or Conversation.
+    /// Authority, Speaker, Conversation, evidence mark or person mark.
     #[error(
-        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker \
-         or Conversation"
+        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker, \
+         Conversation, evidence mark or person mark"
     )]
     EpisodeIdReused(EpisodeId),
     /// A background Episode does not exist, or the caller cannot read it.
@@ -710,6 +731,8 @@ fn episode_view(e: Episode, known_at: Option<Timestamp>) -> EpisodeView {
         authority: e.authority,
         speaker: e.speaker,
         conversation: e.conversation.map(|c| c.to_string()),
+        evidence: e.evidence,
+        from_person: e.from_person,
         recorded_at: e.recorded_at.to_string(),
         recorded_by: e.recorded_by,
         retracted,
@@ -745,6 +768,8 @@ pub async fn add_episode(
         call.authority = request.authority;
         call.speaker.clone_from(&request.speaker);
         call.conversation = request.conversation.clone().map(Conversation::new);
+        call.evidence = request.evidence;
+        call.from_person = request.from_person;
         call.wait = request.wait;
         call.background = request.background.iter().copied().map(EpisodeId).collect();
         let result = pipeline.add_episode(caller, call).await?;

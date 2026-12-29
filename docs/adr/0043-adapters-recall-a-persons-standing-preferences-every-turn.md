@@ -44,7 +44,7 @@ No Kind is added for semantic or episodic memory. Only standing preferences have
 
 ## Consequences
 
-The person mark is built on the Store and the Rust crate, as the boolean `from_person` of an Episode (#679). Nothing reads it yet, and nothing else here is built.
+The person mark is built on the Store, the Rust crate, HTTP and both bindings, as the boolean `from_person` of an Episode. The MCP `add_episode` tool does not take it. Nothing acts on it yet, and nothing else here is built.
 
 - A preference takes effect once Extraction has run, not when the message is recorded (ADR-0036).
 - How reliably Extraction picks out a preference, and how it reads "stop doing that", is not measured.

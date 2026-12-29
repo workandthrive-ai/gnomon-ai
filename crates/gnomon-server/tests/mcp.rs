@@ -1068,10 +1068,22 @@ async fn the_served_tool_list_does_not_change() {
 /// `context` over MCP returns only the text, so the runner sends the same
 /// input over HTTP too, checks that MCP's text is the HTTP text, gives the
 /// case the HTTP answer, rows and all, and reports both Surfaces.
+///
+/// The tool records a Note and takes no Authority, Speaker, evidence mark or
+/// person mark. A step that names one is first sent to the tool, which must
+/// refuse it, and then over HTTP as setup, and reports both. An `add_episode`
+/// step that names none runs on the tool, and when `get_as_of` reads that
+/// Episode back the runner checks that it is a Note and gives the case the
+/// Authority and Speaker the input named: none.
 struct Mcp {
     waits: Running,
     returns: Running,
+    /// The IDs of the Notes the tool recorded.
+    notes: Mutex<HashSet<Value>>,
 }
+
+/// The arguments of `add_episode` that the tool does not take.
+const NOT_TOOL_ARGUMENTS: [&str; 4] = ["authority", "speaker", "evidence", "from_person"];
 
 impl Mcp {
     async fn start(url: &str) -> Mcp {
@@ -1091,7 +1103,27 @@ impl Mcp {
             waits: Running::start_configured(url, off, WorkerConfig::default(), erasure.clone())
                 .await,
             returns: Running::start_configured(url, off, elsewhere, erasure).await,
+            notes: Mutex::default(),
         }
+    }
+
+    /// `outcome` as the case reads it. A Note that `get_as_of` returns must
+    /// say it is one, and then shows the Authority and Speaker its step
+    /// named, which is none.
+    fn without_note_values(&self, operation: &str, mut outcome: Outcome) -> Outcome {
+        if operation == "get_as_of"
+            && let Outcome::Ok(body) = &mut outcome
+            && self.notes.lock().unwrap().contains(&body["episode"]["id"])
+        {
+            let episode = &mut body["episode"];
+            assert_eq!(episode["authority"], -1, "a Note's Authority");
+            assert_eq!(episode["speaker"], "agent", "a Note's Speaker");
+            assert_eq!(episode["evidence"], true, "a Note is evidence");
+            assert_eq!(episode["from_person"], false, "a Note is no person's");
+            episode["authority"] = Value::Null;
+            episode["speaker"] = Value::Null;
+        }
+        outcome
     }
 }
 
@@ -1164,12 +1196,25 @@ impl Surface for Mcp {
                         ran: Ran::by_the_runner(),
                     }
                 }
-                // The tool takes no Speaker, so a step that names one is
+                // The tool takes none of these, so a step that names one is
                 // setup over the HTTP API (ADR-0034).
-                "add_episode" if input.get("speaker").is_some() => Reply {
-                    outcome: http_outcome(&self.waits, &caller, &operation, input).await,
-                    ran: Ran::setup_on(SurfaceName::Http),
-                },
+                "add_episode"
+                    if NOT_TOOL_ARGUMENTS
+                        .iter()
+                        .any(|argument| input.get(argument).is_some()) =>
+                {
+                    let mut arguments = input.clone();
+                    arguments.as_object_mut().unwrap().remove("wait");
+                    let refused = tool_outcome(&self.waits, &caller, &operation, arguments).await;
+                    assert_eq!(refused, Outcome::Error("invalid_request".into()), "{input}");
+                    Reply {
+                        outcome: http_outcome(&self.waits, &caller, &operation, input).await,
+                        ran: Ran {
+                            surfaces: vec![SurfaceName::Mcp, SurfaceName::Http],
+                            setup: true,
+                        },
+                    }
+                }
                 "add_episode" => {
                     let mut input = input;
                     let wait = input.as_object_mut().unwrap().remove("wait");
@@ -1177,9 +1222,12 @@ impl Surface for Mcp {
                         Some(Value::Bool(false)) => &self.returns,
                         _ => &self.waits,
                     };
-                    tool_outcome(server, &caller, &operation, input)
-                        .await
-                        .on(SurfaceName::Mcp)
+                    let outcome = tool_outcome(server, &caller, &operation, input).await;
+                    if let Outcome::Ok(added) = &outcome {
+                        let id = added["episode_id"].clone();
+                        self.notes.lock().unwrap().insert(id);
+                    }
+                    outcome.on(SurfaceName::Mcp)
                 }
                 "context" => {
                     let mcp = tool_outcome(&self.waits, &caller, &operation, input.clone()).await;
@@ -1201,8 +1249,8 @@ impl Surface for Mcp {
                 }
                 // Both servers have the switch on, so every tool is listed.
                 tool if Operation::named(tool).is_some_and(|o| o.mcp.is_some()) => {
-                    tool_outcome(&self.waits, &caller, &operation, input)
-                        .await
+                    let outcome = tool_outcome(&self.waits, &caller, &operation, input).await;
+                    self.without_note_values(&operation, outcome)
                         .on(SurfaceName::Mcp)
                 }
                 _ => Reply {
@@ -1296,8 +1344,9 @@ async fn tenants_stay_apart_under_concurrency_over_mcp() {
 }
 
 /// The surface report (#324): over MCP, a step whose operation is not a tool
-/// runs over HTTP as setup, `context` runs on both, and a step the runner
-/// answers itself runs on neither. Each input is one the Surface refuses, so
+/// runs over HTTP as setup, as does an `add_episode` step that names an
+/// argument the tool does not take, after the tool has refused it. `context`
+/// runs on both, and a step the runner answers itself runs on neither. Each input is one the Surface refuses, so
 /// no database is needed.
 #[tokio::test]
 async fn the_mcp_runner_reports_which_surface_ran_each_step() {
@@ -1315,7 +1364,10 @@ async fn the_mcp_runner_reports_which_surface_ran_each_step() {
             { "operation": "context", "expect": refused, "input": {} },
             { "operation": "rotate_keys", "expect": { "ok": {} }, "input": {} },
             { "operation": "add_episode", "expect": refused,
-              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time" } }
+              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time" } },
+            { "operation": "add_episode", "expect": refused,
+              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time",
+                         "speaker": "Priya" } }
         ]
     }))
     .unwrap();
@@ -1332,6 +1384,7 @@ async fn the_mcp_runner_reports_which_surface_ran_each_step() {
             { "surfaces": ["mcp", "http"], "setup": false },
             { "surfaces": [], "setup": true },
             { "surfaces": ["mcp"], "setup": false },
+            { "surfaces": ["mcp", "http"], "setup": true },
         ])
     );
     telemetry.assert_only_allowed("a step of each kind");
@@ -1479,11 +1532,12 @@ async fn add_episode_refuses_a_wait_argument() {
     );
 }
 
-/// The tool takes no `speaker`: a model does not say who said an Episode
-/// (ADR-0034), so a call that names one is refused, and the schema leaves it
-/// out. The Conversation is an argument.
+/// The tool takes no Authority, Speaker, evidence mark or person mark: a
+/// model sends nothing that could raise the rank of what it notes (ADR-0034).
+/// A call that names one is refused, and the schema leaves it out. The
+/// Conversation is an argument.
 #[tokio::test]
-async fn add_episode_refuses_a_speaker_argument() {
+async fn add_episode_refuses_the_arguments_a_note_sets() {
     Capture::install();
     let server = Running::start(no_database(), Components::all()).await;
     let tenant = support::tenant().to_string();
@@ -1496,18 +1550,66 @@ async fn add_episode_refuses_a_speaker_argument() {
     .unwrap();
     let tools = client.list_all_tools().await.unwrap();
     let add = tools.iter().find(|t| t.name == "add_episode").unwrap();
-    assert!(add.input_schema["properties"].get("speaker").is_none());
     assert!(add.input_schema["properties"].get("conversation").is_some());
-    for speaker in [json!("Priya"), Value::Null] {
-        let mut episode = new_episode("support");
-        episode["speaker"] = speaker;
-        let result = call(&client, "add_episode", episode).await;
-        assert_eq!(result.is_error, Some(true));
-        assert_eq!(
-            result.structured_content.unwrap()["code"],
-            "invalid_request"
+    let episode_id = add.input_schema["properties"]["episode_id"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(!episode_id.contains("Speaker"), "{episode_id}");
+    for (argument, value) in [
+        ("authority", json!(9)),
+        ("speaker", json!("Priya")),
+        ("evidence", json!(true)),
+        ("from_person", json!(true)),
+    ] {
+        assert!(
+            add.input_schema["properties"].get(argument).is_none(),
+            "{argument}"
         );
+        for value in [value, Value::Null] {
+            let mut episode = new_episode("support");
+            episode[argument] = value;
+            let result = call(&client, "add_episode", episode).await;
+            assert_eq!(result.is_error, Some(true), "{argument}");
+            let refusal = result.structured_content.unwrap();
+            assert_eq!(refusal["code"], "invalid_request", "{argument}");
+            let detail = refusal["detail"].as_str().unwrap();
+            assert!(detail.contains(&format!("`{argument}`")), "{detail}");
+        }
     }
+}
+
+/// What the tool records is a Note: evidence, below what people say, with the
+/// agent as its Speaker, and no person's message (ADR-0034, ADR-0043).
+#[tokio::test]
+async fn add_episode_records_a_note() {
+    Capture::install();
+    let db = support::TestDb::migrated().await;
+    let server = Running::start(&db.login_url(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let added = call(&client, "add_episode", new_episode("support")).await;
+    assert_ne!(added.is_error, Some(true), "{added:?}");
+    let id = added.structured_content.unwrap()["episode_id"].clone();
+    let read = call(
+        &client,
+        "get_as_of",
+        json!({ "target": { "type": "episode", "id": id } }),
+    )
+    .await;
+    let read = read.structured_content.unwrap();
+    let episode = &read["episode"];
+
+    assert_eq!(episode["authority"], -1);
+    assert_eq!(episode["speaker"], "agent");
+    assert_eq!(episode["evidence"], true);
+    assert_eq!(episode["from_person"], false);
 }
 
 /// A Tenant left out is the token's, even in a multi-tenant deployment, as

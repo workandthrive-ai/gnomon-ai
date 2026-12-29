@@ -45,12 +45,22 @@
             ]
           },
           "episode_id": {
-            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time, Authority,\nSpeaker and Conversation resumes at the first unfinished stage, and\nwith other values it fails with the code `episode_id_reused`.",
+            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time, Authority,\nSpeaker, Conversation, evidence mark and person mark resumes at the\nfirst unfinished stage, and with other values it fails with the code\n`episode_id_reused`.",
             "format": "uuid",
             "type": [
               "string",
               "null"
             ]
+          },
+          "evidence": {
+            "default": true,
+            "description": "Whether Versions may be derived from the Episode. An agent's reply is\nnot evidence: gnomon keeps it and reads it as background, and runs no\nstage on it, so the call returns no stages and is complete. Left out,\nit is `true`.",
+            "type": "boolean"
+          },
+          "from_person": {
+            "default": false,
+            "description": "Whether the Episode is a person's own message. Only the application or\nits adapter sets it, never a model. Left out, it is `false`.",
+            "type": "boolean"
           },
           "reference_time": {
             "description": "When the source was produced, as an RFC 3339 time.",
@@ -93,7 +103,7 @@
         "description": "The Episode `add_episode` stored, and how each stage stands.",
         "properties": {
           "complete": {
-            "description": "Whether every stage is committed.",
+            "description": "Whether every stage is committed. It is `true` for an Episode that is\nnot evidence, which has none.",
             "type": "boolean"
           },
           "episode_id": {
@@ -102,7 +112,7 @@
             "type": "string"
           },
           "stages": {
-            "description": "One entry for each stage, in order.",
+            "description": "One entry for each stage, in order. An Episode that is not evidence\nhas none.",
             "items": {
               "$ref": "#/components/schemas/StageView"
             },
@@ -1016,6 +1026,14 @@
               "null"
             ]
           },
+          "evidence": {
+            "description": "Whether Versions may be derived from the Episode.",
+            "type": "boolean"
+          },
+          "from_person": {
+            "description": "Whether the Episode is a person's own message.",
+            "type": "boolean"
+          },
           "id": {
             "description": "The Episode's ID.",
             "format": "uuid",
@@ -1072,6 +1090,8 @@
           "scope",
           "content",
           "reference_time",
+          "evidence",
+          "from_person",
           "recorded_at"
         ],
         "type": "object"
@@ -1292,7 +1312,7 @@
           },
           {
             "const": "episode_id_reused",
-            "description": "An Episode ID that exists with other content, Scope, Reference time,\nAuthority, Speaker or Conversation.",
+            "description": "An Episode ID that exists with other content, Scope, Reference time,\nAuthority, Speaker, Conversation, evidence mark or person mark.",
             "type": "string"
           },
           {

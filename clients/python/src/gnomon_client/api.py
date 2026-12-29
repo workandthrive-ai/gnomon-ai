@@ -30,9 +30,18 @@ class AddEpisodeRequest(TypedDict):
     conversation: NotRequired[str | None]
     # The Episode's ID, a UUID. Left out, the call makes one. An ID that
     # exists with the same content, Scope, Reference time, Authority,
-    # Speaker and Conversation resumes at the first unfinished stage, and
-    # with other values it fails with the code `episode_id_reused`.
+    # Speaker, Conversation, evidence mark and person mark resumes at the
+    # first unfinished stage, and with other values it fails with the code
+    # `episode_id_reused`.
     episode_id: NotRequired[str | None]
+    # Whether Versions may be derived from the Episode. An agent's reply is
+    # not evidence: gnomon keeps it and reads it as background, and runs no
+    # stage on it, so the call returns no stages and is complete. Left out,
+    # it is `true`.
+    evidence: NotRequired[bool]
+    # Whether the Episode is a person's own message. Only the application or
+    # its adapter sets it, never a model. Left out, it is `false`.
+    from_person: NotRequired[bool]
     # When the source was produced, as an RFC 3339 time.
     reference_time: str
     # The Scope of the Episode.
@@ -49,11 +58,13 @@ class AddEpisodeRequest(TypedDict):
 
 class AddEpisodeResponse(TypedDict):
     """The Episode `add_episode` stored, and how each stage stands."""
-    # Whether every stage is committed.
+    # Whether every stage is committed. It is `true` for an Episode that is
+    # not evidence, which has none.
     complete: bool
     # The Episode's ID.
     episode_id: str
-    # One entry for each stage, in order.
+    # One entry for each stage, in order. An Episode that is not evidence
+    # has none.
     stages: list[StageView]
 
 
@@ -351,6 +362,10 @@ class EpisodeView(TypedDict):
     content: str
     # The key of the Conversation the Episode belongs to, or `null`.
     conversation: NotRequired[str | None]
+    # Whether Versions may be derived from the Episode.
+    evidence: bool
+    # Whether the Episode is a person's own message.
+    from_person: bool
     # The Episode's ID.
     id: str
     # When gnomon recorded the Episode, as an RFC 3339 time.

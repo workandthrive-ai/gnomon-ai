@@ -34,10 +34,23 @@ export interface AddEpisodeRequest {
   /**
    * The Episode's ID, a UUID. Left out, the call makes one. An ID that
    * exists with the same content, Scope, Reference time, Authority,
-   * Speaker and Conversation resumes at the first unfinished stage, and
-   * with other values it fails with the code `episode_id_reused`.
+   * Speaker, Conversation, evidence mark and person mark resumes at the
+   * first unfinished stage, and with other values it fails with the code
+   * `episode_id_reused`.
    */
   episode_id?: string | null
+  /**
+   * Whether Versions may be derived from the Episode. An agent's reply is
+   * not evidence: gnomon keeps it and reads it as background, and runs no
+   * stage on it, so the call returns no stages and is complete. Left out,
+   * it is `true`.
+   */
+  evidence?: boolean
+  /**
+   * Whether the Episode is a person's own message. Only the application or
+   * its adapter sets it, never a model. Left out, it is `false`.
+   */
+  from_person?: boolean
   /**
    * When the source was produced, as an RFC 3339 time.
    */
@@ -67,7 +80,8 @@ export interface AddEpisodeRequest {
  */
 export interface AddEpisodeResponse {
   /**
-   * Whether every stage is committed.
+   * Whether every stage is committed. It is `true` for an Episode that is
+   * not evidence, which has none.
    */
   complete: boolean
   /**
@@ -75,7 +89,8 @@ export interface AddEpisodeResponse {
    */
   episode_id: string
   /**
-   * One entry for each stage, in order.
+   * One entry for each stage, in order. An Episode that is not evidence
+   * has none.
    */
   stages: StageView[]
 }
@@ -547,6 +562,14 @@ export interface EpisodeView {
    * The key of the Conversation the Episode belongs to, or `null`.
    */
   conversation?: string | null
+  /**
+   * Whether Versions may be derived from the Episode.
+   */
+  evidence: boolean
+  /**
+   * Whether the Episode is a person's own message.
+   */
+  from_person: boolean
   /**
    * The Episode's ID.
    */

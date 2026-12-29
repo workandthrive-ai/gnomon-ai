@@ -385,10 +385,12 @@ macro_rules! operations {
 operations! {
     /// Stores an Episode and runs its stages. `wait` defaults to true: the
     /// call returns when every stage has run. With `wait=False` it returns
-    /// once the Episode is stored and `run_queue` runs the stages.
+    /// once the Episode is stored and `run_queue` runs the stages. With
+    /// `evidence=False`, as for an agent's reply, it has no stages and nothing
+    /// is derived from it. `from_person` marks a person's own message.
     add_episode, add_episode_sync = api::ADD_EPISODE => AddEpisodeResponse;
     required(scope: Text, content: Text, reference_time: Text);
-    optional(tenant: Text, authority: Count, speaker: Text, conversation: Text, episode_id: Text, wait: Flag, background: Texts);
+    optional(tenant: Text, authority: Count, speaker: Text, conversation: Text, evidence: Flag, from_person: Flag, episode_id: Text, wait: Flag, background: Texts);
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).

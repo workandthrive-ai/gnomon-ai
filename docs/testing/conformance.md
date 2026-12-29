@@ -36,6 +36,12 @@ print it for a case that passes, a report is:
 A Surface is `rust`, `http`, `mcp`, `python` or `node`.
 
 - The Rust, HTTP, Python and Node runners run every step on their own Surface.
+- Over MCP, an `add_episode` step that names `authority`, `speaker`, `evidence` or `from_person` is
+  first sent to the tool, which must refuse it with `invalid_request`, and then runs over the HTTP
+  API as setup (`["mcp", "http"]`, `setup: true`).
+- Over MCP, an `add_episode` step that names none of them records a Note. When `get_as_of` reads that
+  Episode back, the runner checks its Authority (-1), Speaker (`agent`), evidence mark and person
+  mark, and gives the case a null Authority and Speaker, as the step named none.
 - Over MCP, a step whose Operation is not a tool, such as Kind registration or a queue call, runs
   over the HTTP API as setup (`["http"]`, `setup: true`). Its outcome still has to match `expect`, so
   the case can go on, but it never counts as an MCP pass.
