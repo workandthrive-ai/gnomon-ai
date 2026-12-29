@@ -269,7 +269,8 @@ pub enum MaintainOutcome {
 #[non_exhaustive]
 pub struct DueCount {
     /// Stage records that are pending, retry-due or running with an expired
-    /// lease.
+    /// lease. Of a Scope's records in arrival order it counts one at most, the
+    /// one a claim would take (ADR-0060).
     pub stages: u64,
     /// Scopes with a `maintain` request that is due and not leased.
     pub maintains: u64,

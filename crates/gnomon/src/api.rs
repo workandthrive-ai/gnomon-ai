@@ -216,7 +216,10 @@ pub struct AddEpisodeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode_id: Option<Uuid>,
     /// `false` stores the Episode and returns its ID without running the
-    /// stages. Left out, it is `true`.
+    /// stages. The queue then runs Extraction for such Episodes of a Scope
+    /// one at a time, in the order they were stored. A call that waits runs
+    /// its own stages outside that order, unless its Episode is already
+    /// queued in it. Left out, it is `true`.
     #[serde(default = "wait_by_default")]
     pub wait: bool,
     /// Earlier Episodes the model reads as background, for an Episode with no
@@ -270,8 +273,8 @@ pub enum StageState {
     Unchanged,
     /// The stage failed.
     Failed,
-    /// The stage has not finished: the call did not wait, or another call
-    /// holds it.
+    /// The stage has not finished: the call did not wait, another call holds
+    /// it, or the Episode is queued behind an earlier one of its Scope.
     Pending,
 }
 

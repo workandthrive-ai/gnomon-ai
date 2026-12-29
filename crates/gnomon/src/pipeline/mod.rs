@@ -353,7 +353,8 @@ pub struct AddEpisode {
     /// As [`NewEpisode::from_person`](crate::NewEpisode::from_person).
     pub from_person: bool,
     /// `false` stores the Episode and returns its ID without running the
-    /// stages.
+    /// stages. The queue then runs its Extraction in the Scope's arrival
+    /// order (ADR-0060).
     pub wait: bool,
     /// Earlier Episodes the model reads as background, to understand "she"
     /// and "the project". They are read-only: nothing the call writes cites
@@ -440,8 +441,8 @@ pub enum StageReport {
     Unchanged,
     /// The stage failed, with the error its record holds.
     Failed(StageError),
-    /// The stage has not finished: the call did not wait, or another call
-    /// holds it.
+    /// The stage has not finished: the call did not wait, another call holds
+    /// it, or the Episode is queued behind an earlier one of its Scope.
     Pending,
 }
 

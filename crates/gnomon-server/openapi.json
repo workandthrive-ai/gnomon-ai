@@ -88,7 +88,7 @@
           },
           "wait": {
             "default": true,
-            "description": "`false` stores the Episode and returns its ID without running the\nstages. Left out, it is `true`.",
+            "description": "`false` stores the Episode and returns its ID without running the\nstages. The queue then runs Extraction for such Episodes of a Scope\none at a time, in the order they were stored. A call that waits runs\nits own stages outside that order, unless its Episode is already\nqueued in it. Left out, it is `true`.",
             "type": "boolean"
           }
         },
@@ -833,7 +833,7 @@
             "type": "integer"
           },
           "stages": {
-            "description": "Stage records that are pending, due for a retry or running with an\nexpired lease.",
+            "description": "Stage records that are pending, due for a retry or running with an\nexpired lease. Of the Extractions a Scope has queued in arrival order\nit counts one at most, the one a claim would take. The Episodes behind\nthat one are not counted, so zero does not mean that every queued\nEpisode is done.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -2754,7 +2754,7 @@
           },
           {
             "const": "pending",
-            "description": "The stage has not finished: the call did not wait, or another call\nholds it.",
+            "description": "The stage has not finished: the call did not wait, another call holds\nit, or the Episode is queued behind an earlier one of its Scope.",
             "type": "string"
           }
         ]

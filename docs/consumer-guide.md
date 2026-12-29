@@ -224,7 +224,9 @@ A stage that stops part way, because its call was cancelled or its process froze
 
 `add_episode` waits for its stages by default. With `wait: false` it returns once the Episode is stored, and the stages wait in the queue.
 
-The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker (`[server.worker]`). `count_due` says how many stages and Maintain runs are due.
+The queue runs Extraction for the Episodes of a Scope one at a time, in the order they were stored, however many workers run. An Extraction that waits for a retry holds back the later Episodes of its Scope and of no other. One that failed for good holds nothing back. An `add_episode` that waits is outside this order. When it names an Episode that is queued behind another, it returns the stages as `pending`.
+
+The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker (`[server.worker]`). `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
 
 `run_queue` claims due stages and runs them one after another until the queue is empty, `max_stages` have run, or `deadline_ms` passes. A stage still running at the deadline gets `[pipeline] queue_grace` seconds to finish. After that it is abandoned: its lease must end before another worker retries it, and the model calls it made are spent again.
 
@@ -477,7 +479,7 @@ The Python and Node packages set up no tracing subscriber, so gnomon's events an
 - **Errors.** An exception carries its `code`, which is safe to count. Its full text is on `private_detail` ([Errors](#errors)). Log that on purpose, knowing that it can name a host, a table or a value and that your log is outside Erasure.
 - **Usage.** `maintain` returns `usage`, by model, and lists the codes of what failed in `failures` and `failed_permanently`. `add_episode` returns each stage's `status` with no Usage or error code, and `context` returns no Usage.
 - **Stage records.** They hold the Usage of each stage and the code of its latest failure. Python and Node have no call that reads them. Query `gnomon.read_stage_records(tenant, episode)` and `gnomon.read_stage_usage(tenant, episode)` in SQL, as the caller's role with its claims.
-- **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work waits.
+- **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work a worker could take now.
 
 ```python
 import logging

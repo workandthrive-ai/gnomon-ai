@@ -435,7 +435,10 @@ pub enum QueueStopView {
 #[non_exhaustive]
 pub struct DueView {
     /// Stage records that are pending, due for a retry or running with an
-    /// expired lease.
+    /// expired lease. Of the Extractions a Scope has queued in arrival order
+    /// it counts one at most, the one a claim would take. The Episodes behind
+    /// that one are not counted, so zero does not mean that every queued
+    /// Episode is done.
     pub stages: u64,
     /// Scopes with a `maintain` request that is due.
     pub maintains: u64,

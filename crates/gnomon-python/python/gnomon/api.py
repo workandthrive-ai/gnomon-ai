@@ -57,7 +57,10 @@ class AddEpisodeRequest(TypedDict):
     # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # `false` stores the Episode and returns its ID without running the
-    # stages. Left out, it is `true`.
+    # stages. The queue then runs Extraction for such Episodes of a Scope
+    # one at a time, in the order they were stored. A call that waits runs
+    # its own stages outside that order, unless its Episode is already
+    # queued in it. Left out, it is `true`.
     wait: NotRequired[bool]
 
 
@@ -294,7 +297,10 @@ class DueView(TypedDict):
     # Scopes with a `maintain` request that is due.
     maintains: int
     # Stage records that are pending, due for a retry or running with an
-    # expired lease.
+    # expired lease. Of the Extractions a Scope has queued in arrival order
+    # it counts one at most, the one a claim would take. The Episodes behind
+    # that one are not counted, so zero does not mean that every queued
+    # Episode is done.
     stages: int
 
 
