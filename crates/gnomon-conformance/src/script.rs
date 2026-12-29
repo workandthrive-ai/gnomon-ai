@@ -21,6 +21,11 @@
 //! stage: the reply that lists its mentions fits no schema, and neither does
 //! the repair. The attempt after that is answered.
 //!
+//! Content with the words `always fails` fails every attempt at its graph
+//! stage in the same way. A case that leaves a failed stage waiting for its
+//! retry uses these words: `fails once` counts its replies over the whole
+//! process, so such a case would not fail when a runner replays it.
+//!
 //! When a verb is asked for, it is the words between the first two names, or
 //! [`VERB`] when there are none. An Edge has no Valid time unless the content
 //! says `since` and a month, as in `since 2024-03`, which is then its start.
@@ -62,6 +67,9 @@ static ASKED: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
 /// Whether this request for the mentions of `content` is one to fail.
 fn fails(content: &str) -> bool {
+    if says(content, "always fails") {
+        return true;
+    }
     if !says(content, "fails once") {
         return false;
     }
@@ -338,6 +346,15 @@ mod tests {
         let answer = json!({ "mentions": [{ "name": "Ada", "kind": "node" }] });
         for expected in [json!({}), json!({}), answer].iter().cycle().take(6) {
             assert_eq!(&scripted_reply(&schema, prompt), expected);
+        }
+    }
+
+    #[test]
+    fn an_episode_that_always_fails_is_never_answered() {
+        let prompt = "The Episode, as a JSON string:\n\"[Bo] wrote, and it always fails.\"";
+        let schema = schema("mentions", Some("node"));
+        for _ in 0..6 {
+            assert_eq!(scripted_reply(&schema, prompt), json!({}));
         }
     }
 

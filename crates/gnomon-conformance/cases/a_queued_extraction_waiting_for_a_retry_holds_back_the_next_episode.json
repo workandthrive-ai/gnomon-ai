@@ -12,7 +12,7 @@
         "tenant": "${tenant}",
         "scope": "support",
         "episode_id": "0192e5a0-0000-7000-8000-000000000104",
-        "content": "[Gil] reported a problem to [Hal], and it fails once.",
+        "content": "[Gil] reported a problem to [Hal], and it always fails.",
         "reference_time": "2026-03-01T09:00:00Z",
         "wait": false
       },
