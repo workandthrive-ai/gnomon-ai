@@ -125,7 +125,7 @@ pub const WRITERS: &[&str] = &[
     "gnomon.end_validity(uuid,uuid,boolean,uuid,timestamp with time zone,text)",
     "gnomon.retract_version(uuid,uuid,boolean,uuid,uuid)",
     "gnomon.retract_episode(uuid,uuid)",
-    "gnomon.stage_pending(uuid,uuid,text)",
+    "gnomon.stage_pending(uuid,uuid,text,boolean)",
     "gnomon.claim_stage(uuid,uuid,interval)",
     "gnomon.schedule_maintain(uuid,interval)",
     "gnomon.claim_maintain(uuid,interval)",

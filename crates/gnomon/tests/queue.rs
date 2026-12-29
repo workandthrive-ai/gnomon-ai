@@ -16,13 +16,14 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
 };
 use gnomon::pipeline::{
-    AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, Stop, Timing,
+    AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, StageReport, Stop, Timing,
     WorkerSettings,
 };
 use gnomon::{EpisodeId, Error, MaintainOutcome, Patch, Scope, StageStatus, StageWrite, ValidTime};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at, values};
 use support::wrong_shape::replace_column;
+use tokio::sync::{Notify, Semaphore};
 
 type Handler = Box<dyn Fn(&ModelRequest) -> ModelFuture<'static> + Send + Sync>;
 
@@ -1117,4 +1118,235 @@ async fn a_maintain_run_that_erasures_kept_from_writing_a_summary_is_due_again()
     assert_eq!(count(&w, "summary").await, 2);
     assert_eq!(recorded().await, None);
     assert_eq!(report.left_due.maintains, 0, "{report:?}");
+}
+
+/// The words of the Episodes the model was asked to mention, in the order of
+/// the calls.
+fn extracted(model: &Script, words: &[&'static str]) -> Vec<&'static str> {
+    model
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.schema["properties"].get("mentions").is_some())
+        .map(|r| {
+            let prompt = format!("{r:?}");
+            *words.iter().find(|w| prompt.contains(**w)).unwrap()
+        })
+        .collect()
+}
+
+/// A model call that waits: the steady model, except that the calls
+/// `holds` names wait until the gate opens.
+struct Held {
+    model: Arc<Script>,
+    entered: Arc<Notify>,
+    gate: Arc<Semaphore>,
+}
+
+impl Held {
+    fn new(holds: impl Fn(&ModelRequest) -> bool + Send + Sync + 'static) -> Held {
+        let entered = Arc::new(Notify::new());
+        let gate = Arc::new(Semaphore::new(0));
+        let model = {
+            let (entered, gate) = (entered.clone(), gate.clone());
+            Script::new(move |r| {
+                let reply = canned(r);
+                let held = holds(r);
+                let (entered, gate) = (entered.clone(), gate.clone());
+                Box::pin(async move {
+                    if held {
+                        entered.notify_one();
+                        let _open = gate.acquire().await.unwrap();
+                    }
+                    Ok(reply)
+                })
+            })
+        };
+        Held {
+            model,
+            entered,
+            gate,
+        }
+    }
+
+    fn open(&self) {
+        self.gate.add_permits(1);
+    }
+}
+
+fn asks_for(request: &ModelRequest, property: &str) -> bool {
+    request.schema["properties"].get(property).is_some()
+}
+
+fn about(request: &ModelRequest, word: &str) -> bool {
+    format!("{request:?}").contains(word)
+}
+
+const MORNING: &str = "In the morning, Jo's account owns Acme Ltd.";
+const EVENING: &str = "In the evening, Jo's account owns Acme Ltd.";
+
+/// The first Episode's Extraction is in a model call, so the second Episode is
+/// ready first. A second worker leaves it alone (ADR-0036).
+#[tokio::test]
+async fn two_workers_apply_a_scopes_queued_episodes_in_arrival_order() {
+    let w = World::new().await;
+    let held = Held::new(|r| about(r, "morning"));
+    let p = pipeline(&held.model, fast(), settings());
+    queue_episode(&w, &p, MORNING).await;
+    queue_episode(&w, &p, EVENING).await;
+
+    let (caller, other) = (w.caller(), w.worker_in(SCOPE));
+    let (first, second) = tokio::join!(p.run_queue(&caller, w.tenant, LONG, 10), async {
+        held.entered.notified().await;
+        let report = p.run_queue(&other, w.tenant, LONG, 10).await;
+        held.open();
+        report
+    });
+
+    let second = second.unwrap();
+    assert_eq!(second.stages, 0, "{second:?}");
+    assert_eq!(second.left_due.stages, 0, "{second:?}");
+    assert_eq!(first.unwrap().succeeded, 4);
+    assert_eq!(
+        extracted(&held.model, &["morning", "evening"]),
+        ["morning", "evening"]
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_call_runs_beside_a_queued_extraction_of_its_scope() {
+    let w = World::new().await;
+    let held = Held::new(|r| about(r, "morning"));
+    let p = pipeline(&held.model, fast(), settings());
+    queue_episode(&w, &p, MORNING).await;
+
+    let (caller, other) = (w.caller(), w.worker_in(SCOPE));
+    let mut waiting = AddEpisode::new(Scope::new(SCOPE), EVENING, at(2024, 3, 2));
+    waiting.tenant = Some(w.tenant);
+    let (worker, result) = tokio::join!(p.run_queue(&caller, w.tenant, LONG, 10), async {
+        held.entered.notified().await;
+        let result = p.add_episode(&other, waiting).await;
+        held.open();
+        result
+    });
+
+    assert!(result.unwrap().is_complete());
+    assert_eq!(worker.unwrap().succeeded, 2);
+}
+
+#[tokio::test]
+async fn a_waiting_call_for_an_episode_the_order_holds_back_gets_it_as_pending() {
+    let w = World::new().await;
+    let held = Held::new(|r| about(r, "morning"));
+    let p = pipeline(&held.model, fast(), settings());
+    queue_episode(&w, &p, MORNING).await;
+    let evening = queue_episode(&w, &p, EVENING).await;
+
+    let mut again = AddEpisode::new(Scope::new(SCOPE), EVENING, at(2024, 3, 1));
+    again.tenant = Some(w.tenant);
+    again.id = Some(evening);
+    let result = p.add_episode(&w.caller(), again).await.unwrap();
+    assert!(!result.is_complete(), "{result:?}");
+    assert!(
+        result
+            .stages
+            .iter()
+            .all(|s| matches!(s.report, StageReport::Pending)),
+        "{result:?}"
+    );
+    assert_eq!(held.model.calls(), 0);
+
+    // It is still in the order: a second worker leaves it alone while the
+    // first Episode's Extraction runs.
+    let (caller, other) = (w.caller(), w.worker_in(SCOPE));
+    let (first, second) = tokio::join!(p.run_queue(&caller, w.tenant, LONG, 10), async {
+        held.entered.notified().await;
+        let report = p.run_queue(&other, w.tenant, LONG, 10).await;
+        held.open();
+        report
+    });
+    assert_eq!(second.unwrap().stages, 0);
+    assert_eq!(first.unwrap().succeeded, 4);
+}
+
+/// Extraction of an Episode that says `morning` fails as a rate limit does.
+#[tokio::test]
+async fn a_queued_extraction_waiting_for_a_retry_holds_back_its_scope_alone() {
+    let w = World::new().await;
+    let model = Script::new(|r| {
+        let reply = canned(r);
+        let fails = about(r, "morning");
+        Box::pin(async move {
+            if fails {
+                Err(ModelError::Status {
+                    status: 429,
+                    code: None,
+                    retry_after: None,
+                })
+            } else {
+                Ok(reply)
+            }
+        })
+    });
+    let queue = QueueSettings {
+        retry_backoff: Duration::from_secs(3600),
+        ..settings()
+    };
+    let p = pipeline(&model, fast(), queue);
+    queue_episode(&w, &p, MORNING).await;
+    let evening = queue_episode(&w, &p, EVENING).await;
+    let mut billing = AddEpisode::new(
+        Scope::new("billing"),
+        "At noon, Jo's account owns Acme Ltd.",
+        at(2024, 3, 1),
+    );
+    billing.tenant = Some(w.tenant);
+    billing.wait = false;
+    let both = w.seeing(&[SCOPE, "billing"]);
+    let billing = p.add_episode(&both, billing).await.unwrap().episode;
+
+    let report = p.run_queue(&both, w.tenant, LONG, 10).await.unwrap();
+
+    assert_eq!(report.retried, 1, "{report:?}");
+    assert_eq!(report.succeeded, 2, "{report:?}");
+    assert_eq!(report.left_due.stages, 0, "{report:?}");
+    assert_eq!(
+        extracted(&model, &["morning", "evening", "noon"]),
+        ["morning", "noon"]
+    );
+    let records = w.stage_records_of(SCOPE, evening).await;
+    assert_eq!(records[0].status, StageStatus::Pending);
+    let records = w.stage_records_of("billing", billing).await;
+    assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
+    // Another worker, of the held Scope alone, gets nothing either.
+    let other = p.run_queue(&w.worker_in(SCOPE), w.tenant, LONG, 10).await;
+    assert_eq!(other.unwrap().stages, 0);
+}
+
+/// A Sentence stage is outside the order, so one that is still running holds
+/// back no Extraction, although its record is the older one.
+#[tokio::test]
+async fn a_running_sentence_stage_holds_back_no_queued_extraction() {
+    let w = World::new().await;
+    let held = Held::new(|r| asks_for(r, "sentences") && about(r, "Jo's account"));
+    let p = pipeline(&held.model, fast(), settings());
+    queue_episode(&w, &p, MORNING).await;
+    p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+    queue_episode(&w, &p, EVENING).await;
+
+    let (caller, other) = (w.caller(), w.worker_in(SCOPE));
+    let (first, second) = tokio::join!(p.run_queue(&caller, w.tenant, LONG, 1), async {
+        held.entered.notified().await;
+        let report = p.run_queue(&other, w.tenant, LONG, 1).await;
+        held.open();
+        report
+    });
+
+    assert_eq!(second.unwrap().succeeded, 1);
+    assert_eq!(first.unwrap().succeeded, 1);
+    assert_eq!(
+        extracted(&held.model, &["morning", "evening"]),
+        ["morning", "evening"]
+    );
 }

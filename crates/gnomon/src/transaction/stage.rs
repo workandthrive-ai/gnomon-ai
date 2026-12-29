@@ -312,13 +312,18 @@ async fn read_stage_usage(
 async fn write_stage(tx: &Transaction, write: &StageWrite) -> Result<(), Error> {
     let tenant = tx.tenant;
     match write {
-        StageWrite::Pending { episode, stage } => {
+        StageWrite::Pending {
+            episode,
+            stage,
+            in_order,
+        } => {
             tx.query(
-                "select gnomon.stage_pending($1, $2, $3)",
+                "select gnomon.stage_pending($1, $2, $3, $4)",
                 &[
                     (&tenant.0, Type::UUID),
                     (&episode.0, Type::UUID),
                     (stage, Type::TEXT),
+                    (in_order, Type::BOOL),
                 ],
             )
             .await?;

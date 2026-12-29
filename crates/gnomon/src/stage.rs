@@ -171,6 +171,10 @@ pub enum StageWrite {
         episode: EpisodeId,
         /// The stage's name.
         stage: String,
+        /// Whether the record is in the arrival order of its Scope, which
+        /// [`Caller::claim_stage`](crate::Caller::claim_stage) keeps
+        /// (ADR-0060).
+        in_order: bool,
     },
     /// Finishes a record this caller claimed, at the attempt its claim
     /// returned, and adds the usage of the attempt. It fails with
@@ -196,6 +200,18 @@ impl StageWrite {
         StageWrite::Pending {
             episode,
             stage: stage.into(),
+            in_order: false,
+        }
+    }
+
+    /// As [`StageWrite::pending`], and the record is in the arrival order of
+    /// its Scope. The Pipeline writes the Extraction stage of an
+    /// `add_episode` that does not wait this way.
+    pub fn pending_in_order(episode: EpisodeId, stage: impl Into<String>) -> StageWrite {
+        StageWrite::Pending {
+            episode,
+            stage: stage.into(),
+            in_order: true,
         }
     }
 

@@ -1090,11 +1090,19 @@ impl Caller<'_> {
     /// only: one that is pending, retry-due, or running with an expired
     /// lease, the one due longest first. It sets the record running with a
     /// lease of `lease` from now, by the database's clock, counts the
-    /// attempt, commits and returns the record, or `None` when nothing is
-    /// due. Two concurrent claims never return the same record, because the
-    /// claim skips a record another claim holds (`FOR UPDATE SKIP LOCKED`).
-    /// A lease of zero expires at once, so the next claim may take the
-    /// record again.
+    /// attempt, commits and returns the record, or `None` when there is none
+    /// to take. Two concurrent claims never return the same record, because
+    /// the claim skips a record another claim holds (`FOR UPDATE SKIP
+    /// LOCKED`). A lease of zero expires at once, so the next claim may take
+    /// the record again.
+    ///
+    /// Of a Scope's records in arrival order
+    /// ([`StageWrite::pending_in_order`]) it takes one at a time: the running
+    /// one once its lease ends, and otherwise the first by creation time,
+    /// then Episode, that has not succeeded or failed, once it is due. So a
+    /// due record may have to wait, and naming its Episode does not change
+    /// that. The claim also skips the Scope's order while another claim,
+    /// not yet committed, is taking a record of it (ADR-0060).
     pub async fn claim_stage(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -1142,7 +1150,9 @@ impl Caller<'_> {
     }
 
     /// How many stage records and `maintain` requests a claim would take
-    /// now in the caller's writable Scopes.
+    /// now in the caller's writable Scopes. Of a Scope's records in arrival
+    /// order it counts one at most, as
+    /// [`claim_stage`](Self::claim_stage) takes them one at a time.
     pub async fn count_due(&self, tenant: impl Into<Option<TenantId>>) -> Result<DueCount, Error> {
         single!(self, tenant.into(), tx => tx.count_due())
     }

@@ -1,0 +1,202 @@
+{
+  "name": "queued Episodes of a Scope are extracted in arrival order, and a waiting call is outside it",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000101",
+        "content": "[Ann] reported a problem to [Bea].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000102",
+        "content": "[Cid] reported a problem to [Dee].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "count_due",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 1,
+          "maintains": 0
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000102",
+        "content": "[Cid] reported a problem to [Dee].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": false,
+          "stages": [
+            {
+              "stage": "graph",
+              "status": "pending"
+            },
+            {
+              "stage": "sentences",
+              "status": "pending"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Cid",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000103",
+        "content": "[Eve] reported a problem to [Fay].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Eve",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Ann",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 4,
+          "succeeded": 4,
+          "stopped": "empty",
+          "left_due": {
+            "stages": 0,
+            "maintains": 0
+          }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Cid",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000102",
+        "content": "[Cid] reported a problem to [Dee].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    }
+  ]
+}

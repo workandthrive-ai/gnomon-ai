@@ -3329,23 +3329,16 @@ reason = "Equivalent: the join also matches the Episode's ID, unique from gnomon
 [[accepted]]
 function = "gnomon.claim_stage"
 operator = "drop term"
-original = "d.scope = any(gnomon.writable_scopes())"
+original = "d.tenant_id = p_tenant_id"
 replacement = "true"
-reason = "Equivalent: the claim locks the record it picks with for update, so the writer's update policy on stage_record, which holds rows to the writable Scopes, already filters the records it can pick."
+reason = "Equivalent under row-level security: the row to lock is the one gnomon.claimable_stages names, which reads only p_tenant_id's records, and the policies on stage_record hold the lock's read to the caller's Tenant."
 
 [[accepted]]
-function = "gnomon.claim_stage"
+function = "gnomon.claimable_stages"
 operator = "<="
-original = "d.retry_at <= pg_catalog.now()"
-replacement = "d.retry_at < pg_catalog.now()"
-reason = "Differs only at an exact clock instant (ADR-0027): a retry due at the very microsecond the claim's transaction started."
-
-[[accepted]]
-function = "gnomon.claim_stage"
-operator = "<="
-original = "d.lease_until <= pg_catalog.now()"
-replacement = "d.lease_until < pg_catalog.now()"
-reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the claim's transaction started."
+original = "c.due_at <= pg_catalog.now()"
+replacement = "c.due_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a retry due, or a lease that runs out, at the very microsecond the claim's or the count's transaction started."
 
 [[accepted]]
 function = "gnomon.schedule_maintain"
@@ -3395,20 +3388,6 @@ operator = "drop term"
 original = "r.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: gnomon.check_write_scope refuses a Tenant other than the caller's first, and the writer's update policy on maintain_request repeats the Tenant term."
-
-[[accepted]]
-function = "gnomon.count_due"
-operator = "<="
-original = "d.retry_at <= pg_catalog.now()"
-replacement = "d.retry_at < pg_catalog.now()"
-reason = "Differs only at an exact clock instant (ADR-0027): a retry due at the very microsecond the count's transaction started."
-
-[[accepted]]
-function = "gnomon.count_due"
-operator = "<="
-original = "d.lease_until <= pg_catalog.now()"
-replacement = "d.lease_until < pg_catalog.now()"
-reason = "Differs only at an exact clock instant (ADR-0027): a lease that runs out at the very microsecond the count's transaction started."
 
 [[accepted]]
 function = "gnomon.count_due"

@@ -8,6 +8,12 @@
 //! claims again. It returns when the deadline has passed, the stage limit is
 //! reached or nothing is due.
 //!
+//! The claim keeps arrival order (ADR-0060): the queued Extractions of a
+//! Scope run one at a time across all workers, in the order their Episodes
+//! were recorded, and one waiting for a retry holds back the later ones.
+//! Sentence and embedding stages are outside that order, and so are the
+//! stages of an `add_episode` that waits.
+//!
 //! A `maintain` run is queued the same way, by Scope, in
 //! `gnomon.maintain_request`: an Erasure asks for one in its own transaction,
 //! and [`QueueSettings::maintain_every`] makes each Scope of the worker due on
@@ -215,8 +221,8 @@ pub struct WorkerReport {
 struct Abandoned;
 
 impl Pipeline {
-    /// Claims due stage records, and `maintain` requests when none is due,
-    /// and runs them, until `deadline` from now has passed, `max_stages` have
+    /// Claims due stage records, and `maintain` requests when no stage is to
+    /// be claimed, and runs them, until `deadline` from now has passed, `max_stages` have
     /// run or nothing is due. `caller` is a worker, `as_worker(tenant, scope)`
     /// (ADR-0011).
     ///

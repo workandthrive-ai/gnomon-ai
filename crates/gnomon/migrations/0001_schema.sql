@@ -1072,6 +1072,9 @@ create table gnomon.stage_record (
     constraint stage_record_stage_shape check (stage ~ '^[a-z][a-z0-9_]{0,62}$'),
   status gnomon.stage_status not null default 'pending',
   attempts integer not null default 0 check (attempts >= 0),
+  -- Whether the record is in the arrival order of its Scope, which the claim
+  -- keeps (ADR-0060). It is set when the record is written.
+  in_order boolean not null default false,
   last_error_code text
     constraint stage_record_last_error_code_shape
     check (last_error_code ~ '^[a-z][a-z0-9_.]{0,62}$'),

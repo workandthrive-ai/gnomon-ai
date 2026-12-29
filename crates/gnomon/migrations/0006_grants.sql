@@ -568,8 +568,12 @@ grant execute on function gnomon.merge_versions(uuid, text, uuid, boolean, times
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.merge_candidates(uuid, text, uuid, boolean, timestamptz, timestamptz, timestamptz)
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.stage_pending(uuid, uuid, text)
+grant execute on function gnomon.stage_pending(uuid, uuid, text, boolean)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.queue_lock_key(uuid, text)
+  to gnomon_writer;
+grant execute on function gnomon.claimable_stages(uuid, text[], uuid)
+  to gnomon_writer;
 grant execute on function gnomon.claim_stage(uuid, uuid, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.finish_stage(uuid, uuid, text, integer, gnomon.stage_status, text, integer, interval)

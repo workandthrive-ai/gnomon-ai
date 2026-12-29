@@ -702,6 +702,12 @@ impl Pipeline {
 
     /// Stores the Episode and runs its stages as `caller`.
     ///
+    /// A call that waits runs its stages outside the Scope's arrival order.
+    /// One that does not wait queues the Extraction in that order, and a
+    /// later call that waits for the same Episode reports its stages as
+    /// pending while an earlier Extraction of the Scope is not done
+    /// (ADR-0060).
+    ///
     /// A call with an ID that exists resumes at the first unfinished stage.
     /// A second call that runs while another holds a stage waits for it, then
     /// continues from the stage records. A stage that fails is recorded on
@@ -1069,8 +1075,16 @@ async fn store_episode(
             },
         };
         if new.evidence {
-            tx.write_stages(&[StageWrite::pending(id, Stage::Graph.name())])
-                .await?;
+            // The queue applies Extraction in arrival order, and a call that
+            // waits runs its own outside that order (ADR-0060). A record that
+            // exists keeps its mark.
+            let graph = Stage::Graph.name();
+            let pending = if request.wait {
+                StageWrite::pending(id, graph)
+            } else {
+                StageWrite::pending_in_order(id, graph)
+            };
+            tx.write_stages(&[pending]).await?;
         }
         tx.commit().await?;
         return Ok((id, tenant, share));
