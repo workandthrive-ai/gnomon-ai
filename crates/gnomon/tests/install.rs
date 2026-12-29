@@ -162,7 +162,7 @@ async fn check_the_hand_over(client: &Client) {
     for (function, owner) in [
         (support::REGISTER_KIND, "gnomon_definer"),
         (
-            "gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text)",
+            "gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text, boolean, boolean)",
             "gnomon_writer",
         ),
         ("gnomon.erase_episode(uuid, uuid)", "gnomon_eraser"),

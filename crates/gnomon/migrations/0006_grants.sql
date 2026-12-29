@@ -224,7 +224,8 @@ grant select on gnomon.tenancy
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 
 grant select on gnomon.episode to authenticated, gnomon_worker, gnomon_writer;
-grant insert (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+grant insert (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+              evidence, from_person)
   on gnomon.episode to gnomon_writer;
 grant select, delete on gnomon.episode to gnomon_eraser;
 -- `select ... for update` needs an UPDATE right on some column, and an
@@ -445,10 +446,11 @@ grant execute on function gnomon.is_scope(text)
 grant execute on function gnomon.require_scope(text)
   to gnomon_writer, gnomon_eraser;
 grant execute on function
-  gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text)
+  gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text, boolean, boolean)
   to authenticated, gnomon_worker;
 grant execute on function
-  gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer, text, text)
+  gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer, text, text,
+                                 boolean, boolean)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_episode(uuid, uuid)
   to authenticated, gnomon_worker;

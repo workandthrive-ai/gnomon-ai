@@ -44,11 +44,11 @@ No Kind is added for semantic or episodic memory. Only standing preferences have
 
 ## Consequences
 
-None of this is built yet.
+The person mark is built on the Store and the Rust crate, as the boolean `from_person` of an Episode (#679). Nothing reads it yet, and nothing else here is built.
 
 - A preference takes effect once Extraction has run, not when the message is recorded (ADR-0036).
 - How reliably Extraction picks out a preference, and how it reads "stop doing that", is not measured.
-- No field today says that an Episode is a person's own message. Authority below zero marks a Note, and nothing marks a document or a tool result an application adds. The spec chooses the mark.
+- `from_person` says that an Episode is a person's own message, which Authority does not: Authority below zero marks a Note, and no Authority marks a document or a tool result an application adds.
 - An agent connected only over MCP cannot create a preference, because all it writes are Notes (ADR-0034).
 - A member of a shared space can set a preference that binds everyone in that space.
 - A user's private preferences do not apply in a shared space.

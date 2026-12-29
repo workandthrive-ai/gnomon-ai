@@ -539,6 +539,13 @@ create table gnomon.episode (
   -- reads no meaning into either, and both are optional (ADR-0034).
   speaker text,
   conversation text,
+  -- Whether Versions may be derived from it. An agent's reply is not
+  -- evidence: it is kept and read as background, and no Contribution,
+  -- statement or Citation is made of it (ADR-0034, 0003).
+  evidence boolean not null default true,
+  -- Whether it is a person's own message (ADR-0043). Authority is a merge
+  -- rank and does not say this.
+  from_person boolean not null default false,
   -- What an index on the Conversation holds. A key has no length limit, and
   -- a B-tree entry has one. It is a column and not an index expression,
   -- because `hashtextextended` is not leakproof, so under row-level security

@@ -346,6 +346,13 @@ pub(super) async fn run(
                 "Episode {episode} is not visible to the caller"
             ))));
         };
+        // Only a stage queued by hand is of such an Episode, and the Store
+        // would refuse what it extracts (ADR-0034).
+        if !row.evidence {
+            return Err(Failure::Store(Error::InvalidWrite(format!(
+                "Episode {episode} is not evidence, and gets no Extraction"
+            ))));
+        }
         (row, node_kinds, edge_kinds, read)
     };
     let scope = episode_row.scope.clone();

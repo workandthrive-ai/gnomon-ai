@@ -23,7 +23,7 @@ pub const SEVENTH_FILE: &str = include_str!("upgrade/0007_later_file.sql");
 /// `REPLACED` under `gnomon_writer`, drops `DROPPED` and creates `RECREATED`
 /// under `gnomon_writer`, and adds `ADDED` under `gnomon_definer`.
 pub const REPLACED: &str =
-    "gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text)";
+    "gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text, boolean, boolean)";
 pub const RECREATED: &str = "gnomon.count_due(uuid, text)";
 pub const DROPPED: &str = "gnomon.count_due(uuid)";
 pub const ADDED: &str = "gnomon.count_kinds(uuid)";

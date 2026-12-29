@@ -22,7 +22,9 @@ create or replace function gnomon.record_episode(
   p_reference_time timestamptz,
   p_authority integer,
   p_speaker text default null,
-  p_conversation text default null
+  p_conversation text default null,
+  p_evidence boolean default true,
+  p_from_person boolean default false
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -33,9 +35,10 @@ create or replace function gnomon.record_episode(
     perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     insert into gnomon.episode
-        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+         evidence, from_person)
       values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority,
-              p_speaker, p_conversation)
+              p_speaker, p_conversation, p_evidence, p_from_person)
       returning id into v_id;
     return v_id;
   end

@@ -4218,3 +4218,10 @@ operator = "drop term"
 original = "r.tenant_id = p.tenant_id"
 replacement = "true"
 reason = "Equivalent: row-level security on episode_retraction holds the Retractions to the caller's Tenant, which is the earlier Episode's."
+
+[[accepted]]
+function = "gnomon.write_of_non_evidence_check"
+operator = "drop term"
+original = "e.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on episode repeats the Tenant term."

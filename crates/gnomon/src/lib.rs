@@ -254,12 +254,20 @@ pub struct NewEpisode {
     pub speaker: Option<String>,
     /// The exchange it was said in, if any.
     pub conversation: Option<Conversation>,
+    /// Whether Versions may be derived from it. An agent's reply is not
+    /// evidence: gnomon keeps it and reads it as background, and the Store
+    /// refuses any Contribution, statement or Citation of it (ADR-0034).
+    pub evidence: bool,
+    /// Whether it is a person's own message (ADR-0043). Only the application
+    /// or its adapter sets it, never a model.
+    pub from_person: bool,
 }
 
 impl NewEpisode {
-    /// An Episode with no Tenant, Authority, Speaker or Conversation. Set
-    /// those with struct update syntax, `..NewEpisode::new(...)`, so that a
-    /// field added later does not change the caller.
+    /// An Episode that is evidence and not marked as a person's own message,
+    /// with no Tenant, Authority, Speaker or Conversation. Set those with
+    /// struct update syntax, `..NewEpisode::new(...)`, so that a field added
+    /// later does not change the caller.
     pub fn new(scope: Scope, content: impl Into<String>, reference_time: Timestamp) -> Self {
         NewEpisode {
             tenant: None,
@@ -269,6 +277,8 @@ impl NewEpisode {
             authority: None,
             speaker: None,
             conversation: None,
+            evidence: true,
+            from_person: false,
         }
     }
 }
@@ -293,6 +303,11 @@ pub struct Episode {
     pub speaker: Option<String>,
     /// The exchange it was said in, or `None`.
     pub conversation: Option<Conversation>,
+    /// Whether Versions may be derived from it
+    /// ([`NewEpisode::evidence`]).
+    pub evidence: bool,
+    /// Whether it is a person's own message ([`NewEpisode::from_person`]).
+    pub from_person: bool,
     /// When gnomon recorded the Episode.
     pub recorded_at: Timestamp,
     /// Who recorded the Episode, as the deployment's `gnomon.user_id()`

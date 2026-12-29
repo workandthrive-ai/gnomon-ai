@@ -346,6 +346,12 @@ pub struct AddEpisode {
     pub speaker: Option<String>,
     /// As [`NewEpisode::conversation`](crate::NewEpisode::conversation).
     pub conversation: Option<Conversation>,
+    /// As [`NewEpisode::evidence`](crate::NewEpisode::evidence). One that is
+    /// not evidence gets no Extraction, so the call runs no stage and its
+    /// result lists none.
+    pub evidence: bool,
+    /// As [`NewEpisode::from_person`](crate::NewEpisode::from_person).
+    pub from_person: bool,
     /// `false` stores the Episode and returns its ID without running the
     /// stages.
     pub wait: bool,
@@ -364,7 +370,8 @@ pub struct AddEpisode {
 }
 
 impl AddEpisode {
-    /// A call that waits for its stages, with no ID, Tenant, Authority,
+    /// A call that waits for its stages, of an Episode that is evidence and
+    /// not marked as a person's own message, with no ID, Tenant, Authority,
     /// Speaker or Conversation.
     pub fn new(scope: Scope, content: impl Into<String>, reference_time: Timestamp) -> Self {
         AddEpisode {
@@ -376,6 +383,8 @@ impl AddEpisode {
             authority: None,
             speaker: None,
             conversation: None,
+            evidence: true,
+            from_person: false,
             wait: true,
             background: Vec::new(),
         }
@@ -452,7 +461,8 @@ pub struct StageResult {
 pub struct AddEpisodeResult {
     /// The Episode's ID.
     pub episode: EpisodeId,
-    /// One entry for each stage, in order.
+    /// One entry for each stage, in order. There are none for an Episode
+    /// that is not evidence.
     pub stages: Vec<StageResult>,
 }
 
@@ -480,10 +490,11 @@ pub enum PipelineError {
     #[error(transparent)]
     Store(#[from] Error),
     /// The Episode ID exists with other content, Scope, Reference time,
-    /// Authority, Speaker or Conversation. An Episode is immutable.
+    /// Authority, Speaker, Conversation, evidence mark or person mark. An
+    /// Episode is immutable.
     #[error(
-        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker \
-         or Conversation"
+        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker, \
+         Conversation, evidence mark or person mark"
     )]
     EpisodeMismatch(EpisodeId),
     /// A background Episode does not exist, or the caller cannot read it.
@@ -675,9 +686,13 @@ impl Pipeline {
         self
     }
 
-    /// The stages this Pipeline runs, in order. Each stage's commit writes
-    /// the pending record of the next.
-    fn stages(&self) -> Vec<&'static str> {
+    /// The stages this Pipeline runs for an Episode, in order. Each stage's
+    /// commit writes the pending record of the next. There are none for one
+    /// that is not evidence, which gets no Extraction.
+    fn stages(&self, evidence: bool) -> Vec<&'static str> {
+        if !evidence {
+            return Vec::new();
+        }
         let mut stages = vec![GRAPH_STAGE, SENTENCE_STAGE];
         if self.embedder.is_some() {
             stages.push(EMBEDDING_STAGE);
@@ -707,7 +722,7 @@ impl Pipeline {
         }
         let records = caller.stage_records(tenant, episode).await?;
         let stages = self
-            .stages()
+            .stages(request.evidence)
             .into_iter()
             .map(|stage| StageResult {
                 stage: stage.to_owned(),
@@ -1015,7 +1030,7 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
 }
 
 /// Stores the Episode, or finds it again under its ID, and writes the
-/// pending record of the first stage, in one transaction.
+/// pending record of the first stage, if it has one, in one transaction.
 async fn store_episode(
     caller: &Caller<'_>,
     request: &AddEpisode,
@@ -1025,6 +1040,8 @@ async fn store_episode(
         authority: request.authority,
         speaker: request.speaker.clone(),
         conversation: request.conversation.clone(),
+        evidence: request.evidence,
+        from_person: request.from_person,
         ..NewEpisode::new(
             request.scope.clone(),
             request.content.clone(),
@@ -1051,8 +1068,10 @@ async fn store_episode(
                 },
             },
         };
-        tx.write_stages(&[StageWrite::pending(id, Stage::Graph.name())])
-            .await?;
+        if new.evidence {
+            tx.write_stages(&[StageWrite::pending(id, Stage::Graph.name())])
+                .await?;
+        }
         tx.commit().await?;
         return Ok((id, tenant, share));
     }
@@ -1076,6 +1095,8 @@ fn same(existing: &Episode, new: &NewEpisode) -> bool {
         && existing.authority == new.authority
         && existing.speaker == new.speaker
         && existing.conversation == new.conversation
+        && existing.evidence == new.evidence
+        && existing.from_person == new.from_person
         && existing.reference_time == stored(new.reference_time)
 }
 

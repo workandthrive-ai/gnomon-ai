@@ -16,11 +16,12 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
 };
 use gnomon::pipeline::{
-    AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, PipelineError, QueueSettings,
-    StageReport, Timing,
+    AddEpisode, AddEpisodeResult, GRAPH_STAGE, KindBrief, Ontology, Pipeline, PipelineError,
+    QueueSettings, StageReport, Timing,
 };
 use gnomon::{
-    Conversation, EpisodeId, KindOf, NewEpisode, NewKind, Scope, StageStatus, Store, WriteStatus,
+    Conversation, EpisodeId, KindOf, NewEpisode, NewKind, Scope, StageStatus, StageWrite, Store,
+    WriteStatus,
 };
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
@@ -443,6 +444,45 @@ async fn a_retry_that_changes_the_speaker_or_conversation_fails_and_an_identical
             changed.conversation
         );
     }
+}
+
+#[tokio::test]
+async fn a_retry_that_changes_the_evidence_or_person_mark_fails_and_an_identical_one_matches() {
+    let w = world().await;
+    let pipeline = Pipeline::new(Script::steady().models(), ontology()).with_timing(fast());
+    for (evidence, from_person) in [(true, true), (false, false)] {
+        let mut r = request(&w);
+        r.id = Some(EpisodeId(uuid::Uuid::now_v7_for_test()));
+        r.evidence = evidence;
+        r.from_person = from_person;
+        pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+
+        let again = pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+        assert_eq!(Some(again.episode), r.id);
+
+        for changed in [
+            AddEpisode {
+                evidence: !evidence,
+                ..r.clone()
+            },
+            AddEpisode {
+                from_person: !from_person,
+                ..r.clone()
+            },
+        ] {
+            let err = pipeline
+                .add_episode(&w.caller(), changed.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, PipelineError::EpisodeMismatch(_)),
+                "evidence {} from_person {}: {err:?}",
+                changed.evidence,
+                changed.from_person
+            );
+        }
+    }
+    assert_eq!(count(&w, "episode").await, 2);
 }
 
 #[tokio::test]
@@ -1420,4 +1460,100 @@ async fn a_spend_cap_is_tried_once_and_the_stage_record_keeps_its_code() {
         .await
         .unwrap();
     assert_eq!(records[0].status, StageStatus::Retry);
+}
+
+/// A Pipeline whose queue retries at once and asks for no `maintain` run.
+fn queueing(model: &Arc<Script>) -> Pipeline {
+    Pipeline::new(model.models(), ontology())
+        .with_timing(fast())
+        .with_queue(QueueSettings {
+            retry_backoff: Duration::ZERO,
+            maintain_every: None,
+            ..QueueSettings::default()
+        })
+}
+
+#[tokio::test]
+async fn an_episode_that_is_not_evidence_is_stored_and_no_model_reads_it() {
+    let w = world().await;
+    let model = Script::steady();
+    let pipeline = queueing(&model);
+
+    for wait in [true, false] {
+        let mut r = request(&w);
+        r.evidence = false;
+        r.wait = wait;
+        let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+        assert!(result.stages.is_empty(), "wait {wait}: {result:?}");
+        assert!(result.is_complete(), "wait {wait}: {result:?}");
+        let kept = w
+            .caller()
+            .read_episode(w.tenant, result.episode)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!kept.evidence);
+    }
+    let report = pipeline
+        .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 10)
+        .await
+        .unwrap();
+
+    assert_eq!(report.stages, 0, "{report:?}");
+    assert!(model.requests().is_empty());
+    assert_eq!(count(&w, "episode").await, 2);
+    assert_eq!(count(&w, "stage_record").await, 0);
+}
+
+#[tokio::test]
+async fn a_graph_stage_queued_for_an_episode_that_is_not_evidence_fails_with_no_model_call() {
+    // Any caller that may write the Scope may queue a stage of any name.
+    let w = world().await;
+    let model = Script::steady();
+    let pipeline = queueing(&model);
+    let mut r = request(&w);
+    r.evidence = false;
+    let added = pipeline.add_episode(&w.caller(), r).await.unwrap();
+    w.caller()
+        .write_stages(w.tenant, &[StageWrite::pending(added.episode, GRAPH_STAGE)])
+        .await
+        .unwrap();
+
+    let report = pipeline
+        .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 10)
+        .await
+        .unwrap();
+
+    assert_eq!((report.stages, report.failed), (1, 1), "{report:?}");
+    assert!(model.requests().is_empty());
+    let records = w.stage_records_of(SCOPE, added.episode).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, StageStatus::Failed);
+    assert_eq!(
+        records[0].last_error.as_ref().unwrap().code,
+        "store.invalid_write"
+    );
+}
+
+#[tokio::test]
+async fn an_episode_that_is_not_evidence_is_read_as_background() {
+    let w = world().await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let mut reply = request(&w);
+    reply.content = "Shall I book the second flight?".into();
+    reply.reference_time = at(2024, 2, 1);
+    reply.conversation = Some(Conversation::new("thread-1"));
+    reply.evidence = false;
+    let reply = pipeline.add_episode(&w.caller(), reply).await.unwrap();
+
+    let result = pipeline
+        .add_episode(&w.caller(), request_in_thread(&w))
+        .await
+        .unwrap();
+
+    assert_eq!(background_read(&result), [reply.episode]);
+    let text = model.requests()[0].messages[0].text.clone();
+    assert!(text.contains("Shall I book the second flight?"), "{text}");
 }

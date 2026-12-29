@@ -24,7 +24,7 @@ impl Transaction {
         self.in_tenant(episode.tenant)?;
         let rows = self
             .query(
-                "select gnomon.record_episode($1, $2, $3, $4, $5, $6, $7)",
+                "select gnomon.record_episode($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.scope.as_str(), Type::TEXT),
@@ -36,6 +36,8 @@ impl Transaction {
                         &episode.conversation.as_ref().map(Conversation::as_str),
                         Type::TEXT,
                     ),
+                    (&episode.evidence, Type::BOOL),
+                    (&episode.from_person, Type::BOOL),
                 ],
             )
             .await?;
@@ -53,7 +55,7 @@ impl Transaction {
         self.in_tenant(episode.tenant)?;
         let rows = self
             .query(
-                "select gnomon.record_episode_with_id($1, $2, $3, $4, $5, $6, $7, $8)",
+                "select gnomon.record_episode_with_id($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.scope.as_str(), Type::TEXT),
@@ -66,6 +68,8 @@ impl Transaction {
                         &episode.conversation.as_ref().map(Conversation::as_str),
                         Type::TEXT,
                     ),
+                    (&episode.evidence, Type::BOOL),
+                    (&episode.from_person, Type::BOOL),
                 ],
             )
             .await?;
@@ -178,7 +182,7 @@ impl Transaction {
 
 /// The columns of `gnomon.read_episode`, in the order [`episode_record`]
 /// reads them.
-const EPISODE: [&str; 12] = [
+const EPISODE: [&str; 14] = [
     "tenant_id",
     "scope",
     "id",
@@ -191,6 +195,8 @@ const EPISODE: [&str; 12] = [
     "retracted_by",
     "speaker",
     "conversation",
+    "evidence",
+    "from_person",
 ];
 
 /// The columns of `gnomon.retract_episode`, in the order [`retraction`] reads
@@ -225,6 +231,8 @@ fn episode_record<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<Episode, 
         authority: columns.get(5)?,
         speaker: columns.get(10)?,
         conversation: columns.get::<Option<String>>(11)?.map(Conversation::new),
+        evidence: columns.get(12)?,
+        from_person: columns.get(13)?,
         recorded_at: columns.get(6)?,
         recorded_by: columns.get(7)?,
         retracted,
@@ -273,6 +281,8 @@ mod tests {
             .with(&Some("retractor"), Type::TEXT)
             .with(&Some("Ada"), Type::TEXT)
             .with(&Some("thread-1"), Type::TEXT)
+            .with(&false, Type::BOOL)
+            .with(&true, Type::BOOL)
     }
 
     fn decode(row: &FakeRow) -> Result<Episode, Error> {
@@ -292,6 +302,8 @@ mod tests {
                 authority: Some(3),
                 speaker: Some("Ada".into()),
                 conversation: Some(Conversation::new("thread-1")),
+                evidence: false,
+                from_person: true,
                 recorded_at: at("2024-02-01T00:00:00Z"),
                 recorded_by: Some("writer".into()),
                 retracted: Some(EpisodeRetracted {

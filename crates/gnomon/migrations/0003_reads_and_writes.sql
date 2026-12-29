@@ -432,7 +432,9 @@ create function gnomon.record_episode(
   p_reference_time timestamptz,
   p_authority integer,
   p_speaker text default null,
-  p_conversation text default null
+  p_conversation text default null,
+  p_evidence boolean default true,
+  p_from_person boolean default false
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -443,9 +445,10 @@ create function gnomon.record_episode(
     perform gnomon.refuse_read_only_scope(p_scope);
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
     insert into gnomon.episode
-        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+         evidence, from_person)
       values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority,
-              p_speaker, p_conversation)
+              p_speaker, p_conversation, p_evidence, p_from_person)
       returning id into v_id;
     return v_id;
   end
@@ -465,7 +468,9 @@ create function gnomon.record_episode_with_id(
   p_reference_time timestamptz,
   p_authority integer,
   p_speaker text default null,
-  p_conversation text default null
+  p_conversation text default null,
+  p_evidence boolean default true,
+  p_from_person boolean default false
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -479,9 +484,10 @@ create function gnomon.record_episode_with_id(
     end if;
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
     insert into gnomon.episode
-        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation)
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+         evidence, from_person)
       values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority,
-              p_speaker, p_conversation)
+              p_speaker, p_conversation, p_evidence, p_from_person)
       returning id into v_id;
     return v_id;
   end
@@ -502,12 +508,15 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
     retracted_at timestamptz,
     retracted_by text,
     speaker text,
-    conversation text
+    conversation text,
+    evidence boolean,
+    from_person boolean
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select e.tenant_id, e.scope, e.id, e.content, e.reference_time, e.authority, e.recorded_at,
-           e.recorded_by, r.recorded_at, r.recorded_by, e.speaker, e.conversation
+           e.recorded_by, r.recorded_at, r.recorded_by, e.speaker, e.conversation, e.evidence,
+           e.from_person
     from gnomon.episode e
     left join gnomon.episode_retraction r
       on r.tenant_id = e.tenant_id and r.episode_id = e.id
@@ -3336,6 +3345,52 @@ create function gnomon.episode_retraction_check_insert() returns trigger
 
 create trigger episode_retraction_check_insert before insert on gnomon.episode_retraction
   for each row execute function gnomon.episode_retraction_check_insert();
+
+-- Nothing is derived from an Episode that is not evidence, such as an agent's
+-- reply: no Contribution, statement, bound statement or Citation, of a
+-- Version, a Summary or a Community, names one (ADR-0034). The mark never
+-- changes, so the row's insert is the time to judge it, under the claims that
+-- insert it, and not at commit. Erasure's replay is let past, as it is past
+-- the other checks of a write (ADR-0009).
+create function gnomon.write_of_non_evidence_check() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if exists (
+      select from gnomon.episode e
+      where e.tenant_id = new.tenant_id and e.id = new.episode_id and not e.evidence
+    ) then
+      raise exception using errcode = '9GW01',
+        message = format('Episode %s is not evidence, and no Contribution, statement, '
+          'bound statement or Citation is made of it', new.episode_id);
+    end if;
+    return new;
+  end
+  $$;
+
+create trigger statement_of_non_evidence before insert on gnomon.statement
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger contribution_of_non_evidence before insert on gnomon.contribution
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger bound_statement_of_non_evidence before insert on gnomon.bound_statement
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger citation_of_non_evidence before insert on gnomon.citation
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger summary_citation_of_non_evidence before insert on gnomon.summary_citation
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger community_citation_of_non_evidence before insert on gnomon.community_citation
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
 
 -- A retracted Episode takes no new rows (ADR-0028, #258). At commit, a
 -- transaction is refused if it inserted a Contribution, statement, bound
