@@ -1,0 +1,6 @@
+{"section":"replacement","id":"rp-01","ends":true,"reference_time":"2024-06-01T09:00:00Z","old_to":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"new_from":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"old_holds":false,"new_holds":true}
+{"section":"replacement","id":"rp-02","ends":true,"reference_time":"2024-06-01T09:00:00Z","old_to":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"new_from":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"old_holds":false,"new_holds":true}
+{"section":"replacement","id":"rp-03","ends":true,"reference_time":"2024-06-01T09:00:00Z","old_to":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"new_from":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"old_holds":false,"new_holds":true}
+{"section":"replacement","id":"rp-04","ends":true,"reference_time":"2024-06-01T09:00:00Z","old_to":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"new_from":{"at":"2024-06-01T09:00:00Z","precision":"instant"},"old_holds":false,"new_holds":true}
+{"section":"replacement","id":"rp-05","ends":false,"reference_time":"2024-06-01T09:00:00Z","old_to":null,"new_from":null,"old_holds":true,"new_holds":true}
+{"section":"replacement","id":"rp-06","ends":false,"reference_time":"2024-06-01T09:00:00Z","old_to":null,"new_from":null,"old_holds":true,"new_holds":true}

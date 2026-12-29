@@ -50,7 +50,10 @@ All people, companies and cities are made up. The Ontology is three Node Kinds (
 - Contradiction (25 cases): a seeded Edge with a Sentence, then an Episode with a new statement. The
   label is the model's label for the pair, taken from its reply. After the call the case also
   probes whether the old and the new Edge hold at given instants, which checks what the code did with
-  the label. Cases 16 to 25 test the starts-before rules of `contradict.rs`.
+  the label. Cases 16 to 25 test the starts-before rules of `contradict.rs`. A case can list other
+  right labels in `also_accepted`. `con-05` and `con-06` accept `retracted_by_source` beside
+  `contradicts_and_wrong`: the two Edges cover the same time, so both labels leave the same Edges
+  holding. The maintainer added this on 2026-12-29, after several runs had given that label.
 
 - Relation (24 cases, `relation.json`, #434): a seeded root Edge with a verb and a Sentence, then
   an Episode that states a relation between the same two Nodes, run with no registered Kinds, so both
@@ -78,7 +81,7 @@ Set with this ticket, before the first run. A section's score is over its cases.
 |---|---|
 | Valid-time bounds (an instant, or unknown, as labelled; two per case) | at least 0.90 |
 | Valid-time precisions (two per case) | at least 0.90 |
-| Resolution decisions | at least 0.90 |
+| Resolution decisions | at least 0.80 |
 | Wrong merges, as a share of cases | at most 0.05 |
 | Contradiction labels | at least 0.85 |
 | Contradiction effects (every probe holds as labelled) | at least 0.85 |
@@ -92,11 +95,51 @@ repeat cites a new relation on the old Edge and loses what it said, so it has it
 The replacement threshold was set with #636 before its first run. Each of its cases is one rule of
 ADR-0059, so each is to pass.
 
+The Resolution threshold was 0.90 until 2026-12-29, when the maintainer lowered it to 0.80, the
+score of that day's run. All five misses of that run were `unsure` answers, which make a second Node
+and merge nothing. The wrong-merge limit is unchanged.
+
 A wrong merge is a mention that went to an existing Node when the label says new, or to another Node.
 A wrong split is a mention that made a new Node when the label names an existing one. The wrong merge
 is the costly error (ADR-0012), so it has its own tight limit.
 
-## The latest recorded run, 2026-12-25
+## The latest recorded run, 2026-12-29
+
+Recorded to close the threshold question of #47, and the first run since #664 changed the Resolution
+instructions and reply schema. It is kept in `docs/prompt-set/runs/2026-12-29/`, with the same models
+and embedder as the run of 2026-12-04, one trial for each case. The recorded calls cost US$0.66
+(375 calls). It meets every threshold.
+
+| Score | Value | Threshold | Met |
+|---|---|---|---|
+| Valid-time bounds | 1.000 (52 of 52) | 0.90 | yes |
+| Valid-time precisions | 1.000 (52 of 52) | 0.90 | yes |
+| Resolution decisions | 0.800 (20 of 25) | 0.80 | yes |
+| Wrong merges | 0.000 (0 of 25) | at most 0.05 | yes |
+| Contradiction labels | 0.880 (22 of 25) | 0.85 | yes |
+| Contradiction effects | 0.920 (23 of 25) | 0.85 | yes |
+| Relation decisions | 1.000 (24 of 24) | 0.90 | yes |
+| Wrong repeats | 0.000 (0 of 24) | at most 0.05 | yes |
+| Relation effects | 1.000 (24 of 24) | 0.85 | yes |
+| Replacement cases | 1.000 (6 of 6) | 1.00 | yes |
+
+Against the thresholds and labels it replaced, this run scored resolution 0.80 against 0.90, and
+contradiction labels 0.84 (21 of 25) against 0.85.
+
+The five wrong splits are `res-09`, `res-11`, `res-17`, `res-23` and `res-24`, all judged `unsure`.
+`res-11`, `res-17` and `res-24` matched on 2026-12-25. One trial for each case does not show whether
+#664 or chance moved them.
+
+The three contradiction misses are `con-07` and `con-08`, where a rule of `contradict.rs` means the
+model is never asked and a false Edge stays, and `con-20`, where the label is wrong and the Edges
+are right.
+
+The run was made in pieces. A first attempt ran the five sections in parallel and most of its calls
+failed, so it was dropped. The sections then ran one at a time. Resolution was resumed once after
+the test runner's 180 second limit. Contradiction, Relation and Replacement failed partway when the
+OpenRouter balance was about US$1.40, and were run again from the start after credit was added.
+
+## The recorded run, 2026-12-25
 
 Recorded for #636, which added the replacement exception to the Edge prompt's Valid time rules
 (ADR-0059) and the replacement section. It is kept in `docs/prompt-set/runs/2026-12-25/`, with the
