@@ -20,7 +20,7 @@ A stage record gains a mark that says it is in the order. A claim takes a marked
 - Otherwise only the earliest marked record that is pending or waiting for a retry can be claimed, and only when it is due.
 - A succeeded or failed record holds nothing back.
 
-The claim first takes an exclusive advisory lock of the Scope's queue, without waiting, and skips a Scope whose lock is taken. It reads the records after it holds the lock. The lock ends when the claim commits, so none is held during a model call. Without the lock, two claims can each see a different earliest record when one record commits between them.
+Before it takes a marked record, the claim takes an exclusive advisory lock of the Scope's queue, without waiting. While another claim holds that lock, it skips the Scope's marked records and can still take its records outside the order. It reads the records after it holds the lock. The lock ends when the claim commits, so none is held during a model call. Without the lock, two claims can each see a different earliest record when one record commits between them.
 
 A stage that has passed the retry limit is not claimed again. The claim marks it failed and goes on to the next record, so an Episode that kills its worker on every attempt does not hold its Scope for good.
 
