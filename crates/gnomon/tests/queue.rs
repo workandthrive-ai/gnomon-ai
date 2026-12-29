@@ -149,6 +149,24 @@ async fn count(w: &World, table: &str) -> i64 {
 
 const LONG: Duration = Duration::from_secs(60);
 
+/// Makes `time` pass for the queue without waiting for it: every lease, retry
+/// and `maintain` request is due that much earlier by the database's clock.
+async fn pass(w: &World, time: Duration) {
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "update gnomon.stage_record
+               set retry_at = retry_at - interval '{0} milliseconds',
+                   lease_until = lease_until - interval '{0} milliseconds';
+             update gnomon.maintain_request
+               set due_at = due_at - interval '{0} milliseconds',
+                   lease_until = lease_until - interval '{0} milliseconds'",
+            time.as_millis()
+        ))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_queued_episode_is_run_stage_by_stage_and_the_report_counts_them() {
     let w = World::new().await;
@@ -339,18 +357,13 @@ async fn a_stage_running_at_the_deadline_is_abandoned_and_the_next_worker_finish
             })
         })
     };
-    // The lease is 1.5 seconds, and the stage is given 100 ms and a grace of
+    // The lease is 40 seconds, and the stage is given 100 ms and a grace of
     // 100 ms.
-    let timing = Timing {
-        stage_deadline: Duration::from_millis(1500),
-        lease_margin: Duration::ZERO,
-        ..fast()
-    };
     let queue = QueueSettings {
         deadline_grace: Duration::from_millis(100),
         ..settings()
     };
-    let p = pipeline(&model, timing, queue);
+    let p = pipeline(&model, fast(), queue);
     let episode = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
 
     let report = p
@@ -368,7 +381,7 @@ async fn a_stage_running_at_the_deadline_is_abandoned_and_the_next_worker_finish
     let early = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(early.stages, 0);
 
-    tokio::time::sleep(Duration::from_millis(1600)).await;
+    pass(&w, Duration::from_secs(40)).await;
     let next = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(next.succeeded, 2, "{next:?}");
     assert_eq!(count(&w, "node").await, 2);
@@ -383,7 +396,7 @@ async fn a_lease_that_a_crashed_worker_left_ends_and_another_worker_finishes_the
     // A worker claims the stage and dies: it never finishes the record.
     let dead = w
         .caller()
-        .claim_stage(w.tenant, None, Duration::from_millis(300))
+        .claim_stage(w.tenant, None, LONG)
         .await
         .unwrap()
         .expect("a stage is due");
@@ -392,7 +405,7 @@ async fn a_lease_that_a_crashed_worker_left_ends_and_another_worker_finishes_the
     let early = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(early.stages, 0, "the lease has not ended");
 
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    pass(&w, LONG).await;
     let late = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(late.succeeded, 2);
     let records = w.stage_records_of(SCOPE, episode).await;
@@ -411,7 +424,7 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
         ..fast()
     };
     let queue = QueueSettings {
-        retry_backoff: Duration::from_millis(400),
+        retry_backoff: Duration::from_secs(400),
         ..settings()
     };
     let p = pipeline(&model, timing, queue);
@@ -425,7 +438,7 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
     let wait = |r: &gnomon::StageRecord| {
         (r.retry_at.unwrap().as_millisecond() - r.updated_at.as_millisecond()) as f64 / 1000.0
     };
-    assert!((wait(record) - 0.4).abs() < 0.01, "{}", wait(record));
+    assert!((wait(record) - 400.0).abs() < 0.01, "{}", wait(record));
 
     assert_eq!(
         p.run_queue(&w.caller(), w.tenant, LONG, 10)
@@ -434,13 +447,13 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
             .stages,
         0
     );
-    tokio::time::sleep(Duration::from_millis(450)).await;
+    pass(&w, Duration::from_secs(400)).await;
     let second = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!((second.stages, second.retried), (1, 1));
     let record = &w.stage_records_of(SCOPE, episode).await[0];
-    assert!((wait(record) - 0.8).abs() < 0.01, "{}", wait(record));
+    assert!((wait(record) - 800.0).abs() < 0.01, "{}", wait(record));
 
-    tokio::time::sleep(Duration::from_millis(850)).await;
+    pass(&w, Duration::from_secs(800)).await;
     let third = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!((third.stages, third.failed), (1, 1));
     let record = &w.stage_records_of(SCOPE, episode).await[0];
@@ -449,7 +462,7 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
     assert_eq!(record.last_error.as_ref().unwrap().code, "model.network");
 
     // It stays failed, and visible.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    pass(&w, Duration::from_secs(3600)).await;
     let after = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(after.stages, 0);
     assert_eq!(after.left_due.stages, 0);
@@ -697,7 +710,7 @@ async fn a_schedule_runs_maintain_for_a_new_scope_and_again_after_the_interval()
     let w = World::new().await;
     let model = Script::steady();
     let queue = QueueSettings {
-        maintain_every: Some(Duration::from_millis(500)),
+        maintain_every: Some(Duration::from_secs(500)),
         ..settings()
     };
     let p = pipeline(&model, fast(), queue);
@@ -707,7 +720,7 @@ async fn a_schedule_runs_maintain_for_a_new_scope_and_again_after_the_interval()
     let second = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(second.maintained, 0, "not due again yet");
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    pass(&w, Duration::from_secs(500)).await;
     let third = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(third.maintained, 1);
 }
@@ -715,14 +728,8 @@ async fn a_schedule_runs_maintain_for_a_new_scope_and_again_after_the_interval()
 #[tokio::test]
 async fn the_worker_loop_stops_claiming_when_it_is_told_to_and_leaves_no_stage_running() {
     let w = World::new().await;
-    let slow = Script::new(|r| {
-        let reply = canned(r);
-        Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            Ok(reply)
-        })
-    });
-    let p = pipeline(&slow, fast(), settings());
+    let held = Held::new(|r| about(r, "Episode 1"));
+    let p = pipeline(&held.model, fast(), settings());
     let mut episodes = Vec::new();
     for i in 0..3 {
         episodes.push(queue_episode(&w, &p, &format!("Episode {i}")).await);
@@ -736,8 +743,10 @@ async fn the_worker_loop_stops_claiming_when_it_is_told_to_and_leaves_no_stage_r
     let caller = w.caller();
 
     let (report, ()) = tokio::join!(p.work(&caller, w.tenant, &worker, &stop), async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // It is told to stop while the second Episode's stage runs.
+        held.entered.notified().await;
         stop.stop();
+        held.open();
     });
 
     assert!(report.stages >= 1 && report.stages < 6, "{report:?}");
