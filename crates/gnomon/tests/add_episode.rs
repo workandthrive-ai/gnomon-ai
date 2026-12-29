@@ -1559,3 +1559,36 @@ async fn a_listed_background_episode_is_shown_with_its_speaker() {
         inputs[0]
     );
 }
+
+/// The instructions of the call that lists the mentions of an Episode by
+/// `speaker`.
+async fn mention_instructions(speaker: Option<&str>) -> String {
+    let w = world().await;
+    let mut r = request(&w);
+    r.speaker = speaker.map(Into::into);
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    graph(&pipeline.add_episode(&w.caller(), r).await.unwrap());
+    model
+        .requests()
+        .iter()
+        .find(|r| r.schema["properties"].get("mentions").is_some())
+        .unwrap()
+        .instructions
+        .clone()
+}
+
+/// The rule that names a thing as the Episode writes it would name the
+/// Speaker "I".
+#[tokio::test]
+async fn a_mention_of_the_speaker_is_named_by_the_speaker_and_not_as_written() {
+    let rule = " When the Episode calls its speaker \"I\", \"me\" or \"my\", give the speaker's \
+                name instead.";
+
+    let said = mention_instructions(Some("Priya Raman")).await;
+    let unsaid = mention_instructions(None).await;
+
+    assert!(said.contains(rule), "{said}");
+    assert!(!said.contains("Priya"), "{said}");
+    assert_eq!(said.replace(rule, ""), unsaid);
+}
