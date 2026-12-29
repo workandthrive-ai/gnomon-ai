@@ -208,7 +208,10 @@ pub struct AddEpisodeRequest {
     /// stages. Left out, it is `true`.
     #[serde(default = "wait_by_default")]
     pub wait: bool,
-    /// Earlier Episodes the model reads as background.
+    /// Earlier Episodes the model reads as background, for an Episode with no
+    /// Conversation. One with a Conversation gets the Episodes just before it
+    /// there, and a call that passes both a `conversation` and this list fails
+    /// with the code `invalid_request`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background: Vec<Uuid>,
 }
@@ -586,6 +589,7 @@ pub enum ApiError {
 impl From<PipelineError> for ApiError {
     fn from(e: PipelineError) -> ApiError {
         match e {
+            PipelineError::BackgroundWithConversation => ApiError::InvalidRequest(e.to_string()),
             PipelineError::Store(e) => ApiError::Store(e),
             PipelineError::EpisodeMismatch(id) => ApiError::EpisodeIdReused(id),
             PipelineError::BackgroundUnreadable(id) => ApiError::BackgroundUnreadable(id),

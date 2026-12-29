@@ -16,7 +16,10 @@ export interface AddEpisodeRequest {
    */
   authority?: number | null
   /**
-   * Earlier Episodes the model reads as background.
+   * Earlier Episodes the model reads as background, for an Episode with no
+   * Conversation. One with a Conversation gets the Episodes just before it
+   * there, and a call that passes both a `conversation` and this list fails
+   * with the code `invalid_request`.
    */
   background?: string[]
   /**

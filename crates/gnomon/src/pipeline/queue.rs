@@ -228,7 +228,8 @@ impl Pipeline {
     /// and is then abandoned to its lease.
     ///
     /// The graph stage of an Episode with a Conversation reads the background a
-    /// waiting call reads, from the Store. It reads no list a caller passed as
+    /// waiting call reads, from the Store. For any other Episode it reads none,
+    /// not even a list the caller passed as
     /// [`AddEpisode::background`](super::AddEpisode::background): the stage
     /// record holds none (ADR-0011).
     ///

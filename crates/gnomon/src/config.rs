@@ -637,9 +637,9 @@ pub struct PipelineConfig {
     /// One string appended to the prompt of each stage, to add rules without
     /// replacing the Pipeline's prompts.
     pub instructions: Option<String>,
-    /// The most earlier Episodes the model reads as background: those one
-    /// `add_episode` call passes, or else those of the Episode's
-    /// Conversation.
+    /// The most earlier Episodes the model reads as background: those of the
+    /// Episode's Conversation, or those one `add_episode` call passes for an
+    /// Episode with none.
     pub max_background_episodes: usize,
     /// Whether the Pipeline may write a Retraction because the model labelled
     /// a current Edge `retracted_by_source`. A deployment with sources it does

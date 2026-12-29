@@ -26,7 +26,7 @@
             ]
           },
           "background": {
-            "description": "Earlier Episodes the model reads as background.",
+            "description": "Earlier Episodes the model reads as background, for an Episode with no\nConversation. One with a Conversation gets the Episodes just before it\nthere, and a call that passes both a `conversation` and this list fails\nwith the code `invalid_request`.",
             "items": {
               "format": "uuid",
               "type": "string"

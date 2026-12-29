@@ -1084,30 +1084,28 @@ async fn a_retracted_episode_is_not_read_as_background() {
 }
 
 #[tokio::test]
-async fn a_list_of_background_ids_is_read_in_place_of_the_conversation() {
+async fn a_conversation_and_a_list_of_background_ids_are_refused_before_anything_is_stored() {
     let w = world().await;
-    said(
-        &w,
-        SCOPE,
-        Some("thread-1"),
-        at(2024, 2, 1),
-        "In the thread.",
-    )
-    .await;
     let listed = said(&w, SCOPE, None, at(2024, 2, 2), "A listed document.").await;
+    let missing = EpisodeId(uuid::Uuid::now_v7_for_test());
+    let stored = count(&w, "episode").await;
     let model = Script::steady();
     let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
-    let mut r = request_in_thread(&w);
-    r.background = vec![listed];
-
-    let result = pipeline.add_episode(&w.caller(), r).await.unwrap();
-
-    assert_eq!(background_read(&result), [listed]);
-    assert!(
-        !model.requests()[0].messages[0]
-            .text
-            .contains("In the thread.")
-    );
+    // Whether the call waits, and whether the list is good, make no
+    // difference.
+    for (wait, background) in [(true, listed), (false, listed), (true, missing)] {
+        let mut r = request_in_thread(&w);
+        r.wait = wait;
+        r.background = vec![background];
+        let err = pipeline.add_episode(&w.caller(), r).await.unwrap_err();
+        assert!(
+            matches!(err, PipelineError::BackgroundWithConversation),
+            "{err:?}"
+        );
+    }
+    assert!(model.requests().is_empty());
+    assert_eq!(count(&w, "episode").await, stored);
+    assert_eq!(count(&w, "stage_record").await, 0);
 }
 
 /// How the graph stage of an Episode comes to run.

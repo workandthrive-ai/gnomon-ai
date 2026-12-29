@@ -23,7 +23,10 @@ class AddEpisodeRequest(TypedDict):
     # The rank the consumer gives this Episode, if any. Ranked merge uses it
     # to choose between values that Episodes state for one property.
     authority: NotRequired[int | None]
-    # Earlier Episodes the model reads as background.
+    # Earlier Episodes the model reads as background, for an Episode with no
+    # Conversation. One with a Conversation gets the Episodes just before it
+    # there, and a call that passes both a `conversation` and this list fails
+    # with the code `invalid_request`.
     background: NotRequired[list[str]]
     # The Episode's text.
     content: str

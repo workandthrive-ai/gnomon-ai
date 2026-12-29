@@ -353,11 +353,13 @@ pub struct AddEpisode {
     /// and "the project". They are read-only: nothing the call writes cites
     /// them. At most [`PipelineConfig::max_background_episodes`].
     ///
-    /// Empty, an Episode with a [`conversation`](AddEpisode::conversation)
-    /// gets the Episodes just before it in that Conversation and its Scope, of
-    /// those recorded by then (ADR-0034), and any other Episode none. A list is read in their place,
-    /// by this call alone: no stage record holds it, so a stage the queue runs
-    /// reads the Conversation's.
+    /// The list is for an Episode with no
+    /// [`conversation`](AddEpisode::conversation). One with a Conversation gets
+    /// the Episodes just before it in that Conversation and its Scope, of those
+    /// recorded by then, and a call that passes both is refused with
+    /// [`PipelineError::BackgroundWithConversation`] (ADR-0034). This call alone
+    /// reads the list: no stage record holds it, so a stage the queue runs reads
+    /// none.
     pub background: Vec<EpisodeId>,
 }
 
@@ -498,6 +500,14 @@ pub enum PipelineError {
         /// How many the call gave.
         given: usize,
     },
+    /// The call passed both a Conversation and a list of background Episodes.
+    /// A stage the queue runs reads the Conversation and knows no list, so
+    /// the two could give one Episode different backgrounds (ADR-0034).
+    #[error(
+        "a call passes a Conversation or a list of background Episodes, not both: the \
+         background of an Episode with a Conversation is read from that Conversation"
+    )]
+    BackgroundWithConversation,
 }
 
 impl Pipeline {
@@ -713,13 +723,17 @@ impl Pipeline {
         Ok(AddEpisodeResult { episode, stages })
     }
 
-    /// The background IDs without repeats, once the call is known to be
-    /// within the limit and every Episode is readable by the caller.
+    /// The background IDs without repeats, once the call is known to have no
+    /// Conversation beside them and to be within the limit, and every Episode
+    /// is readable by the caller.
     async fn check_background(
         &self,
         caller: &Caller<'_>,
         request: &AddEpisode,
     ) -> Result<Vec<EpisodeId>, PipelineError> {
+        if request.conversation.is_some() && !request.background.is_empty() {
+            return Err(PipelineError::BackgroundWithConversation);
+        }
         let mut ids = Vec::new();
         for id in &request.background {
             if !ids.contains(id) {

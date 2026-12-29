@@ -319,11 +319,11 @@ pub(super) async fn run(
         let mut tx = caller.transaction(tenant).await?;
         let row = tx.read_episode(episode).await?;
         // Background Episodes are read under the caller's row-level
-        // security. A list the caller passed is read in place of the
-        // Conversation's Episodes, and one of them that has gone since the
-        // call began is skipped.
+        // security. A call passes a list only for an Episode with no
+        // Conversation, and one of the list that has gone since the call
+        // began is skipped.
         let mut read = Vec::new();
-        if background.is_empty() && row.as_ref().is_some_and(|r| r.conversation.is_some()) {
+        if row.as_ref().is_some_and(|r| r.conversation.is_some()) {
             read = tx.read_background(episode, cx.max_background).await?;
         }
         for id in background {
