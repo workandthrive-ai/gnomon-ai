@@ -101,17 +101,18 @@ impl Transaction {
 
     /// The Episodes just before `episode` in its Conversation and Scope, of
     /// those recorded no later than it, at most `limit` of them, oldest first,
-    /// each with its content. None for an Episode with no Conversation.
+    /// each with its content and Speaker. None for an Episode with no
+    /// Conversation.
     pub(crate) async fn read_background(
         &mut self,
         episode: EpisodeId,
         limit: usize,
-    ) -> Result<Vec<(EpisodeId, String)>, Error> {
+    ) -> Result<Vec<BackgroundEpisode>, Error> {
         let call = self.call();
         let limit = i32::try_from(limit).unwrap_or(i32::MAX);
         let rows = self
             .query(
-                "select id, content from gnomon.read_background($1, $2, $3)",
+                "select id, content, speaker from gnomon.read_background($1, $2, $3)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.0, Type::UUID),
@@ -122,8 +123,17 @@ impl Transaction {
         let background = rows
             .iter()
             .map(|r| {
-                let columns = Columns::new(r, 0, &["id", "content"], "gnomon.read_background");
-                Ok((EpisodeId(columns.get(0)?), columns.get(1)?))
+                let columns = Columns::new(
+                    r,
+                    0,
+                    &["id", "content", "speaker"],
+                    "gnomon.read_background",
+                );
+                Ok(BackgroundEpisode {
+                    id: EpisodeId(columns.get(0)?),
+                    content: columns.get(1)?,
+                    speaker: columns.get(2)?,
+                })
             })
             .collect::<Result<_, Error>>()?;
         self.done(call, background)
@@ -178,6 +188,13 @@ impl Transaction {
         ));
         Ok(erasure)
     }
+}
+
+/// What Extraction reads of an Episode it has as background.
+pub(crate) struct BackgroundEpisode {
+    pub id: EpisodeId,
+    pub content: String,
+    pub speaker: Option<String>,
 }
 
 /// The columns of `gnomon.read_episode`, in the order [`episode_record`]

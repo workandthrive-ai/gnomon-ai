@@ -524,7 +524,8 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
   $$;
 
 -- The Episodes Extraction reads as background for one: at most `p_limit` of
--- the Episodes just before it in its Conversation and Scope, oldest first.
+-- the Episodes just before it in its Conversation and Scope, oldest first,
+-- each with its content and Speaker.
 -- One Episode is before another by Reference time, then Recorded time, then
 -- ID, so an imported Conversation is read in the order it was said. One
 -- recorded later than this Episode is left out, whatever its Reference time,
@@ -538,7 +539,7 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
 -- its own, not joined to the earlier ones, and the `offset 0` keeps the
 -- planner from making an anti-join of the Retraction lookup.
 create function gnomon.read_background(p_tenant_id uuid, p_episode_id uuid, p_limit integer)
-  returns table (id uuid, content text)
+  returns table (id uuid, content text, speaker text)
   language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
   declare
@@ -547,9 +548,9 @@ create function gnomon.read_background(p_tenant_id uuid, p_episode_id uuid, p_li
     select x.* into e from gnomon.episode x
     where x.tenant_id = p_tenant_id and x.id = p_episode_id;
     return query
-      select b.id, b.content
+      select b.id, b.content, b.speaker
       from (
-        select p.id, p.content, p.reference_time, p.recorded_at
+        select p.id, p.content, p.speaker, p.reference_time, p.recorded_at
         from gnomon.episode p
         where p.tenant_id = e.tenant_id and p.scope = e.scope
           and p.conversation_key = e.conversation_key
