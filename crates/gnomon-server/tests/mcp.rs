@@ -1582,6 +1582,12 @@ async fn add_episode_refuses_the_arguments_a_note_sets() {
         .as_str()
         .unwrap();
     assert!(!episode_id.contains("Speaker"), "{episode_id}");
+    // An Episode the application recorded can hold the same four values, and
+    // its ID is refused: only a Note resumes.
+    assert!(
+        episode_id.contains("The ID of a Note with the same content"),
+        "{episode_id}"
+    );
     for (argument, value) in [
         ("authority", json!(9)),
         ("speaker", json!("Priya")),

@@ -354,9 +354,9 @@ const NOTE_ARGUMENTS: [&str; 4] = ["authority", "speaker", "evidence", "from_per
 
 /// What the tool's `episode_id` argument means over MCP, which takes fewer
 /// values than the Operation's.
-const EPISODE_ID_DESCRIPTION: &str = "The Note's ID, a UUID. Left out, the call makes one. An ID \
-    that exists with the same content, Scope, Reference time and Conversation resumes at the \
-    first unfinished stage, and with other values it fails with the code `episode_id_reused`.";
+const EPISODE_ID_DESCRIPTION: &str = "The Note's ID, a UUID. Left out, the call makes one. The ID \
+    of a Note with the same content, Scope, Reference time and Conversation resumes at the first \
+    unfinished stage. The ID of any other Episode fails with the code `episode_id_reused`.";
 
 /// The body of the `add_episode` Operation for the tool's `arguments`: the
 /// Note they describe. An argument the tool does not take is refused.
