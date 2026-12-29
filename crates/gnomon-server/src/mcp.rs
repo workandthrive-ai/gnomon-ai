@@ -431,12 +431,14 @@ fn tool(name: &'static str, exposure: McpTool) -> Tool {
     if let Some(Value::Object(properties)) = input.get_mut("properties") {
         // The deployment decides whether `add_episode` waits, and the server
         // decides what kind of Episode a model records (ADR-0034).
-        properties.remove("wait");
-        for argument in NOTE_ARGUMENTS {
-            properties.remove(argument);
-        }
-        if let Some(Value::Object(id)) = properties.get_mut("episode_id") {
-            id.insert("description".into(), EPISODE_ID_DESCRIPTION.into());
+        if name == api::ADD_EPISODE {
+            properties.remove("wait");
+            for argument in NOTE_ARGUMENTS {
+                properties.remove(argument);
+            }
+            if let Some(Value::Object(id)) = properties.get_mut("episode_id") {
+                id.insert("description".into(), EPISODE_ID_DESCRIPTION.into());
+            }
         }
         if let Some(Value::Object(tenant)) = properties.get_mut("tenant") {
             tenant.insert("description".into(), TENANT_DESCRIPTION.into());

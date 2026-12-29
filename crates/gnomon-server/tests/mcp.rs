@@ -1508,6 +1508,33 @@ async fn add_episode_waits_unless_the_worker_works_in_the_callers_tenant() {
     }
 }
 
+/// Only `add_episode` records a Note, so no other tool that names an Episode
+/// calls its `episode_id` a Note's or says that sending it again resumes it.
+#[tokio::test]
+async fn only_add_episode_describes_its_episode_id_as_a_notes() {
+    Capture::install();
+    let server = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            erasure: true,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let token = server.mcp_token(&support::tenant().to_string(), &["support"]);
+    let client = connect(&server.mcp_url(), Some(&token), None)
+        .await
+        .unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    for name in ["retract_episode", "erase_episode"] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let description = tool.input_schema["properties"]["episode_id"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!description.contains("Note"), "{name}: {description}");
+    }
+}
+
 /// The tool takes no `wait`: the deployment decides, so a call that names
 /// one is refused, and the schema leaves it out.
 #[tokio::test]
