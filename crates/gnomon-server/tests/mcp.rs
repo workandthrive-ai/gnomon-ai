@@ -1127,9 +1127,14 @@ impl Mcp {
     }
 }
 
-/// `operation` as a tool call on `server`, as `caller`. A token the server
-/// refuses is the 401 challenge, which is the code `unauthenticated`.
-async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
+/// `operation` as a tool call on `server`, as `caller`, or `None` when the
+/// server refuses the token with the 401 challenge.
+async fn tool_result(
+    server: &Running,
+    caller: &Caller,
+    operation: &str,
+    input: Value,
+) -> Option<CallToolResult> {
     let kind = caller.token.as_deref().unwrap_or(default_token(operation));
     let token = server
         .issuer
@@ -1138,7 +1143,7 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
         Ok(client) => client,
         Err(refused) => {
             assert!(refused.auth_challenge().is_some(), "{refused}");
-            return Outcome::Error("unauthenticated".into());
+            return None;
         }
     };
     let Value::Object(arguments) = input else {
@@ -1148,6 +1153,15 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
         .call_tool(CallToolRequestParams::new(operation.to_owned()).with_arguments(arguments))
         .await
         .unwrap();
+    Some(result)
+}
+
+/// The outcome of `operation` as a tool call on `server`, as `caller`. A
+/// refused token is the code `unauthenticated`.
+async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
+    let Some(result) = tool_result(server, caller, operation, input).await else {
+        return Outcome::Error("unauthenticated".into());
+    };
     let structured = result.structured_content.clone();
     if result.is_error == Some(true) {
         let code = structured.expect("a structured error")["code"].clone();
@@ -1162,6 +1176,23 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
         }
         None => Outcome::Ok(Value::String(text(&result).to_owned())),
     }
+}
+
+/// Checks that `result` refuses one of the arguments of `input` that the tool
+/// does not take, and names it. Another fault of the input has the same code,
+/// so the code alone would let a tool that takes the argument pass.
+fn assert_refuses_an_argument(result: &CallToolResult, input: &Value) {
+    assert_eq!(result.is_error, Some(true), "{input}");
+    let refusal = result.structured_content.as_ref().unwrap();
+    assert_eq!(refusal["code"], "invalid_request", "{input}");
+    let detail = refusal["detail"].as_str().unwrap();
+    assert!(
+        NOT_TOOL_ARGUMENTS.iter().any(|argument| {
+            input.get(argument).is_some()
+                && detail.contains(&format!("`{argument}` is not an argument of the MCP tool"))
+        }),
+        "{input}: {detail}"
+    );
 }
 
 /// `operation` over the HTTP API of `server`, as `caller`.
@@ -1205,8 +1236,10 @@ impl Surface for Mcp {
                 {
                     let mut arguments = input.clone();
                     arguments.as_object_mut().unwrap().remove("wait");
-                    let refused = tool_outcome(&self.waits, &caller, &operation, arguments).await;
-                    assert_eq!(refused, Outcome::Error("invalid_request".into()), "{input}");
+                    let refused = tool_result(&self.waits, &caller, &operation, arguments)
+                        .await
+                        .expect("a token the server accepts");
+                    assert_refuses_an_argument(&refused, &input);
                     Reply {
                         outcome: http_outcome(&self.waits, &caller, &operation, input).await,
                         ran: Ran {
