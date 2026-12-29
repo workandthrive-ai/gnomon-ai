@@ -1728,3 +1728,47 @@ async fn an_episode_that_is_not_evidence_is_read_as_background() {
     let text = model.requests()[0].messages[0].text.clone();
     assert!(text.contains("Shall I book the second flight?"), "{text}");
 }
+
+#[tokio::test]
+async fn an_episode_that_is_not_evidence_can_be_retracted_and_erased() {
+    let w = world().await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let said = pipeline
+        .add_episode(&w.caller(), request(&w))
+        .await
+        .unwrap();
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        let mut r = request(&w);
+        r.evidence = false;
+        replies.push(pipeline.add_episode(&w.caller(), r).await.unwrap().episode);
+    }
+    let versions = count(&w, "version").await;
+    assert!(versions > 0);
+
+    // Nothing was derived from the reply, so neither touches a Version.
+    let retraction = w
+        .caller()
+        .retract_episode(w.tenant, replies[0])
+        .await
+        .unwrap();
+    assert_eq!(retraction.retracted, []);
+    let read = w.caller().read_episode(w.tenant, replies[0]).await.unwrap();
+    assert!(read.unwrap().retracted.is_some());
+
+    let erasure = w.erase(replies[0]).await;
+    assert_eq!(erasure.recomputed_nodes, []);
+    assert_eq!(erasure.erased_nodes, []);
+    let read = w.caller().read_episode(w.tenant, replies[0]).await.unwrap();
+    assert_eq!(read, None);
+    assert_eq!(count(&w, "version").await, versions);
+
+    // The Scope's Erasure takes the other reply with the rest.
+    let erasure = w.erase_scope(SCOPE).await;
+    let mut erased = vec![said.episode, replies[1]];
+    erased.sort_by_key(|e| e.0);
+    assert_eq!(erasure.erased_episodes, erased);
+    assert_eq!(count(&w, "episode").await, 0);
+    assert_eq!(count(&w, "version").await, 0);
+}
