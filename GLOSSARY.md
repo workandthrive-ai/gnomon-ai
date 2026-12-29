@@ -123,11 +123,11 @@ The link from a Version, Summary or Community to an Episode it was derived from,
 _Avoid_: support, cites edge, provenance link, reference
 
 **Erasure**:
-Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value and Valid-time bound it alone supplied to a Version that survives, and of every Sentence, Summary or Community that drew on anything it removes, leaving no tombstone. A text drew on whatever its writer was given, whether or not it cites it. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
+Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value and Valid-time bound it alone supplied to a Version that survives, and of every Sentence, Summary or Community that drew on anything it removes, leaving no tombstone. A text drew on whatever its writer was given, whether or not it cites it. Whoever writes a Summary or a Community cites every Episode it drew on, because where Erasing an Episode takes no name and no Edge, only those Citations show which texts to remove. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
 _Avoid_: delete, purge, hard delete
 
 **Erasure count**:
-A number the Store keeps for each Scope, which every Erasure that reaches the Scope advances. Whoever writes a Sentence, a Summary or a Community reads the count before anything the text is written from, and the write carries it. The Store refuses the write once the count has moved. It says that something was erased, and never what.
+A number the Store keeps for a group of a Tenant's Scopes, which every Erasure that reaches one of them advances. Each Scope belongs to one group, and the Store keeps no Scope key with the number. Whoever writes a Sentence, a Summary or a Community reads the count before anything the text is written from, and the write carries it. The Store refuses the write once the count has moved. It says that something was erased in one of those Scopes, and never what.
 _Avoid_: tombstone, version, epoch, generation
 
 ### Derived content
