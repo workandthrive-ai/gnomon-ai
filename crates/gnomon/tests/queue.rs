@@ -790,6 +790,7 @@ async fn a_maintain_request_accepts_and_refuses_a_finish_in_each_state() {
     // Asked for again while waiting, so due at once. Then asked for again
     // while leased: still leased, and due at once after the success.
     w.erase(spare[0]).await;
+    lost(finish(&second, &succeeded).await);
     let third = claim(LONG).await.expect("an Erasure asked");
     assert_eq!(third.attempt, 3);
     w.erase(spare[1]).await;

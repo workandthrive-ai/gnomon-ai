@@ -4687,7 +4687,8 @@ create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
   end
   $$;
 
--- Finishes a claimed run. `p_claim_id` is the id its claim returned. A run that succeeded (`p_error_code` null) is next due `p_next` from now, or
+-- Finishes a claimed run. `p_claim_id` is the id its claim returned. A
+-- run that succeeded (`p_error_code` null) is next due `p_next` from now, or
 -- never when `p_next` is null, and at once when an Erasure asked for a run
 -- since the claim. A run that failed is due `p_retry_after` from now. A
 -- finish after another claim took the Scope fails with SQLSTATE 9GS01. A run

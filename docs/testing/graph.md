@@ -234,7 +234,9 @@
   tests predate Erasure, so the ones that erase the higher-Authority Episode delete its rows as the
   operator. Two cases write after the Episode Retraction (#196, ADR-0028, #258): a write that cites
   the retracted Episode alone, and one that repeats a value a standing Episode states, are both
-  refused at commit and leave no row of it. A transaction that writes a value citing an Episode and
+  refused at commit and leave no row of it. On a Node the Episode had not touched, a write after
+  the Retraction is refused too, and a write made while the Retraction is uncommitted is not, which
+  an ignored test shows. A transaction that writes a value citing an Episode and
   retracts it is refused, in either order. A bound statement takes the same commit-time check: one
   that cites a retracted Episode is refused, on a Node and on an Edge, and so is one followed by the
   Episode Retraction in its own transaction. A call that changes no bound and cites a retracted
