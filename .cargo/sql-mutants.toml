@@ -2776,7 +2776,7 @@ function = "gnomon.erase_episode"
 operator = "="
 original = "s.tenant_id = p_tenant_id"
 replacement = "s.tenant_id <> p_tenant_id"
-reason = "Equivalent at both occurrences, the statement selects in the lock loop's v_touched and in each T0: row-level security shows only the caller's Tenant, so the select finds no statement. Every statement of the Episode was written with a Contribution of the Episode to the same Node or Edge at the same Recorded time, which the contribution select beside it finds, so the Nodes and Edges and each T0 stay the same."
+reason = "Equivalent at the two occurrences that survive, the statement selects in the lock loop's v_touched and in each T0 (the one at the update of gnomon.statement that clears version_id is killed): row-level security shows only the caller's Tenant, so the select finds no statement. Every statement of the Episode was written with a Contribution of the Episode to the same Node or Edge at the same Recorded time, which the contribution select beside it finds, so the Nodes and Edges and each T0 stay the same."
 
 [[accepted]]
 function = "gnomon.erase_episode"
@@ -2847,6 +2847,41 @@ operator = "drop term"
 original = "e.tenant_id = new.tenant_id"
 replacement = "true"
 reason = "Equivalent: only Retract Episode inserts the row, after it refuses a Tenant other than the caller's, and row-level security on episode repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retraction_of_written_episode_check"
+operator = "drop term"
+original = "x.tenant_id = new.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on each table the check reads repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retraction_of_written_episode_check"
+operator = "="
+original = "x.tenant_id = new.tenant_id"
+replacement = "x.tenant_id <> new.tenant_id"
+reason = "Equivalent at the statement look-up, the occurrence that survives (those at the other five look-ups are killed): every statement is written with a Contribution of its Episode in the same transaction, which the look-up before it finds."
+
+[[accepted]]
+function = "gnomon.retraction_of_written_episode_check"
+operator = "drop term"
+original = "x.written_in = me"
+replacement = "true"
+reason = "Equivalent: a Citation with this transaction's start time, or whose Summary or Community has it, was written by this transaction. Only another that started in the same microsecond could differ, and no test can arrange one."
+
+[[accepted]]
+function = "gnomon.retraction_of_written_episode_check"
+operator = "drop term"
+original = "s.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on each table the check reads repeats the Tenant term."
+
+[[accepted]]
+function = "gnomon.retraction_of_written_episode_check"
+operator = "drop term"
+original = "c.tenant_id = x.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on each table the check reads repeats the Tenant term."
 
 [[accepted]]
 function = "gnomon.write_of_retracted_episode_check"
