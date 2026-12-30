@@ -1,56 +1,127 @@
-//! PROTOTYPE, see `FINDINGS.md`. The merge and Erasure rules as one pass over a log of rows, to
-//! compare with the model of the parent module.
+//! PROTOTYPE, see `FINDINGS.md`. The merge and Erasure rules as one pass over
+//! a log of rows, to compare with the model of the parent module.
 //!
 //! It differs in three ways:
 //!
 //! - A bound that a write takes from another Episode is stored on the write
-//!   itself, not as a bound statement for each supplier. [`Taking`] says how it
-//!   is judged later.
+//!   itself, not as a bound statement for each supplier. It holds while a
+//!   standing Episode states that instant for a place it may come from.
 //! - A statement of a bound is one row that names every bound it moves. The
 //!   rows apply in the order they were recorded, and one applies whole or not
 //!   at all, so no set of held groups has to be solved.
 //! - A Kind's rule is fixed once anything is stored, so no row records it.
 //!
 //! The merge itself, which picks a winner for each property and day, is the
-//! same.
+//! same. It also covers what that model does not: the precision of a bound
+//! (ADR-0008), Corrections, and Edges that take a bound from each other.
+
+use std::collections::BTreeSet;
 
 use super::{
     Case, Day, Episode, Erased, Erasure, HOLDS, Outcome, Property, Read, Rule, Side, Step, Tx,
-    ValidTime, Value, Write, instant, writer,
+    Value, instant, writer,
 };
 
-/// How a merge judges a bound taken from another Episode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Taking {
-    /// It is the bound that the rows it was taken from have now.
-    Rows,
-    /// It is the instant it was, while any standing row states that instant, of
-    /// the place it was taken from or of one that place took it from.
-    Instant,
+/// How finely a bound is stated, coarsest first. A bound stores the start of
+/// its period, and here a week is 4 days and a month 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Precision {
+    Month,
+    Week,
+    Day,
 }
 
-/// The bound a write took: the instant, the places whose rows may state it, and
-/// the rows that had the bound where it was read. The places are the one it
-/// was read from and, where that one had taken the same instant, those it took
-/// it from: a repeat of an Edge that ends where another starts takes an end
-/// that only the other Edge's rows state.
+/// A stated bound: the first day of its period, and its precision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    pub day: Day,
+    pub precision: Precision,
+}
+
+impl At {
+    /// The period of `precision` that `day` lies in.
+    pub fn new(day: Day, precision: Precision) -> At {
+        let length = match precision {
+            Precision::Month => 8,
+            Precision::Week => 4,
+            Precision::Day => 1,
+        };
+        At {
+            day: day - day.rem_euclid(length),
+            precision,
+        }
+    }
+
+    fn day(day: Day) -> At {
+        At::new(day, Precision::Day)
+    }
+}
+
+/// A Valid time: a start and an end, each `None` where unknown or open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub from: Option<At>,
+    pub to: Option<At>,
+}
+
+impl Span {
+    fn side(self, side: Side) -> Option<At> {
+        match side {
+            Side::From => self.from,
+            Side::To => self.to,
+        }
+    }
+
+    fn with(mut self, side: Side, at: At) -> Span {
+        match side {
+            Side::From => self.from = Some(at),
+            Side::To => self.to = Some(at),
+        }
+        self
+    }
+
+    pub fn is_empty(self) -> bool {
+        matches!((self.from, self.to), (Some(a), Some(b)) if a.day >= b.day)
+    }
+
+    pub fn covers(self, d: Day) -> bool {
+        self.from.is_none_or(|a| a.day <= d) && self.to.is_none_or(|b| d < b.day)
+    }
+}
+
+/// A bound a write took from another Episode: the instant, in the precision the
+/// Version it was taken from showed, and the places whose rows may state it. Those are the place it was read from and, where that one had taken the
+/// same instant, those it took it from: a repeat of an Edge that ends where
+/// another starts takes an end that only the other Edge's rows state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
-    at: Day,
-    places: Vec<usize>,
-    rows: Vec<(usize, Side)>,
+    pub at: At,
+    pub places: BTreeSet<usize>,
+    /// The Retract Episode that left no standing Episode stating it, as its
+    /// Recorded time. It does not hold again after that, whoever states the
+    /// instant later, so a write to one place never changes another.
+    pub lapsed: Option<usize>,
+    /// The Episodes ADR-0058 would record as suppliers when the bound was
+    /// taken. The merge does not read it. The tests compare with it.
+    pub suppliers: BTreeSet<usize>,
 }
 
 /// One bound of a row: what its own Episode stated, and what it took. The
-/// taken bound applies while it stands, and else the Episode's own.
+/// taken bound applies while it holds, and else the Episode's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bound {
-    own: Option<Day>,
-    taken: Option<Taken>,
+    pub own: Option<At>,
+    pub taken: Option<Taken>,
+}
+
+impl Bound {
+    fn own(own: Option<At>) -> Bound {
+        Bound { own, taken: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Body {
+pub enum Body {
     /// Values and nulls over a Valid time. A Retraction names in `of` the rows
     /// it retracts, and counts only while one of them stands.
     Claim {
@@ -68,68 +139,175 @@ enum Body {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    place: usize,
-    episode: usize,
-    tx: usize,
+    pub place: usize,
+    pub episode: usize,
+    pub tx: usize,
     ord: usize,
-    body: Body,
+    pub body: Body,
 }
 
-/// One transaction: one of the parent model's, or one of the two that join
-/// two places, which that model does not have.
+impl Row {
+    /// The bounds the row holds.
+    pub fn bounds(&self) -> impl Iterator<Item = &Bound> {
+        let (a, b) = match &self.body {
+            Body::Claim { from, to, .. } => (from, Some(to)),
+            Body::Move { at, .. } => (at, None),
+        };
+        std::iter::once(a).chain(b)
+    }
+}
+
+/// What one Episode states of one place: values over a Valid time.
+#[derive(Clone, Debug)]
+pub struct Statement {
+    pub place: usize,
+    pub episode: usize,
+    pub span: Span,
+    pub values: Vec<(Property, Value)>,
+}
+
+/// One transaction. A `day` names the Version of the place that holds then.
 #[derive(Clone, Debug)]
 pub enum Op {
-    Tx(Tx),
-    /// A write that ends where the Version of place `other` that holds at
-    /// `day` starts. Its own `valid.stop` is what its Episode stated.
+    Write(Vec<Statement>),
+    /// A write that ends where the Version of `other` starts, as the older of
+    /// two Edges that contradict does. What it states of its end is its own.
     WriteUntil {
-        write: Write,
+        statement: Statement,
         other: usize,
         day: Day,
     },
-    /// A statement that the Version of `node` that holds at `day` ends where
-    /// the Version of `other` that holds at `other_day` starts.
+    /// A Correction of a Version, clipped to it: on each side where the
+    /// Version's bound is the narrower, it takes that one (#624).
+    Correct {
+        statement: Statement,
+        day: Day,
+    },
+    End {
+        place: usize,
+        episode: usize,
+        at: At,
+    },
+    Retract {
+        place: usize,
+        episode: usize,
+        day: Day,
+    },
+    RetractEpisode(usize),
+    /// Erase Episode, within the sequence.
+    EraseEpisode(usize),
+    SetRule(Rule),
+    StateBound {
+        place: usize,
+        episode: usize,
+        day: Day,
+        side: Side,
+        at: At,
+    },
+    /// A statement that a Version ends where the Version of `other` starts.
     EndAtStart {
-        node: usize,
+        place: usize,
         episode: usize,
         day: Day,
         other: usize,
         other_day: Day,
     },
+    Repeat {
+        place: usize,
+        episode: usize,
+        day: Day,
+        span: Span,
+    },
+}
+
+impl From<&Tx> for Op {
+    /// The parent model's transaction, with every bound a day.
+    fn from(tx: &Tx) -> Op {
+        match *tx {
+            Tx::Writes(ref ws) => Op::Write(
+                ws.iter()
+                    .map(|w| Statement {
+                        place: w.node,
+                        episode: w.episode,
+                        span: Span {
+                            from: w.valid.start.map(At::day),
+                            to: w.valid.stop.map(At::day),
+                        },
+                        values: w.values.clone(),
+                    })
+                    .collect(),
+            ),
+            Tx::Retract { node, episode, day } => Op::Retract {
+                place: node,
+                episode,
+                day,
+            },
+            Tx::EndValidity { node, episode, at } => Op::End {
+                place: node,
+                episode,
+                at: At::day(at),
+            },
+            Tx::RetractEpisode(e) => Op::RetractEpisode(e),
+            Tx::SetRule(rule) => Op::SetRule(rule),
+            Tx::StateBound {
+                node,
+                episode,
+                day,
+                side,
+                at,
+            } => Op::StateBound {
+                place: node,
+                episode,
+                day,
+                side,
+                at: At::day(at),
+            },
+            Tx::Restate {
+                node,
+                episode,
+                day,
+                from,
+                to,
+            } => Op::Repeat {
+                place: node,
+                episode,
+                day,
+                span: Span {
+                    from: from.map(At::day),
+                    to: to.map(At::day),
+                },
+            },
+        }
+    }
 }
 
 /// The log, and the Episode Retractions as (Episode, Recorded time).
 #[derive(Clone, Debug)]
 pub struct Log {
-    pub taking: Taking,
     rule: Rule,
+    /// A write copies the bounds it takes, as if its Episode had stated them.
+    /// The tests compare with it.
+    copies: bool,
     pub rows: Vec<Row>,
     retractions: Vec<(usize, usize)>,
+    /// The Episodes erased within the sequence, whose rows are gone. A row
+    /// keeps its place in `rows`, so that the others' indexes hold.
+    erased: Vec<usize>,
+}
+
+/// One Version: its Valid time and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub span: Span,
+    pub values: [Value; 2],
 }
 
 type Key = (i64, i64, usize, usize);
 
 /// What one pass leaves: the Valid time of each row that counts.
-struct State(Vec<Option<ValidTime>>);
+pub struct State(pub Vec<Option<Span>>);
 
-fn side_of(v: ValidTime, side: Side) -> Option<Day> {
-    match side {
-        Side::From => v.start,
-        Side::To => v.stop,
-    }
-}
-
-fn moved(mut v: ValidTime, side: Side, at: Day) -> ValidTime {
-    match side {
-        Side::From => v.start = Some(at),
-        Side::To => v.stop = Some(at),
-    }
-    v
-}
-
-fn empty(v: ValidTime) -> bool {
-    matches!((v.start, v.stop), (Some(a), Some(b)) if a >= b)
-}
+const NOTHING: [Value; 2] = [None; 2];
 
 impl Log {
     fn retracted(&self, e: usize, k: usize) -> bool {
@@ -150,61 +328,125 @@ impl Log {
         (authority, reference, row.tx, row.ord)
     }
 
+    /// Whether Episode `e` remains and is not retracted after `k` transactions.
+    pub fn episode_stands(&self, c: &Case, er: &Erased, k: usize, e: usize) -> bool {
+        !er.episode_gone(c, e) && !self.erased.contains(&e) && !self.retracted(e, k)
+    }
+
     /// Whether each row stands after `k` transactions.
-    fn standing(&self, c: &Case, er: &Erased, k: usize) -> Vec<bool> {
+    pub fn standing(&self, c: &Case, er: &Erased, k: usize) -> Vec<bool> {
         let mut out: Vec<bool> = vec![];
         for row in &self.rows {
             let of = match &row.body {
                 Body::Claim { of: Some(of), .. } => of.iter().any(|&i| out[i]),
                 _ => true,
             };
-            out.push(
-                row.tx < k
-                    && of
-                    && !er.episode_gone(c, row.episode)
-                    && !self.retracted(row.episode, k),
-            );
+            out.push(row.tx < k && of && self.episode_stands(c, er, k, row.episode));
         }
         out
     }
 
-    /// Whether a standing row of one of `places` states the instant `at` itself.
-    fn states(&self, standing: &[bool], places: &[usize], at: Day) -> bool {
-        self.rows.iter().zip(standing).any(|(row, &stands)| {
-            stands
-                && places.contains(&row.place)
-                && match &row.body {
-                    Body::Claim { from, to, .. } => from.own == Some(at) || to.own == Some(at),
-                    Body::Move { at: bound, .. } => bound.own == Some(at),
-                }
+    /// The finest precision in which a standing row of one of `places` states
+    /// the instant `day` itself, if any does.
+    pub fn stated(
+        &self,
+        standing: &[bool],
+        places: &BTreeSet<usize>,
+        day: Day,
+    ) -> Option<Precision> {
+        self.rows
+            .iter()
+            .zip(standing)
+            .filter(|&(row, &stands)| stands && places.contains(&row.place))
+            .flat_map(|(row, _)| row.bounds())
+            .filter_map(|bound| bound.own)
+            .filter(|at| at.day == day)
+            .map(|at| at.precision)
+            .max()
+    }
+
+    /// A taken bound as it applies after `k` transactions, if it does: while an
+    /// Episode states it, no finer than that Episode does or than it was when
+    /// it was taken.
+    pub fn holds(&self, standing: &[bool], k: usize, taken: &Taken) -> Option<At> {
+        if taken.lapsed.is_some_and(|t| t < k) {
+            return None;
+        }
+        let precision = self.stated(standing, &taken.places, taken.at.day)?;
+        Some(At {
+            day: taken.at.day,
+            precision: precision.min(taken.at.precision),
         })
     }
 
-    fn resolve(
-        &self,
-        c: &Case,
-        standing: &[bool],
-        so_far: &[Option<ValidTime>],
-        bound: &Bound,
-    ) -> Option<Day> {
-        let taken = bound.taken.as_ref().and_then(|t| match self.taking {
-            Taking::Instant => self.states(standing, &t.places, t.at).then_some(t.at),
-            Taking::Rows => t
-                .rows
-                .iter()
-                .filter_map(|&(i, side)| Some((i, side_of(so_far[i]?, side)?)))
-                .max_by_key(|&(i, _)| self.key(c, &self.rows[i]))
-                .map(|(_, at)| at),
-        });
-        taken.or(bound.own)
+    /// Settles each taken bound once Episodes were retracted or erased: one
+    /// that no row states any more is cleared, and one that only rows of
+    /// retracted Episodes state lapsed with the last of those Retractions.
+    fn settle(&mut self, c: &Case, now: usize) {
+        let none = Erased::default();
+        let standing = self.standing(c, &none, now);
+        let left: Vec<bool> = self
+            .rows
+            .iter()
+            .map(|row| !self.erased.contains(&row.episode))
+            .collect();
+        let after = |t: &Taken| -> Option<Taken> {
+            self.stated(&left, &t.places, t.at.day)?;
+            let mut t = t.clone();
+            if t.lapsed.is_none() && self.stated(&standing, &t.places, t.at.day).is_none() {
+                t.lapsed = self
+                    .rows
+                    .iter()
+                    .zip(&left)
+                    .filter(|&(row, &left)| left && t.places.contains(&row.place))
+                    .filter(|(row, _)| {
+                        row.bounds()
+                            .any(|b| b.own.is_some_and(|at| at.day == t.at.day))
+                    })
+                    .filter_map(|(row, _)| {
+                        let mine = self.retractions.iter().filter(|(e, _)| *e == row.episode);
+                        mine.map(|&(_, t)| t).min()
+                    })
+                    .max();
+            }
+            Some(t)
+        };
+        let settled: Vec<Vec<Option<Taken>>> = self
+            .rows
+            .iter()
+            .map(|row| {
+                row.bounds()
+                    .map(|b| b.taken.as_ref().and_then(after))
+                    .collect()
+            })
+            .collect();
+        for (row, settled) in self.rows.iter_mut().zip(settled) {
+            let mut settled = settled.into_iter();
+            match &mut row.body {
+                Body::Claim { from, to, .. } => {
+                    from.taken = settled.next().flatten();
+                    to.taken = settled.next().flatten();
+                }
+                Body::Move { at, .. } => at.taken = settled.next().flatten(),
+            }
+        }
+    }
+
+    /// The bound as it applies: the taken one while it holds, else its own.
+    fn resolve(&self, standing: &[bool], k: usize, bound: &Bound) -> Option<At> {
+        bound
+            .taken
+            .as_ref()
+            .and_then(|t| self.holds(standing, k, t))
+            .or(bound.own)
     }
 
     /// The one pass: each standing row in the order it was recorded. A repeat
     /// can state a start and an end, in two rows. Where the start is refused,
     /// it is tried once more after the end, which can make room for it.
-    fn state(&self, c: &Case, er: &Erased, k: usize) -> State {
+    pub fn state(&self, c: &Case, er: &Erased, k: usize) -> State {
         let standing = self.standing(c, er, k);
-        let mut valid: Vec<Option<ValidTime>> = vec![];
+        let mut valid: Vec<Option<Span>> = vec![];
         // The statement that last moved each bound.
         let mut moved_by: Vec<[Option<Key>; 2]> = vec![[None; 2]; self.rows.len()];
         let mut refused: Option<usize> = None;
@@ -215,17 +457,17 @@ impl Log {
             }
             match &row.body {
                 Body::Claim { from, to, .. } => {
-                    let v = ValidTime {
-                        start: self.resolve(c, &standing, &valid, from),
-                        stop: self.resolve(c, &standing, &valid, to),
+                    let v = Span {
+                        from: self.resolve(&standing, k, from),
+                        to: self.resolve(&standing, k, to),
                     };
-                    valid[i] = (!empty(v)).then_some(v);
+                    valid[i] = (!v.is_empty()).then_some(v);
                 }
                 Body::Move { .. } => {
-                    let applied = self.apply(c, &standing, &mut valid, &mut moved_by, i);
+                    let applied = self.apply(c, (&standing, k), &mut valid, &mut moved_by, i);
                     let before = refused.take().filter(|&j| self.rows[j].tx == row.tx);
                     if applied && let Some(j) = before {
-                        self.apply(c, &standing, &mut valid, &mut moved_by, j);
+                        self.apply(c, (&standing, k), &mut valid, &mut moved_by, j);
                     }
                     refused = (!applied).then_some(i);
                 }
@@ -239,8 +481,8 @@ impl Log {
     fn apply(
         &self,
         c: &Case,
-        standing: &[bool],
-        valid: &mut [Option<ValidTime>],
+        (standing, k): (&[bool], usize),
+        valid: &mut [Option<Span>],
         moved_by: &mut [[Option<Key>; 2]],
         i: usize,
     ) -> bool {
@@ -248,7 +490,7 @@ impl Log {
         let Body::Move { targets, at } = &row.body else {
             return false;
         };
-        let Some(at) = self.resolve(c, standing, valid, at) else {
+        let Some(at) = self.resolve(standing, k, at) else {
             return false;
         };
         let mine = self.key(c, row);
@@ -260,11 +502,13 @@ impl Log {
             let outranked = self.rule == Rule::Ranked
                 && (c.ep(self.rows[j].episode).authority > mine.0
                     || moved_by[j][side as usize].is_some_and(|by| by > mine));
-            outranked || empty(moved(v, side, at))
+            outranked || v.with(side, at).is_empty()
         });
         if !refused {
-            for (j, side, _) in targets {
-                valid[j] = valid[j].map(|v| moved(v, side, at));
+            for (j, side, v) in targets {
+                // The two sides of one row can both be named only where they
+                // are one instant, and no Valid time is empty.
+                valid[j] = Some(v.with(side, at));
                 moved_by[j][side as usize] = Some(mine);
             }
         }
@@ -296,61 +540,154 @@ impl Log {
             .and_then(|(_, v)| v)
     }
 
-    fn values(&self, c: &Case, state: &State, place: usize, d: Day) -> [Value; 2] {
+    pub fn values(&self, c: &Case, state: &State, place: usize, d: Day) -> [Value; 2] {
         let is_edge = place >= c.node_scopes.len();
         if is_edge && self.value(c, state, place, Property::Holds, d).is_none() {
-            return [None; 2];
+            return NOTHING;
         }
         Property::ALL.map(|p| self.value(c, state, place, p, d))
     }
 
-    /// The rows of a place that count, each side with its bound.
+    /// The bounds of the rows of a place that count.
     fn bounds<'a>(
         &'a self,
         state: &'a State,
         place: usize,
-    ) -> impl Iterator<Item = (usize, Side, Option<Day>)> + 'a {
+    ) -> impl Iterator<Item = (usize, Side, Option<At>)> + 'a {
         self.rows
             .iter()
             .enumerate()
             .filter(move |(_, row)| row.place == place)
             .filter_map(|(i, _)| state.0[i].map(|v| (i, v)))
-            .flat_map(|(i, v)| [(i, Side::From, v.start), (i, Side::To, v.stop)])
+            .flat_map(|(i, v)| [(i, Side::From, v.from), (i, Side::To, v.to)])
     }
 
-    /// The start and the end of the Version of a place that holds at `d`.
-    fn version(&self, c: &Case, state: &State, place: usize, d: Day) -> [Option<Day>; 2] {
+    /// The bound a Version has at `day` on `side`: the finest precision of the
+    /// rows with that side there, else of those with the other (ADR-0008).
+    fn bound_at(&self, state: &State, place: usize, side: Side, day: Day) -> At {
+        let finest = |same: bool| {
+            self.bounds(state, place)
+                .filter(|&(_, s, _)| (s == side) == same)
+                .filter_map(|(_, _, at)| at)
+                .filter(|at| at.day == day)
+                .map(|at| at.precision)
+                .max()
+        };
+        At {
+            day,
+            precision: finest(true)
+                .or_else(|| finest(false))
+                .unwrap_or(Precision::Day),
+        }
+    }
+
+    /// The Valid time of the Version of a place that holds at `d`.
+    fn version(&self, c: &Case, state: &State, place: usize, d: Day) -> Span {
         let here = self.values(c, state, place, d);
-        let at = || self.bounds(state, place).filter_map(|(_, _, at)| at);
-        [
-            at().filter(|&b| b <= d && self.values(c, state, place, b - 1) != here)
-                .max(),
-            at().filter(|&b| d < b && self.values(c, state, place, b) != here)
-                .min(),
-        ]
+        let days = || {
+            self.bounds(state, place)
+                .filter_map(|(_, _, at)| at)
+                .map(|at| at.day)
+        };
+        let from = days()
+            .filter(|&b| b <= d && self.values(c, state, place, b - 1) != here)
+            .max();
+        let to = days()
+            .filter(|&b| d < b && self.values(c, state, place, b) != here)
+            .min();
+        Span {
+            from: from.map(|b| self.bound_at(state, place, Side::From, b)),
+            to: to.map(|b| self.bound_at(state, place, Side::To, b)),
+        }
     }
 
-    fn take(&self, state: &State, place: usize, at: Day) -> Taken {
-        let rows = self
+    /// The Versions of a place, in order of their days.
+    pub fn versions(&self, c: &Case, state: &State, place: usize) -> Vec<Version> {
+        let days: BTreeSet<Day> = self
             .bounds(state, place)
-            .filter(|&(_, _, b)| b == Some(at))
-            .map(|(i, side, _)| (i, side))
+            .filter_map(|(_, _, at)| at)
+            .map(|at| at.day)
             .collect();
-        let took = self
+        let before = days.first().map_or(0, |&d| d - 1);
+        let mut out: Vec<Version> = vec![];
+        for d in std::iter::once(before).chain(days) {
+            let values = self.values(c, state, place, d);
+            let span = self.version(c, state, place, d);
+            if values != NOTHING && out.last().is_none_or(|v| v.span != span) {
+                out.push(Version { span, values });
+            }
+        }
+        out
+    }
+
+    /// The bound `at` of a Version of `place`, to take.
+    fn take(&self, c: &Case, state: &State, k: usize, place: usize, at: Option<At>) -> Bound {
+        let Some(At { day, precision }) = at else {
+            return Bound::default();
+        };
+        if self.copies {
+            return Bound::own(at);
+        }
+        // Only a taken bound that still holds passes its places on. One that
+        // lapsed is gone, as it is where the Episode was erased.
+        let standing = self.standing(c, &Erased::default(), k);
+        let mut places = BTreeSet::from([place]);
+        for taken in self
             .rows
             .iter()
-            .filter(|row| row.place == place)
-            .flat_map(|row| match &row.body {
-                Body::Claim { from, to, .. } => vec![from, to],
-                Body::Move { at, .. } => vec![at],
-            })
+            .zip(&standing)
+            .filter(|&(row, &stands)| stands && row.place == place)
+            .flat_map(|(row, _)| row.bounds())
             .filter_map(|bound| bound.taken.as_ref())
-            .filter(|taken| taken.at == at)
-            .flat_map(|taken| taken.places.iter().copied());
-        let mut places: Vec<usize> = took.chain([place]).collect();
-        places.sort_unstable();
-        places.dedup();
-        Taken { at, places, rows }
+            .filter(|taken| taken.at.day == day && self.holds(&standing, k, taken).is_some())
+        {
+            places.extend(&taken.places);
+        }
+        // ADR-0058's suppliers: of each bound that lies there now, the Episode
+        // whose own it is, or those it was taken from, and the same for each
+        // statement that names it.
+        let mut suppliers = BTreeSet::new();
+        let mut add = |row: &Row, bound: &Bound| {
+            if bound.own.is_some_and(|own| own.day == day) {
+                suppliers.insert(row.episode);
+            }
+            if let Some(taken) = bound.taken.as_ref().filter(|t| t.at.day == day) {
+                suppliers.extend(&taken.suppliers);
+            }
+        };
+        let there: BTreeSet<(usize, bool)> = self
+            .bounds(state, place)
+            .filter(|(_, _, b)| b.is_some_and(|b| b.day == day))
+            .map(|(i, side, _)| (i, side == Side::From))
+            .collect();
+        for (i, row) in self.rows.iter().enumerate().filter(|&(i, _)| standing[i]) {
+            match &row.body {
+                Body::Claim { from, to, .. } => {
+                    for (bound, side) in [(from, true), (to, false)] {
+                        if there.contains(&(i, side)) {
+                            add(row, bound);
+                        }
+                    }
+                }
+                Body::Move { targets, at } => {
+                    if targets
+                        .iter()
+                        .any(|&(j, side)| there.contains(&(j, side == Side::From)))
+                    {
+                        add(row, at);
+                    }
+                }
+            }
+        }
+        Bound {
+            own: None,
+            taken: Some(Taken {
+                at: At { day, precision },
+                places,
+                lapsed: None,
+                suppliers,
+            }),
+        }
     }
 
     fn claim(
@@ -387,33 +724,32 @@ impl Log {
         bound: Bound,
     ) -> bool {
         let state = self.state(c, &Erased::default(), k);
-        let here = self.values(c, &state, place, day);
-        let Some(at) = bound.own.or(bound.taken.as_ref().map(|t| t.at)) else {
+        let Some(at) = bound.taken.as_ref().map(|t| t.at).or(bound.own) else {
             return false;
         };
-        if here == [None; 2] {
+        if self.values(c, &state, place, day) == NOTHING {
             return false;
         }
-        let [start, stop] = self.version(c, &state, place, day);
-        let version = ValidTime { start, stop };
-        let old = side_of(version, side);
+        let version = self.version(c, &state, place, day);
+        let old = version.side(side);
         if self.retracted(episode, k) {
             // As the Store does, which takes a statement that moves nothing.
             return old == Some(at);
         }
+        let days = |at: Option<At>| at.map(|at| at.day);
         let targets: Vec<(usize, Side)> = self
             .bounds(&state, place)
-            .filter(|&(_, s, b)| instant(s, b) == instant(side, old))
+            .filter(|&(_, s, b)| instant(s, days(b)) == instant(side, days(old)))
             .map(|(i, s, _)| (i, s))
             .collect();
         // Stating the bound the Version has is stored too: it moves nothing,
         // and holds the bound there once the others that stated it are gone.
-        let refused = old != Some(at)
-            && (empty(moved(version, side, at))
+        let refused = days(old) != Some(at.day)
+            && (version.with(side, at).is_empty()
                 || targets.is_empty()
                 || targets
                     .iter()
-                    .any(|&(i, s)| state.0[i].is_some_and(|v| empty(moved(v, s, at)))));
+                    .any(|&(i, s)| state.0[i].is_some_and(|v| v.with(s, at).is_empty())));
         if !refused {
             self.rows.push(Row {
                 place,
@@ -426,34 +762,21 @@ impl Log {
         !refused
     }
 
-    fn own(at: Option<Day>) -> Bound {
-        Bound {
-            own: at,
-            taken: None,
-        }
-    }
-
-    fn took(&self, state: &State, place: usize, at: Option<Day>) -> Bound {
-        Bound {
-            own: None,
-            taken: at.map(|at| self.take(state, place, at)),
-        }
-    }
-
-    fn write(&mut self, c: &Case, t: usize, ord: usize, w: &Write, to: Bound) {
-        if w.values.is_empty() {
+    fn write(&mut self, c: &Case, t: usize, ord: usize, s: &Statement, bounds: [Bound; 2]) {
+        if s.values.is_empty() {
             return;
         }
-        let holds = (w.node >= c.node_scopes.len()).then_some(HOLDS);
-        let values = w.values.iter().copied().chain(holds).collect();
-        let from = Self::own(w.valid.start);
-        self.claim((t, ord), (w.node, w.episode), values, [from, to], None);
+        let is_edge = s.place >= c.node_scopes.len();
+        let says_holds = s.values.iter().any(|(p, _)| *p == Property::Holds);
+        let holds = (is_edge && !says_holds).then_some(HOLDS);
+        let values = s.values.iter().copied().chain(holds).collect();
+        self.claim((t, ord), (s.place, s.episode), values, bounds, None);
     }
 
     fn step(&mut self, c: &Case, t: usize, op: &Op) -> bool {
         let state = self.state(c, &Erased::default(), t);
         let nodes = c.node_scopes.len();
-        // The properties a place holds, and `holds` for an Edge.
+        // What a place holds, and `holds` for an Edge.
         let held = |here: [Value; 2], place: usize| -> Vec<(Property, Value)> {
             Property::ALL
                 .into_iter()
@@ -465,141 +788,203 @@ impl Log {
         let nulls = |values: Vec<(Property, Value)>| -> Vec<(Property, Value)> {
             values.into_iter().map(|(p, _)| (p, None)).collect()
         };
-        let tx = match op {
-            Op::Tx(tx) => tx,
-            Op::WriteUntil { write, other, day } => {
-                if self.retracted(write.episode, t) {
+        match *op {
+            Op::Write(ref ws) => {
+                if ws.iter().any(|w| self.retracted(w.episode, t)) {
                     return false;
                 }
-                let [start, _] = self.version(c, &state, *other, *day);
-                let mut to = self.took(&state, *other, start);
-                to.own = write.valid.stop;
-                self.write(c, t, 0, write, to);
-                return true;
+                for (ord, w) in ws.iter().enumerate() {
+                    let bounds = [w.span.from, w.span.to].map(Bound::own);
+                    self.write(c, t, ord, w, bounds);
+                }
+                true
+            }
+            Op::WriteUntil {
+                ref statement,
+                other,
+                day,
+            } => {
+                let Span { from, to } = statement.span;
+                let end = self.version(c, &state, other, day).from;
+                let whole = Span { from, to: end };
+                if self.retracted(statement.episode, t)
+                    || self.values(c, &state, other, day) == NOTHING
+                    || end.is_none()
+                    || whole.is_empty()
+                {
+                    return false;
+                }
+                // An end its Episode stated before that one is all it needs.
+                let bound = if to.zip(end).is_some_and(|(own, end)| own.day <= end.day) {
+                    Bound::own(to)
+                } else {
+                    let taken = self.take(c, &state, t, other, end);
+                    Bound {
+                        own: taken.own.or(to),
+                        taken: taken.taken,
+                    }
+                };
+                self.write(c, t, 0, statement, [Bound::own(from), bound]);
+                true
+            }
+            Op::Correct { ref statement, day } => {
+                let place = statement.place;
+                if self.retracted(statement.episode, t)
+                    || self.values(c, &state, place, day) == NOTHING
+                {
+                    return false;
+                }
+                let version = self.version(c, &state, place, day);
+                let mut whole = statement.span;
+                let bounds = [Side::From, Side::To].map(|side| {
+                    let own = statement.span.side(side);
+                    let narrower = version.side(side).filter(|v| {
+                        own.is_none_or(|own| match side {
+                            Side::From => own.day < v.day,
+                            Side::To => v.day < own.day,
+                        })
+                    });
+                    let Some(at) = narrower else {
+                        return Bound::own(own);
+                    };
+                    whole = whole.with(side, at);
+                    let taken = self.take(c, &state, t, place, Some(at));
+                    Bound {
+                        own: taken.own.or(own),
+                        taken: taken.taken,
+                    }
+                });
+                if whole.is_empty() {
+                    return false;
+                }
+                self.write(c, t, 0, statement, bounds);
+                true
             }
             Op::EndAtStart {
-                node,
+                place,
                 episode,
                 day,
                 other,
                 other_day,
             } => {
-                let [start, _] = self.version(c, &state, *other, *other_day);
-                let at = self.took(&state, *other, start);
-                return self.state_bound(c, (t, t), (*node, *episode, *day), Side::To, at);
-            }
-        };
-        match *tx {
-            Tx::Writes(ref ws) => {
-                if ws.iter().any(|w| self.retracted(w.episode, t)) {
+                if self.values(c, &state, other, other_day) == NOTHING {
                     return false;
                 }
-                for (ord, w) in ws.iter().enumerate() {
-                    self.write(c, t, ord, w, Self::own(w.valid.stop));
-                }
-                true
+                let start = self.version(c, &state, other, other_day).from;
+                let at = self.take(c, &state, t, other, start);
+                self.state_bound(c, (t, t), (place, episode, day), Side::To, at)
             }
-            Tx::EndValidity { node, episode, at } => {
-                let here = self.values(c, &state, node, at);
+            Op::End { place, episode, at } => {
+                let here = self.values(c, &state, place, at.day);
                 if self.retracted(episode, t)
-                    || here == [None; 2]
-                    || self.values(c, &state, node, at - 1) != here
+                    || here == NOTHING
+                    || self.values(c, &state, place, at.day - 1) != here
                 {
                     return false;
                 }
-                let [_, end] = self.version(c, &state, node, at);
-                let values = if node < nodes {
-                    nulls(held(here, node))
+                let end = self.version(c, &state, place, at.day).to;
+                let values = if place < nodes {
+                    nulls(held(here, place))
                 } else {
                     vec![(Property::Holds, None)]
                 };
-                let bounds = [Self::own(Some(at)), self.took(&state, node, end)];
-                self.claim((t, 0), (node, episode), values, bounds, None);
+                let bounds = [Bound::own(Some(at)), self.take(c, &state, t, place, end)];
+                self.claim((t, 0), (place, episode), values, bounds, None);
                 true
             }
-            Tx::Retract { node, episode, day } => {
-                let here = self.values(c, &state, node, day);
-                if self.retracted(episode, t) || here == [None; 2] {
+            Op::Retract {
+                place,
+                episode,
+                day,
+            } => {
+                let here = self.values(c, &state, place, day);
+                if self.retracted(episode, t) || here == NOTHING {
                     return false;
                 }
-                let [start, end] = self.version(c, &state, node, day);
-                let values = held(here, node);
+                let version = self.version(c, &state, place, day);
+                let values = held(here, place);
+                let start = |at: Option<At>| instant(Side::From, at.map(|at| at.day));
+                let end = |at: Option<At>| instant(Side::To, at.map(|at| at.day));
                 // The rows that state a value of the Version on one of its days.
                 let of = self
                     .rows
                     .iter()
                     .enumerate()
                     .filter(|&(i, row)| {
-                        let overlaps = state.0[i].is_some_and(|v| {
-                            instant(Side::From, v.start) < instant(Side::To, end)
-                                && instant(Side::From, start) < instant(Side::To, v.stop)
-                        });
-                        row.place == node
-                            && overlaps
+                        row.place == place
+                            && state.0[i].is_some_and(|v| {
+                                start(v.from) < end(version.to) && start(version.from) < end(v.to)
+                            })
                             && matches!(&row.body, Body::Claim { values: theirs, .. }
                                 if theirs.iter().any(|v| values.contains(v)))
                     })
                     .map(|(i, _)| i)
                     .collect();
-                let bounds = [start, end].map(|at| self.took(&state, node, at));
-                self.claim((t, 0), (node, episode), nulls(values), bounds, Some(of));
+                let bounds =
+                    [version.from, version.to].map(|at| self.take(c, &state, t, place, at));
+                self.claim((t, 0), (place, episode), nulls(values), bounds, Some(of));
                 true
             }
-            Tx::RetractEpisode(e) => {
+            Op::RetractEpisode(e) => {
                 self.retractions.push((e, t));
+                self.settle(c, t + 1);
                 true
             }
-            Tx::SetRule(rule) => {
+            Op::EraseEpisode(e) => {
+                self.erased.push(e);
+                self.settle(c, t + 1);
+                true
+            }
+            Op::SetRule(rule) => {
                 let free = self.rows.is_empty() || self.rule == rule;
                 if free {
                     self.rule = rule;
                 }
                 free
             }
-            Tx::StateBound {
-                node,
+            Op::StateBound {
+                place,
                 episode,
                 day,
                 side,
                 at,
             } => {
-                let at = Self::own(Some(at));
-                self.state_bound(c, (t, t), (node, episode, day), side, at)
+                let at = Bound::own(Some(at));
+                self.state_bound(c, (t, t), (place, episode, day), side, at)
             }
-            Tx::Restate {
-                node,
+            Op::Repeat {
+                place,
                 episode,
                 day,
-                from,
-                to,
+                span,
             } => {
-                let here = self.values(c, &state, node, day);
-                if self.retracted(episode, t) || here == [None; 2] {
+                let here = self.values(c, &state, place, day);
+                if self.retracted(episode, t) || here == NOTHING {
                     return false;
                 }
                 let before = self.rows.len();
-                let [start, end] = self.version(c, &state, node, day);
-                let bounds = [(start, from), (end, to)].map(|(held, stated)| {
-                    if held == stated {
-                        Self::own(held)
+                let version = self.version(c, &state, place, day);
+                let bounds = [Side::From, Side::To].map(|side| {
+                    let held = version.side(side);
+                    if held == span.side(side) {
+                        Bound::own(held)
                     } else {
-                        self.took(&state, node, held)
+                        self.take(c, &state, t, place, held)
                     }
                 });
-                self.claim((t, 0), (node, episode), held(here, node), bounds, None);
-                for (side, stated) in [(Side::From, from), (Side::To, to)] {
-                    let Some(at) = stated else { continue };
+                self.claim((t, 0), (place, episode), held(here, place), bounds, None);
+                for side in [Side::From, Side::To] {
+                    let Some(at) = span.side(side) else { continue };
                     let state = self.state(c, &Erased::default(), t + 1);
-                    if self.values(c, &state, node, day) == [None; 2] {
+                    if self.values(c, &state, place, day) == NOTHING {
                         break;
                     }
-                    let [start, stop] = self.version(c, &state, node, day);
-                    let version = ValidTime { start, stop };
-                    if side_of(version, side) == Some(at) || empty(moved(version, side, at)) {
+                    let version = self.version(c, &state, place, day);
+                    if version.side(side) == Some(at) || version.with(side, at).is_empty() {
                         continue;
                     }
-                    let at = Self::own(Some(at));
-                    if !self.state_bound(c, (t + 1, t), (node, episode, day), side, at) {
+                    let at = Bound::own(Some(at));
+                    if !self.state_bound(c, (t + 1, t), (place, episode, day), side, at) {
                         self.rows.truncate(before);
                         return false;
                     }
@@ -665,44 +1050,50 @@ impl Log {
             .collect();
         Step { edges, reads }
     }
+}
 
-    /// Whether place `place` holds at `d` after everything, for an Edge with
-    /// no value to read.
-    pub fn holds(&self, c: &Case, er: &Erased, place: usize, d: Day) -> bool {
-        let state = self.state(c, er, usize::MAX);
-        self.value(c, &state, place, Property::Holds, d).is_some()
+/// An empty log of a case, whose own sequence is not read. `copies` is for the
+/// tests: see [`Log`].
+pub fn empty(c: &Case, copies: bool) -> Log {
+    Log {
+        rule: c.rule,
+        copies,
+        rows: vec![],
+        retractions: vec![],
+        erased: vec![],
     }
 }
 
-/// Whether each transaction is accepted, and the log they leave. The case
-/// gives the Episodes, Nodes and Edges, and its own sequence is not read.
-pub fn log(c: &Case, taking: Taking, ops: &[Op]) -> (Vec<bool>, Log) {
-    let mut log = Log {
-        taking,
-        rule: c.rule,
-        rows: vec![],
-        retractions: vec![],
-    };
+/// A log with the rows the parent model starts each Edge with.
+fn start(c: &Case) -> Log {
+    let mut log = empty(c, false);
     for (p, &i) in c.edge_places.iter().enumerate() {
         let place = c.node_scopes.len() + p;
         let by = writer(c, c.edges[i].scope);
-        let open = || Bound::default();
-        log.claim((0, 0), (place, by), vec![HOLDS], [open(), open()], None);
+        let open = [Bound::default(), Bound::default()];
+        log.claim((0, 0), (place, by), vec![HOLDS], open, None);
     }
-    let accepted = ops
-        .iter()
-        .enumerate()
-        .map(|(t, op)| log.step(c, t, op))
-        .collect();
-    (accepted, log)
+    log
+}
+
+impl Log {
+    /// Stores transaction `t`, and returns whether it is accepted.
+    pub fn store(&mut self, c: &Case, t: usize, op: &Op) -> bool {
+        self.step(c, t, op)
+    }
 }
 
 /// [`super::run`], by one pass.
-pub fn run(c: &Case, taking: Taking, erasures: &[Erasure], last_day: u32) -> Outcome {
-    let ops: Vec<Op> = c.sequence.iter().cloned().map(Op::Tx).collect();
-    let (accepted, log) = log(c, taking, &ops);
+pub fn run(c: &Case, erasures: &[Erasure], last_day: u32) -> Outcome {
+    let mut log = start(c);
+    let accepted = c
+        .sequence
+        .iter()
+        .enumerate()
+        .map(|(t, tx)| log.store(c, t, &tx.into()))
+        .collect();
     let mut er = Erased::default();
-    let read = |er: &Erased| log.read(c, er, ops.len(), Day::from(last_day));
+    let read = |er: &Erased| log.read(c, er, c.sequence.len(), Day::from(last_day));
     let mut steps = vec![read(&er)];
     for &erasure in erasures {
         er = er.erase(erasure);

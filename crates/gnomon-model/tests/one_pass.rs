@@ -5,15 +5,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use gnomon_model::one_pass::{self, Taking};
+use gnomon_model::one_pass;
 use gnomon_model::*;
 use proptest::prelude::*;
 use proptest::test_runner::{RngAlgorithm, TestCaseError, TestRng, TestRunner};
 
 mod generator;
 use generator::*;
-
-const BOTH: [Taking; 2] = [Taking::Rows, Taking::Instant];
 
 /// The case with each rule change left out: a Kind's rule is fixed.
 fn fixed_rule(mut c: Case) -> Case {
@@ -201,7 +199,7 @@ fn counts(dense: bool, seed: u8) -> BTreeMap<String, u32> {
         let mut add = |k: String| *n.entry(k).or_default() += 1;
         add("0 cases".into());
         let old = run(c, erasures, LAST_DAY);
-        let new = BOTH.map(|t| (format!("{t:?}"), one_pass::run(c, t, erasures, LAST_DAY)));
+        let new = [("new".to_owned(), one_pass::run(c, erasures, LAST_DAY))];
         for (name, new) in &new {
             if let Some(t) = (0..c.sequence.len()).find(|&t| old.accepted[t] != new.accepted[t]) {
                 add(format!(
@@ -238,11 +236,9 @@ fn counts(dense: bool, seed: u8) -> BTreeMap<String, u32> {
             if last(run(c, &gone, LAST_DAY)) != last(run(&without, &gone, LAST_DAY)) {
                 add("6 old: erasing differs from never existing".into());
             }
-            for t in BOTH {
-                let a = last(one_pass::run(c, t, &gone, LAST_DAY));
-                if a != last(one_pass::run(&without, t, &gone, LAST_DAY)) {
-                    add(format!("6 {t:?}: erasing differs from never existing"));
-                }
+            let a = last(one_pass::run(c, &gone, LAST_DAY));
+            if a != last(one_pass::run(&without, &gone, LAST_DAY)) {
+                add("6 new: erasing differs from never existing".into());
             }
         }
     });
@@ -255,16 +251,15 @@ fn counts(dense: bool, seed: u8) -> BTreeMap<String, u32> {
 fn shrink() {
     let searches: Vec<_> = [false, true]
         .into_iter()
-        .flat_map(|dense| BOTH.map(|t| (dense, t)))
-        .flat_map(|(dense, t)| ["accepts", "before", "after"].map(|what| (dense, t, what)))
-        .map(|(dense, t, what)| std::thread::spawn(move || shrunk(dense, t, what)))
+        .flat_map(|dense| ["accepts", "before", "after"].map(|what| (dense, what)))
+        .map(|(dense, what)| std::thread::spawn(move || shrunk(dense, what)))
         .collect();
     for search in searches {
         println!("{}", search.join().unwrap());
     }
 }
 
-fn shrunk(dense: bool, taking: Taking, what: &str) -> String {
+fn shrunk(dense: bool, what: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     {
@@ -276,7 +271,7 @@ fn shrunk(dense: bool, taking: Taking, what: &str) -> String {
             let result = TestRunner::new_with_rng(r, rng).run(&either(dense), |g| {
                 let c = fixed_rule(g.case);
                 let old = run(&c, &g.erasures, LAST_DAY);
-                let new = one_pass::run(&c, taking, &g.erasures, LAST_DAY);
+                let new = one_pass::run(&c, &g.erasures, LAST_DAY);
                 let same = match what {
                     "accepts" => old.accepted == new.accepted,
                     "before" => old.accepted != new.accepted || old.steps[0] == new.steps[0],
@@ -291,7 +286,7 @@ fn shrunk(dense: bool, taking: Taking, what: &str) -> String {
             });
             if let Err(proptest::test_runner::TestError::Fail(_, g)) = result {
                 let c = fixed_rule(g.case);
-                writeln!(out, "== dense={dense} {taking:?} {what}: {:?}", c.rule).unwrap();
+                writeln!(out, "== dense={dense} {what}: {:?}", c.rule).unwrap();
                 for (e, ep) in c.episodes.iter().enumerate() {
                     writeln!(
                         out,
@@ -304,7 +299,7 @@ fn shrunk(dense: bool, taking: Taking, what: &str) -> String {
                     writeln!(out, "  {t}: {tx:?}").unwrap();
                 }
                 let old = run(&c, &g.erasures, LAST_DAY);
-                let new = one_pass::run(&c, taking, &g.erasures, LAST_DAY);
+                let new = one_pass::run(&c, &g.erasures, LAST_DAY);
                 writeln!(
                     out,
                     "  accepted old {:?} new {:?}",
@@ -330,7 +325,7 @@ fn shrunk(dense: bool, taking: Taking, what: &str) -> String {
                     }
                 }
             } else {
-                writeln!(out, "== dense={dense} {taking:?} {what}: none").unwrap();
+                writeln!(out, "== dense={dense} {what}: none").unwrap();
             }
         }
     }
@@ -352,7 +347,7 @@ fn spans(days: &[Read]) -> String {
 }
 
 /// Prints what the dense histories reach, and sorts the differences of
-/// [`Taking::Instant`] by what the reference model holds in the history.
+/// the one pass by what the reference model holds in the history.
 #[test]
 #[ignore = "a measurement"]
 fn classify() {
@@ -386,7 +381,7 @@ fn classify() {
                             authority |= !statement_counts(c, &s, &none, c.sequence.len(), b);
                         }
                         let old = run(c, erasures, LAST_DAY);
-                        let new = one_pass::run(c, Taking::Instant, erasures, LAST_DAY);
+                        let new = one_pass::run(c, erasures, LAST_DAY);
                         let class = format!("empty={empty} lost={lost}");
                         let mut add = |k: String| *n.entry(k).or_default() += 1;
                         add("0 histories".into());
@@ -466,225 +461,24 @@ fn describe(c: &Case, erasures: &[Erasure], old: &Outcome, new: &Outcome) -> Str
     out
 }
 
-/// An Episode Retraction reads as an Erasure of the Episode, from then on, and
-/// a day where a read changes is one that an Episode left states.
-fn retraction_and_residue(g: &Generated) -> Result<(), TestCaseError> {
+/// A day where a read changes is one that an Episode left states.
+fn residue(g: &Generated) -> Result<(), TestCaseError> {
     let c = fixed_rule(g.case.clone());
-    let len = c.sequence.len();
-    let plain = one_pass::run(&c, Taking::Instant, &g.erasures, LAST_DAY);
+    let plain = one_pass::run(&c, &g.erasures, LAST_DAY);
     let mut er = Erased::default();
     prop_assert!(!has_residue(&c, &plain.steps[0], &er));
     for (&e, step) in g.erasures.iter().zip(&plain.steps[1..]) {
         er = er.erase(e);
         prop_assert!(!has_residue(&c, step, &er), "residue after {er:?}");
     }
-    for (t, tx) in c.sequence.iter().enumerate() {
-        let Tx::RetractEpisode(e) = *tx else { continue };
-        let erased = one_pass::run(&c, Taking::Instant, &[Erasure::Episode(e)], LAST_DAY);
-        for k in t..len {
-            prop_assert_eq!(&erased.steps[0].reads[k], &erased.steps[1].reads[k]);
-        }
-    }
     Ok(())
 }
 
 #[test]
-fn retract_episode_reads_as_erasure_and_erasure_leaves_no_date() {
+fn an_erasure_leaves_no_date_only_the_erased_episode_stated() {
     for dense in [false, true] {
         TestRunner::new(config(5_000))
-            .run(&either(dense), |g| retraction_and_residue(&g))
+            .run(&either(dense), |g| residue(&g))
             .unwrap();
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Two Edges. The reference model has none that take a bound from each other,
-// so these state what `crates/gnomon/tests/borrowed_bound.rs` and
-// `add_episode_contradiction.rs` pin for the Store.
-
-/// Two Edges, places 2 and 3, that Episode 0 wrote. It states 1 to 2 for each,
-/// so nothing it states is in the days read below, and `holds` over all time
-/// is ended by the Store's own patch, which here is a null of Episode 0.
-mod two_edges {
-    use super::*;
-    use gnomon_model::one_pass::{Log, Op, log};
-
-    const A: usize = 2;
-    const B: usize = 3;
-    const NAME: (Property, Value) = (Property::Name, Some("works at"));
-
-    fn world() -> Case {
-        let edge = EdgeAt {
-            scope: 0,
-            source: 0,
-            target: 1,
-        };
-        Case {
-            rule: Rule::Ranked,
-            episodes: (0..6)
-                .map(|reference| Episode {
-                    scope: 0,
-                    reference,
-                    authority: 0,
-                })
-                .collect(),
-            node_scopes: vec![0, 0],
-            edges: vec![edge, edge],
-            edge_places: vec![0, 1],
-            sequence: vec![],
-        }
-    }
-
-    fn write(node: usize, episode: usize, start: Option<Day>, stop: Option<Day>) -> Write {
-        Write {
-            node,
-            episode,
-            valid: ValidTime { start, stop },
-            values: vec![NAME],
-        }
-    }
-
-    /// Episode 0 says that neither Edge holds, then the operations.
-    fn stored(ops: Vec<Op>) -> (Case, Log) {
-        let c = world();
-        let none = [A, B]
-            .map(|node| Write {
-                node,
-                episode: 0,
-                valid: ValidTime {
-                    start: None,
-                    stop: None,
-                },
-                values: vec![(Property::Name, None), (Property::Holds, None)],
-            })
-            .to_vec();
-        let mut all = vec![Op::Tx(Tx::Writes(none))];
-        all.extend(ops);
-        let (accepted, log) = log(&c, Taking::Instant, &all);
-        assert!(accepted.iter().all(|&ok| ok), "{accepted:?}");
-        (c, log)
-    }
-
-    /// Checks the days a place holds a value after every set of the Episodes
-    /// 1 to 3 is erased. `expected` is told which of them stand.
-    fn in_every_order(
-        ops: Vec<Op>,
-        place: usize,
-        days: &[Day],
-        expected: impl Fn([bool; 3], Day) -> bool,
-    ) {
-        let (c, log) = stored(ops);
-        for gone in 0..8usize {
-            let stands = [0, 1, 2].map(|i| gone & (1 << i) == 0);
-            let er = Erased {
-                episodes: (0..3).filter(|&i| !stands[i]).map(|i| i + 1).collect(),
-                ..Erased::default()
-            };
-            let len = 20;
-            let step = log.read(&c, &er, len, 40);
-            let held: Vec<Day> = days
-                .iter()
-                .copied()
-                .filter(|&d| !step.reads[len - 1][place][usize::try_from(d).unwrap()].is_empty())
-                .collect();
-            let want: Vec<Day> = days
-                .iter()
-                .copied()
-                .filter(|&d| expected(stands, d))
-                .collect();
-            assert_eq!(held, want, "standing {stands:?}");
-        }
-    }
-
-    /// Edge A from 24, as Episode 1 states, and the older Edge B from 16, as
-    /// Episode 2 states, which ends where A starts.
-    fn an_older_edge() -> Vec<Op> {
-        vec![
-            Op::Tx(Tx::Writes(vec![write(A, 1, Some(24), None)])),
-            Op::WriteUntil {
-                write: write(B, 2, Some(16), None),
-                other: A,
-                day: 25,
-            },
-        ]
-    }
-
-    #[test]
-    fn an_older_edge_ends_at_the_start_of_another_while_an_episode_states_it() {
-        in_every_order(an_older_edge(), B, &[12, 20, 26], |[e1, e2, _], d| {
-            e2 && d >= 16 && (d < 24 || !e1)
-        });
-    }
-
-    #[test]
-    fn a_repeat_of_the_older_edge_holds_in_every_order() {
-        let mut ops = an_older_edge();
-        ops.push(Op::Tx(Tx::Restate {
-            node: B,
-            episode: 3,
-            day: 20,
-            from: None,
-            to: None,
-        }));
-        in_every_order(ops, B, &[12, 20, 26], |[e1, e2, e3], d| {
-            (d < 24 || !e1) && (e2 && d >= 16 || e3 && (d >= 16 || !e2))
-        });
-    }
-
-    /// The Store differs here: Episode 3 states A's start again and does not
-    /// supply B's end, so erasing Episode 1 leaves B open. Here it still ends.
-    #[test]
-    fn a_later_episode_that_states_the_start_keeps_the_older_edges_end() {
-        let mut ops = an_older_edge();
-        ops.push(Op::Tx(Tx::Writes(vec![write(A, 3, Some(24), None)])));
-        in_every_order(ops, B, &[12, 20, 26], |[e1, e2, e3], d| {
-            e2 && d >= 16 && (d < 24 || !(e1 || e3))
-        });
-    }
-
-    /// `a_repeated_older_edge_keeps_the_end_it_took_from_an_episode_that_is_gone`
-    /// pins a gap in the Store: B, open, is repeated by Episode 3 as the older
-    /// of two, and its end stays once Episode 1 is gone. Here it goes with it.
-    #[test]
-    fn a_repeated_older_edge_loses_the_end_with_the_episode_that_stated_it() {
-        let ops = vec![
-            Op::Tx(Tx::Writes(vec![write(A, 1, Some(24), None)])),
-            Op::Tx(Tx::Writes(vec![write(B, 2, Some(16), None)])),
-            Op::Tx(Tx::Restate {
-                node: B,
-                episode: 3,
-                day: 20,
-                from: None,
-                to: None,
-            }),
-            Op::EndAtStart {
-                node: B,
-                episode: 3,
-                day: 20,
-                other: A,
-                other_day: 25,
-            },
-        ];
-        in_every_order(ops, B, &[12, 20, 26], |[e1, e2, e3], d| {
-            let ended = e1 && e3 && d >= 24;
-            !ended && (e2 && d >= 16 || e3 && (d >= 16 || !e2))
-        });
-    }
-
-    /// ADR-0058 leaves this open: the older Edge's Episode stated a later end
-    /// than the one it took, and the Store loses it.
-    #[test]
-    fn an_older_edge_falls_back_to_the_later_end_its_episode_stated() {
-        let ops = vec![
-            Op::Tx(Tx::Writes(vec![write(A, 1, Some(24), None)])),
-            Op::WriteUntil {
-                write: write(B, 2, Some(16), Some(30)),
-                other: A,
-                day: 25,
-            },
-        ];
-        in_every_order(ops, B, &[12, 20, 26, 32], |[e1, e2, _], d| {
-            e2 && d >= 16 && d < if e1 { 24 } else { 30 }
-        });
     }
 }
