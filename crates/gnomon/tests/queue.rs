@@ -109,6 +109,7 @@ fn fast() -> Timing {
         lease_margin: Duration::from_secs(20),
         poll_interval: Duration::from_millis(20),
         max_attempts: 5,
+        retry_for: Duration::ZERO,
         conflict_reruns: 3,
         conflict_backoff: Duration::from_millis(5),
     }
@@ -149,14 +150,16 @@ async fn count(w: &World, table: &str) -> i64 {
 
 const LONG: Duration = Duration::from_secs(60);
 
-/// Makes `time` pass for the queue without waiting for it: every lease, retry
-/// and `maintain` request is due that much earlier by the database's clock.
+/// Makes `time` pass for the queue without waiting for it: by the database's
+/// clock every stage record was queued that much earlier, and every lease,
+/// retry and `maintain` request is due that much earlier.
 async fn pass(w: &World, time: Duration) {
     w.db.admin()
         .await
         .batch_execute(&format!(
             "update gnomon.stage_record
-               set retry_at = retry_at - interval '{0} milliseconds',
+               set created_at = created_at - interval '{0} milliseconds',
+                   retry_at = retry_at - interval '{0} milliseconds',
                    lease_until = lease_until - interval '{0} milliseconds';
              update gnomon.maintain_request
                set due_at = due_at - interval '{0} milliseconds',
@@ -197,6 +200,7 @@ async fn a_stage_that_meets_a_wrong_shaped_function_fails_and_the_worker_claims_
     let model = Script::steady();
     let timing = Timing {
         max_attempts: 1,
+        retry_for: Duration::ZERO,
         ..fast()
     };
     let p = pipeline(&model, timing, settings());
@@ -256,6 +260,7 @@ async fn a_stage_of_a_name_no_stage_has_is_retried_and_the_worker_claims_the_nex
     let model = Script::steady();
     let timing = Timing {
         max_attempts: 2,
+        retry_for: Duration::ZERO,
         ..fast()
     };
     let p = pipeline(&model, timing, settings());
@@ -421,6 +426,7 @@ async fn a_failure_waits_twice_as_long_each_time_and_the_last_attempt_stays_fail
     });
     let timing = Timing {
         max_attempts: 3,
+        retry_for: Duration::ZERO,
         ..fast()
     };
     let queue = QueueSettings {
@@ -481,6 +487,7 @@ async fn a_cut_off_reply_leaves_the_stage_to_the_queue_until_its_last_attempt() 
     let model = Script::failing(|| ModelError::CutOff);
     let timing = Timing {
         max_attempts: 2,
+        retry_for: Duration::ZERO,
         ..fast()
     };
     let p = pipeline(&model, timing, settings());
@@ -1358,4 +1365,237 @@ async fn a_running_sentence_stage_holds_back_no_queued_extraction() {
         extracted(&held.model, &["morning", "evening"]),
         ["morning", "evening"]
     );
+}
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn rate_limited() -> ModelError {
+    ModelError::Status {
+        status: 429,
+        code: None,
+        retry_after: None,
+    }
+}
+
+/// The settings a deployment gets when it sets nothing: the outage is one
+/// that lasts, and the clock is moved past each wait.
+#[tokio::test]
+async fn a_temporary_failure_is_retried_for_24_hours_with_waits_of_at_most_an_hour() {
+    let w = World::new().await;
+    let model = Script::failing(rate_limited);
+    let p = pipeline(&model, Timing::default(), QueueSettings::default());
+    let episode = queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+
+    let mut waits = Vec::new();
+    let last = loop {
+        let report = p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+        assert_eq!(report.stages, 1, "after {waits:?}");
+        let record = w.stage_records_of(SCOPE, episode).await.remove(0);
+        if record.status != StageStatus::Retry {
+            break record;
+        }
+        let wait = Duration::from_millis(
+            u64::try_from(
+                record.retry_at.unwrap().as_millisecond() - record.updated_at.as_millisecond(),
+            )
+            .unwrap(),
+        );
+        assert!(wait <= HOUR, "{wait:?}");
+        waits.push(wait);
+        assert!(waits.len() < 100, "still retried after {waits:?}");
+        pass(&w, wait).await;
+    };
+
+    assert_eq!(last.status, StageStatus::Failed);
+    let waited: Duration = waits.iter().sum();
+    assert!(waited >= DAY && waited < DAY + HOUR, "{waited:?}");
+    assert_eq!(waits.last(), Some(&HOUR));
+}
+
+/// A waiting call leaves a failed attempt due at once, so calls repeated in an
+/// outage use up the attempts in no time. The stage is still retried until it
+/// has been queued for long enough.
+#[tokio::test]
+async fn attempts_used_up_by_waiting_calls_do_not_end_a_stage_queued_under_24_hours_ago() {
+    let w = World::new().await;
+    let model = Script::failing(rate_limited);
+    let timing = Timing {
+        max_attempts: 2,
+        retry_for: DAY,
+        ..fast()
+    };
+    let p = pipeline(&model, timing, settings());
+    let mut request = AddEpisode::new(Scope::new(SCOPE), MORNING, at(2024, 3, 1));
+    request.tenant = Some(w.tenant);
+    request.id = Some(EpisodeId(uuid::Uuid::new_v4()));
+    let episode = request.id.unwrap();
+    for _ in 0..3 {
+        p.add_episode(&w.caller(), request.clone()).await.unwrap();
+    }
+    let record = w.stage_records_of(SCOPE, episode).await.remove(0);
+    assert_eq!((record.status, record.attempts), (StageStatus::Retry, 3));
+
+    pass(&w, DAY).await;
+    p.add_episode(&w.caller(), request).await.unwrap();
+
+    let record = w.stage_records_of(SCOPE, episode).await.remove(0);
+    assert_eq!(record.status, StageStatus::Failed);
+}
+
+/// A 429 that reports a spend or quota cap cannot succeed until someone
+/// raises the cap, so the stage fails on that attempt and the next Episode of
+/// its Scope is not held back.
+#[tokio::test]
+async fn a_spend_cap_fails_the_stage_at_once_and_holds_nothing_back() {
+    let w = World::new().await;
+    let model = Script::new(|r| {
+        let reply = canned(r);
+        let capped = about(r, "morning");
+        Box::pin(async move {
+            if capped {
+                Err(ModelError::Status {
+                    status: 429,
+                    code: Some("insufficient_quota".into()),
+                    retry_after: None,
+                })
+            } else {
+                Ok(reply)
+            }
+        })
+    });
+    let p = pipeline(&model, Timing::default(), QueueSettings::default());
+    let morning = queue_episode(&w, &p, MORNING).await;
+    let evening = queue_episode(&w, &p, EVENING).await;
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+
+    assert_eq!((report.failed, report.retried), (1, 0), "{report:?}");
+    assert_eq!(report.succeeded, 2, "{report:?}");
+    let record = w.stage_records_of(SCOPE, morning).await.remove(0);
+    assert_eq!((record.status, record.attempts), (StageStatus::Failed, 1));
+    assert_eq!(record.last_error.unwrap().code, "model.insufficient_quota");
+    let records = w.stage_records_of(SCOPE, evening).await;
+    assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
+}
+
+/// Claims the first stage of the queue `times`, and finishes none, as workers
+/// that die on every attempt do.
+async fn die_on(w: &World, times: usize) {
+    for _ in 0..times {
+        let claim = w.caller().claim_stage(w.tenant, None, Duration::ZERO).await;
+        assert!(claim.unwrap().is_some());
+    }
+}
+
+fn two_attempts() -> Timing {
+    Timing {
+        max_attempts: 2,
+        retry_for: DAY,
+        ..fast()
+    }
+}
+
+#[tokio::test]
+async fn a_stage_whose_workers_keep_dying_is_failed_by_the_claim_and_the_next_one_runs() {
+    let w = World::new().await;
+    let model = Script::steady();
+    // The Episode's other stage runs once, and its retry is not due again.
+    let queue = QueueSettings {
+        retry_backoff: HOUR,
+        ..settings()
+    };
+    let p = pipeline(&model, two_attempts(), queue);
+    let morning = queue_episode(&w, &p, MORNING).await;
+    let evening = queue_episode(&w, &p, EVENING).await;
+    die_on(&w, 2).await;
+    pass(&w, DAY).await;
+    w.caller()
+        .write_stages(w.tenant, &[StageWrite::pending(morning, "summaries")])
+        .await
+        .unwrap();
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+
+    assert_eq!((report.succeeded, report.failed), (2, 0), "{report:?}");
+    assert_eq!(report.retried, 1, "{report:?}");
+    assert_eq!(extracted(&model, &["morning", "evening"]), ["evening"]);
+    let records = w.stage_records_of(SCOPE, morning).await;
+    let other = records.iter().find(|r| r.stage == "summaries").unwrap();
+    assert_eq!(other.status, StageStatus::Retry);
+    let record = records
+        .into_iter()
+        .find(|r| r.stage != "summaries")
+        .unwrap();
+    assert_eq!((record.status, record.attempts), (StageStatus::Failed, 2));
+    assert_eq!(record.last_error.unwrap().code, "stage.abandoned");
+    assert_eq!(record.lease_until, None);
+    let records = w.stage_records_of(SCOPE, evening).await;
+    assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
+}
+
+#[tokio::test]
+async fn a_stage_short_of_its_attempts_or_of_its_time_is_claimed_again() {
+    let w = World::new().await;
+    let model = Script::steady();
+    let p = pipeline(&model, two_attempts(), settings());
+    // Out of time and one attempt short.
+    let morning = queue_episode(&w, &p, MORNING).await;
+    die_on(&w, 1).await;
+    pass(&w, DAY).await;
+    p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+    let record = w.stage_records_of(SCOPE, morning).await.remove(0);
+    assert_eq!(
+        (record.status, record.attempts),
+        (StageStatus::Succeeded, 2)
+    );
+    // Out of attempts and short of time.
+    p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+    let evening = queue_episode(&w, &p, EVENING).await;
+    die_on(&w, 2).await;
+    p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+    let record = w.stage_records_of(SCOPE, evening).await.remove(0);
+    assert_eq!(
+        (record.status, record.attempts),
+        (StageStatus::Succeeded, 3)
+    );
+}
+
+/// A stage that is waiting for a retry and is past the limit, as when the
+/// limit was lowered since, keeps the error of its last attempt. A waiting
+/// call that claims it runs nothing.
+#[tokio::test]
+async fn a_waiting_call_gets_a_stage_past_the_limit_as_failed_and_runs_nothing() {
+    let w = World::new().await;
+    let model = Script::failing(rate_limited);
+    let p = pipeline(&model, fast(), settings());
+    let mut request = AddEpisode::new(Scope::new(SCOPE), MORNING, at(2024, 3, 1));
+    request.tenant = Some(w.tenant);
+    request.id = Some(EpisodeId(uuid::Uuid::new_v4()));
+    p.add_episode(&w.caller(), request.clone()).await.unwrap();
+    let calls = model.calls();
+    let lowered = Timing {
+        max_attempts: 1,
+        ..fast()
+    };
+
+    let result = pipeline(&model, lowered, settings())
+        .add_episode(&w.caller(), request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(model.calls(), calls);
+    let StageReport::Failed(error) = &result.stages[0].report else {
+        panic!("{result:?}")
+    };
+    assert_eq!(
+        (error.code.as_str(), error.status),
+        ("model.status", Some(429))
+    );
+    let record = w
+        .stage_records_of(SCOPE, request.id.unwrap())
+        .await
+        .remove(0);
+    assert_eq!((record.status, record.attempts), (StageStatus::Failed, 1));
+    assert_eq!(record.retry_at, None);
 }

@@ -173,6 +173,7 @@ fn fast() -> Timing {
         lease_margin: Duration::from_secs(20),
         poll_interval: Duration::from_millis(20),
         max_attempts: 5,
+        retry_for: Duration::ZERO,
         conflict_reruns: 3,
         conflict_backoff: Duration::from_millis(5),
     }
@@ -368,13 +369,10 @@ async fn texts_go_in_batches_no_larger_than_max_batch() {
 #[tokio::test]
 async fn a_failed_batch_keeps_the_vectors_stored_and_a_retry_skips_them() {
     let w = World::new().await;
-    // The second call fails for good.
+    // The second call fails in a way the call does not send again and a
+    // later attempt may get past.
     let embedder = Script::failing(2, |n| {
-        (n == 1).then_some(EmbedError::Status {
-            status: 400,
-            code: None,
-            retry_after: None,
-        })
+        (n == 1).then_some(EmbedError::UnexpectedResponse("it is not its API's"))
     });
     let pipeline = pipeline(&embedder);
 
@@ -386,8 +384,7 @@ async fn a_failed_batch_keeps_the_vectors_stored_and_a_retry_skips_them() {
     let StageReport::Failed(error) = embeddings(&failed) else {
         panic!("{failed:?}")
     };
-    assert_eq!(error.code, "embedder.status");
-    assert_eq!(error.status, Some(400));
+    assert_eq!(error.code, "embedder.unexpected_response");
     // The first batch's two vectors are stored, and the third text is not.
     let first_batch = embedder.calls()[0].0.clone();
     let left = missing(&w).await;

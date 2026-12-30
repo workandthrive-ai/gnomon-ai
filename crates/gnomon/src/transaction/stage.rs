@@ -38,17 +38,31 @@ impl Transaction {
         episode: Option<EpisodeId>,
         lease: Duration,
     ) -> Result<Option<StageRecord>, Error> {
+        self.claim_stage_within(episode, lease, None).await
+    }
+
+    /// As [`claim_stage`](Self::claim_stage), and with a `limit` it marks a
+    /// record past it failed and goes on to the next (ADR-0060).
+    pub(crate) async fn claim_stage_within(
+        &mut self,
+        episode: Option<EpisodeId>,
+        lease: Duration,
+        limit: Option<RetryLimit>,
+    ) -> Result<Option<StageRecord>, Error> {
         let call = self.call();
         let rows = self
             .query(
                 &format!(
-                    "select {} from gnomon.claim_stage($1, $2, $3 * interval '1 second')",
+                    "select {} from gnomon.claim_stage($1, $2, $3 * interval '1 second', \
+                     $4, $5 * interval '1 second')",
                     STAGE_RECORD.join(", ")
                 ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.map(|e| e.0), Type::UUID),
                     (&lease.as_secs_f64(), Type::FLOAT8),
+                    (&limit.map(|l| l.attempts), Type::INT4),
+                    (&limit.map(|l| l.span.as_secs_f64()), Type::FLOAT8),
                 ],
             )
             .await?;
@@ -187,6 +201,24 @@ impl Transaction {
         let row = only_row(&rows, "gnomon.count_due")?;
         let count = due_count(&Columns::new(row, 0, &DUE_COUNT, "gnomon.count_due"))?;
         self.done(call, count)
+    }
+}
+
+/// When a stage that keeps failing is not claimed again: it has had
+/// `attempts`, and was queued `span` ago or longer (ADR-0060).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RetryLimit {
+    pub(crate) attempts: i32,
+    pub(crate) span: Duration,
+}
+
+impl RetryLimit {
+    /// Whether the attempt `claim` holds is the last one. The claim's time is
+    /// the record's `updated_at`, so both times are the database's.
+    pub(crate) fn passed_by(&self, claim: &StageRecord) -> bool {
+        let queued = claim.updated_at.duration_since(claim.created_at);
+        claim.attempts >= self.attempts
+            && u128::try_from(queued.as_nanos()).unwrap_or(0) >= self.span.as_nanos()
     }
 }
 

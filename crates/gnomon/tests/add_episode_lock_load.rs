@@ -434,6 +434,7 @@ async fn run(case: &Case, episodes: usize, model: Duration) -> Outcome {
             lease_margin: Duration::from_secs(60),
             poll_interval: Duration::from_millis(50),
             max_attempts: 5,
+            retry_for: Duration::ZERO,
             conflict_reruns: 3,
             conflict_backoff: Duration::from_millis(50),
         })

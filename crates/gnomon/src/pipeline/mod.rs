@@ -71,6 +71,7 @@ use crate::config::PipelineConfig;
 use crate::embed::Embedder;
 use crate::model::{AttemptBudget, Models, deadline, for_tenant};
 use crate::rerank::Reranker;
+use crate::transaction::RetryLimit;
 use crate::{
     Caller, Conversation, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError,
     StageOutcome, StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
@@ -170,8 +171,16 @@ pub struct Timing {
     pub lease_margin: Duration,
     /// How often a call that waits for another call's stage looks again.
     pub poll_interval: Duration,
-    /// The attempts a stage gets before its record stays failed.
+    /// The attempts a stage gets, at the least, before a temporary failure
+    /// leaves its record failed. A failure that cannot succeed leaves it
+    /// failed at once.
     pub max_attempts: i32,
+    /// How long after it was queued a stage is still retried, however many
+    /// attempts it has had. Its record stays failed once both this has passed
+    /// and it has had [`max_attempts`](Self::max_attempts). An attempt of a
+    /// waiting call leaves no wait before the next, so the count alone could
+    /// be used up in minutes.
+    pub retry_for: Duration,
     /// How often a stage's Store transaction runs again after a conflict. The
     /// Sentence stage, the Summary and Community refreshes and `maintain` read
     /// and call the model again at most as often, after the Store refuses a
@@ -188,7 +197,10 @@ impl Default for Timing {
             stage_deadline: Duration::from_secs(300),
             lease_margin: Duration::from_secs(60),
             poll_interval: Duration::from_millis(500),
-            max_attempts: 5,
+            // With the default waits of `QueueSettings`, 33 of them add up
+            // to 24 hours and 25 minutes (ADR-0036).
+            max_attempts: 34,
+            retry_for: Duration::from_secs(24 * 60 * 60),
             conflict_reruns: 3,
             conflict_backoff: Duration::from_millis(100),
         }
@@ -198,6 +210,13 @@ impl Default for Timing {
 impl Timing {
     fn lease(&self) -> Duration {
         self.stage_deadline + self.lease_margin
+    }
+
+    fn retry_limit(&self) -> RetryLimit {
+        RetryLimit {
+            attempts: self.max_attempts,
+            span: self.retry_for,
+        }
     }
 }
 
@@ -805,7 +824,12 @@ impl Pipeline {
         self.queue_embeddings(caller, tenant, episode).await?;
         loop {
             let claim = caller
-                .claim_stage(tenant, Some(episode), self.timing.lease())
+                .claim_stage_within(
+                    tenant,
+                    Some(episode),
+                    self.timing.lease(),
+                    self.timing.retry_limit(),
+                )
                 .await?;
             let Some(claim) = claim else {
                 let records = caller.stage_records(tenant, episode).await?;
@@ -856,7 +880,7 @@ impl Pipeline {
         retry_after: Duration,
     ) -> Result<Recorded, PipelineError> {
         let (error, permanent) = failure.record();
-        let outcome = if permanent || claim.attempts >= self.timing.max_attempts {
+        let outcome = if permanent || self.timing.retry_limit().passed_by(claim) {
             StageOutcome::Failed { error }
         } else {
             StageOutcome::Retry {

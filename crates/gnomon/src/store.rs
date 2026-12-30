@@ -20,6 +20,7 @@ use crate::auth::{DEFAULT_TENANT_CLAIM, claimed_tenant};
 use crate::child_span::{self, child_span};
 use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
+use crate::transaction::RetryLimit;
 use crate::transaction::{
     CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, ledger_and_dimension,
 };
@@ -1103,6 +1104,10 @@ impl Caller<'_> {
     /// due record may have to wait, and naming its Episode does not change
     /// that. The claim also skips the Scope's order while another claim,
     /// not yet committed, is taking a record of it (ADR-0060).
+    ///
+    /// This claim sets no retry limit. The Pipeline's claims give
+    /// `gnomon.claim_stage` one, and it then marks a record past the limit
+    /// failed instead of taking it.
     pub async fn claim_stage(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -1110,6 +1115,17 @@ impl Caller<'_> {
         lease: Duration,
     ) -> Result<Option<StageRecord>, Error> {
         single!(self, tenant.into(), tx => tx.claim_stage(episode, lease))
+    }
+
+    /// As [`claim_stage`](Self::claim_stage), under a retry limit.
+    pub(crate) async fn claim_stage_within(
+        &self,
+        tenant: TenantId,
+        episode: Option<EpisodeId>,
+        lease: Duration,
+        limit: RetryLimit,
+    ) -> Result<Option<StageRecord>, Error> {
+        single!(self, Some(tenant), tx => tx.claim_stage_within(episode, lease, Some(limit)))
     }
 
     /// Makes each writable Scope of the caller due for a `maintain` run now

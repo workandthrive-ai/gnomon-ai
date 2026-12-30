@@ -228,8 +228,11 @@ impl Pipeline {
     ///
     /// Each claim is one transaction that commits before the stage runs. A
     /// stage that fails sets a retry after a backoff that doubles with each
-    /// attempt ([`QueueSettings`]), and after [`Timing::max_attempts`](super::Timing::max_attempts)
-    /// its record stays failed. A refusal is never retried. A stage still
+    /// attempt ([`QueueSettings`]). Its record stays failed once it has had
+    /// [`Timing::max_attempts`](super::Timing::max_attempts) and was queued
+    /// [`Timing::retry_for`](super::Timing::retry_for) ago, and the claim
+    /// marks it so when the last worker never finished it. A failure that
+    /// cannot succeed, such as a refusal or a spend cap, is never retried. A stage still
     /// running when the deadline passes gets [`QueueSettings::deadline_grace`]
     /// and is then abandoned to its lease.
     ///
@@ -296,7 +299,12 @@ impl Pipeline {
                 report.stopped = QueueStop::Deadline;
                 break;
             }
-            let claim = caller.claim_stage(tenant, None, self.timing.lease());
+            let claim = caller.claim_stage_within(
+                tenant,
+                None,
+                self.timing.lease(),
+                self.timing.retry_limit(),
+            );
             if let Some(claim) = untraced(claim).await? {
                 let stage = self.queue_stage(caller, tenant, claim, ends, stop);
                 match for_tenant(share, stage).await? {

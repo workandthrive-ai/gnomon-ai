@@ -3334,6 +3334,20 @@ replacement = "true"
 reason = "Equivalent under row-level security: the row to lock is the one gnomon.claimable_stages names, which reads only p_tenant_id's records, and the policies on stage_record hold the lock's read to the caller's Tenant."
 
 [[accepted]]
+function = "gnomon.claim_stage"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent under row-level security: the writer's policies on stage_record hold both updates to the caller's Tenant, and each names its record by an Episode ID and a stage."
+
+[[accepted]]
+function = "gnomon.claim_stage"
+operator = "<="
+original = "v_taken.created_at <= pg_catalog.now() - coalesce(p_retry_for, interval '0')"
+replacement = "v_taken.created_at < pg_catalog.now() - coalesce(p_retry_for, interval '0')"
+reason = "Differs only at an exact clock instant (ADR-0027): a record queued the whole retry span before the claim's transaction started, to the microsecond."
+
+[[accepted]]
 function = "gnomon.claimable_stages"
 operator = "<="
 original = "c.due_at <= pg_catalog.now()"

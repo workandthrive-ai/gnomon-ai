@@ -140,6 +140,7 @@ fn fast() -> Timing {
         lease_margin: Duration::from_secs(20),
         poll_interval: Duration::from_millis(20),
         max_attempts: 5,
+        retry_for: Duration::ZERO,
         conflict_reruns: 3,
         conflict_backoff: Duration::from_millis(5),
     }
@@ -1456,13 +1457,13 @@ async fn a_spend_cap_is_tried_once_and_the_stage_record_keeps_its_code() {
         ("model.project_spend_limit_exceeded", Some(429))
     );
     assert_eq!(model.requests().len(), 1);
-    // The operator can raise the cap, so the stage is still due.
+    // No retry can succeed until the cap is raised, so the stage is not due.
     let records = w
         .caller()
         .stage_records(w.tenant, result.episode)
         .await
         .unwrap();
-    assert_eq!(records[0].status, StageStatus::Retry);
+    assert_eq!(records[0].status, StageStatus::Failed);
 }
 
 /// [`said`] by `speaker`.

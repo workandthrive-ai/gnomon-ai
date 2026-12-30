@@ -246,7 +246,8 @@
 --
 -- A claim (`gnomon.claim_stage`) takes one record that is pending, retry-due
 -- or running with an expired lease, sets it running with a lease, counts the
--- attempt and returns it. The Store commits the claim as its own call. The
+-- attempt and returns it. A claim that is given a retry limit marks a record
+-- past it failed instead. The Store commits the claim as its own call. The
 -- claim locks the record with FOR UPDATE SKIP LOCKED, so two concurrent
 -- claimers never get the same record: the second skips the record the first
 -- holds and takes another, or none. Every time is the database's clock,
@@ -4511,6 +4512,13 @@ create function gnomon.claimable_stages(p_tenant_id uuid, p_scopes text[], p_epi
 -- Claims one record a claim may take (`gnomon.claimable_stages`) in the
 -- caller's writable Scopes, or of one Episode when `p_episode_id` is not
 -- null: the one due longest first. It returns the claimed record, or no row.
+--
+-- With `p_max_attempts`, a record that has had that many attempts, and at
+-- least one, and was queued `p_retry_for` ago or longer, has passed the retry
+-- limit (ADR-0060). The claim does not take it. It marks it failed and goes
+-- on to the next record. A record that was running keeps no finish to tell
+-- why, so its error is `stage.abandoned`, and one waiting for a retry keeps
+-- the error of its last attempt.
 -- A claim is a write, so a record of a read-only Scope is never claimed, and
 -- naming an Episode of one is refused.
 --
@@ -4518,17 +4526,27 @@ create function gnomon.claimable_stages(p_tenant_id uuid, p_scopes text[], p_epi
 -- the Scope's queue without waiting, and skips the Scope when another claim
 -- holds it. It reads the records again after it holds the lock, which ends
 -- when the claim commits. A record outside the order needs no such lock.
-create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease interval)
+create function gnomon.claim_stage(
+  p_tenant_id uuid,
+  p_episode_id uuid,
+  p_lease interval,
+  p_max_attempts integer default null,
+  p_retry_for interval default null
+)
   returns setof gnomon.stage_record
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
     v_scopes text[];
     v_next record;
+    v_taken gnomon.stage_record;
   begin
     perform gnomon.require_read_committed();
     if p_lease is null or p_lease < interval '0' then
       raise exception using errcode = '9GW01', message = 'a lease is zero or longer';
+    end if;
+    if p_retry_for < interval '0' then
+      raise exception using errcode = '9GW01', message = 'a retry span is zero or longer';
     end if;
     if p_episode_id is not null then
       perform gnomon.refuse_read_only_scope(e.scope)
@@ -4546,17 +4564,15 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
       continue when v_next.in_order
         and not pg_catalog.pg_try_advisory_xact_lock(
           gnomon.queue_lock_key(p_tenant_id, v_next.scope));
-      -- This statement reads the records again, after the lock. Another claim
-      -- or a finish may still change the record it chooses before the row is
-      -- locked, so it takes the record only while its status and attempts
-      -- are as read.
-      return query
-        update gnomon.stage_record r
-          set status = 'running',
-              attempts = r.attempts + 1,
-              lease_until = pg_catalog.now() + p_lease,
-              retry_at = null,
-              updated_at = pg_catalog.now()
+      -- A record past the retry limit is marked failed, and the next one of
+      -- the order takes its place.
+      loop
+        -- This statement reads the records again, after the lock. Another
+        -- claim or a finish may still change the record it chooses before the
+        -- row is locked, so it takes the record only while its status and
+        -- attempts are as read.
+        select r.* into v_taken
+          from gnomon.stage_record r
           where (r.tenant_id, r.episode_id, r.stage) = (
             select d.tenant_id, d.episode_id, d.stage
             from gnomon.stage_record d
@@ -4569,9 +4585,37 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
                 where c.in_order = v_next.in_order
                   and (c.in_order
                        or (c.episode_id = v_next.episode_id and c.stage = v_next.stage)))
-            for update skip locked)
-          returning r.*;
-      exit when found;
+            for update skip locked);
+        exit when not found;
+        -- `greatest` passes over a null, so the limit is asked for first.
+        if p_max_attempts is not null
+           and v_taken.attempts >= greatest(p_max_attempts, 1)
+           and v_taken.created_at <= pg_catalog.now() - coalesce(p_retry_for, interval '0') then
+          update gnomon.stage_record r
+            set status = 'failed',
+                lease_until = null,
+                retry_at = null,
+                last_error_code = case when r.status = 'running' then 'stage.abandoned'
+                                       else r.last_error_code end,
+                last_error_status = case when r.status = 'running' then null
+                                         else r.last_error_status end,
+                updated_at = pg_catalog.now()
+            where r.tenant_id = p_tenant_id and r.episode_id = v_taken.episode_id
+              and r.stage = v_taken.stage;
+          continue;
+        end if;
+        return query
+          update gnomon.stage_record r
+            set status = 'running',
+                attempts = r.attempts + 1,
+                lease_until = pg_catalog.now() + p_lease,
+                retry_at = null,
+                updated_at = pg_catalog.now()
+            where r.tenant_id = p_tenant_id and r.episode_id = v_taken.episode_id
+              and r.stage = v_taken.stage
+            returning r.*;
+        return;
+      end loop;
     end loop;
   end
   $$;

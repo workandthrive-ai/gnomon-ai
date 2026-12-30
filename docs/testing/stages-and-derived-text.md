@@ -13,6 +13,9 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   and another claim took the record, fails with `Error::StageClaimLost`, and the output rolls back
   with it. A claim takes a pending record, a retry due now and a running record whose lease expired,
   and no retry due later, no running record under a live lease, and no succeeded or failed record.
+  Of a Scope's records in arrival order it takes only the running one or else the first unfinished
+  one (ADR-0060). A record past the retry limit a claim is given is marked failed and not taken.
+  `queue.rs` holds the tests of the order and of the limit.
   Eight Stores claiming twenty-four records at once never get the same record. A claim on its own
   connection skips the record another claimer holds under its lock and takes the next. Without SKIP
   LOCKED it waits for the lock, and once the holder commits a plain FOR UPDATE skips the record and

@@ -574,7 +574,7 @@ grant execute on function gnomon.queue_lock_key(uuid, text)
   to gnomon_writer;
 grant execute on function gnomon.claimable_stages(uuid, text[], uuid)
   to gnomon_writer;
-grant execute on function gnomon.claim_stage(uuid, uuid, interval)
+grant execute on function gnomon.claim_stage(uuid, uuid, interval, integer, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.finish_stage(uuid, uuid, text, integer, gnomon.stage_status, text, integer, interval)
   to authenticated, gnomon_worker;

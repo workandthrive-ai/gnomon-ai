@@ -1297,6 +1297,7 @@ async fn a_group_that_ends_and_writes_does_not_deadlock_with_an_erasure_of_an_en
         lease_margin: Duration::from_secs(20),
         poll_interval: Duration::from_millis(20),
         max_attempts: 1,
+        retry_for: Duration::ZERO,
         conflict_reruns: 1,
         conflict_backoff: Duration::from_millis(5),
     });

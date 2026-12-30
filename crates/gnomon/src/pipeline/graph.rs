@@ -79,13 +79,13 @@ pub(super) enum Failure {
     /// comes from the stage table, where `write_stages`, which is public,
     /// writes any name of the right shape and `claim_stage` claims it. The
     /// attempt is retried, not failed for good, because a replica of a
-    /// later build may run a stage of that name, and the attempt limit
+    /// later build may run a stage of that name, and the retry limit
     /// still ends a name no build runs.
     UnknownStage,
     /// The claimed record is an embeddings stage, and this Pipeline has no
     /// embedder. A Pipeline with one queued it. The attempt is retried, not
     /// failed for good, because another replica with an embedder may claim
-    /// it before the attempts run out.
+    /// it before the retry limit.
     NoEmbedder,
 }
 
@@ -97,9 +97,11 @@ impl Failure {
             Failure::Model(ModelError::Network { .. } | ModelError::Timeout { .. }) => {
                 ("model.network", None, false)
             }
-            Failure::Model(ModelError::Status { status, .. }) => {
-                ("model.status", Some(i32::from(*status)), false)
-            }
+            Failure::Model(ModelError::Status { status, code, .. }) => (
+                "model.status",
+                Some(i32::from(*status)),
+                cannot_succeed(*status, code.as_deref()),
+            ),
             Failure::Model(ModelError::CutOff) => ("model.cut_off", None, false),
             Failure::Model(ModelError::Refused { .. }) => ("model.refused", None, true),
             Failure::Model(ModelError::InvalidReply { .. }) => ("model.invalid_reply", None, false),
@@ -109,9 +111,11 @@ impl Failure {
             Failure::Embed(EmbedError::Network { .. } | EmbedError::Timeout { .. }) => {
                 ("embedder.network", None, false)
             }
-            Failure::Embed(EmbedError::Status { status, .. }) => {
-                ("embedder.status", Some(i32::from(*status)), false)
-            }
+            Failure::Embed(EmbedError::Status { status, code, .. }) => (
+                "embedder.status",
+                Some(i32::from(*status)),
+                cannot_succeed(*status, code.as_deref()),
+            ),
             Failure::Embed(EmbedError::UnexpectedResponse(_)) => {
                 ("embedder.unexpected_response", None, false)
             }
@@ -147,6 +151,16 @@ impl Failure {
             permanent,
         )
     }
+}
+
+/// Whether a stage that a vendor answered with `status` and `code` cannot
+/// succeed however often it runs: a 429 that reports a spend or quota cap, or
+/// a 4xx that names something wrong with the request or the account. A request
+/// timeout, a conflict, a request that came too early and a rate limit pass
+/// with time, and so does anything else (ADR-0036).
+fn cannot_succeed(status: u16, code: Option<&str>) -> bool {
+    spend_cap(status, code).is_some()
+        || ((400..500).contains(&status) && !matches!(status, 408 | 409 | 425 | 429))
 }
 
 /// The error a stage would record for `error`: its code and status, and no
@@ -1169,4 +1183,43 @@ async fn add_alias(
         .write_node(node, &Patch::new(episode.id, ValidTime::UNKNOWN, values))
         .await?;
     Ok(outcome.status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(status: u16, code: Option<&str>) -> Failure {
+        Failure::Model(ModelError::Status {
+            status,
+            code: code.map(str::to_owned),
+            retry_after: None,
+        })
+    }
+
+    fn embedder(status: u16, code: Option<&str>) -> Failure {
+        Failure::Embed(EmbedError::Status {
+            status,
+            code: code.map(str::to_owned),
+            retry_after: None,
+        })
+    }
+
+    #[test]
+    fn a_status_that_passes_with_time_is_temporary_and_any_other_4xx_is_not() {
+        for status in [302, 408, 409, 425, 429, 500, 502, 503, 529] {
+            for failure in [model(status, None), embedder(status, None)] {
+                assert!(!failure.record().1, "{status}");
+            }
+        }
+        for status in [400, 401, 402, 403, 404, 413, 422, 499] {
+            for failure in [model(status, None), embedder(status, None)] {
+                assert!(failure.record().1, "{status}");
+            }
+        }
+        let (error, permanent) = embedder(429, Some("project_spend_limit_exceeded")).record();
+        assert!(permanent);
+        assert_eq!(error.code, "embedder.project_spend_limit_exceeded");
+        assert!(!model(429, Some("rate_limit_exceeded")).record().1);
+    }
 }
