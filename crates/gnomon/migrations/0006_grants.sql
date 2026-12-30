@@ -357,7 +357,7 @@ grant select, delete on gnomon.gap_failure to gnomon_eraser;
 grant select on gnomon.maintain_request to authenticated, gnomon_worker;
 grant select on gnomon.maintain_request to gnomon_writer;
 grant insert (tenant_id, scope, due_at) on gnomon.maintain_request to gnomon_writer;
-grant update (due_at, lease_until, claimed_seq, attempts, last_error_code, last_run_at)
+grant update (due_at, lease_until, claimed_seq, claim_id, attempts, last_error_code, last_run_at)
   on gnomon.maintain_request to gnomon_writer;
 grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
 
@@ -655,7 +655,7 @@ grant execute on function gnomon.schedule_maintain(uuid, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.claim_maintain(uuid, interval)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.finish_maintain(uuid, text, integer, text, interval, interval)
+grant execute on function gnomon.finish_maintain(uuid, text, uuid, text, interval, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.count_due(uuid) to authenticated, gnomon_worker;
 grant execute on function gnomon.erase_version_text(uuid, uuid[])

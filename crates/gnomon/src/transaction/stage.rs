@@ -164,7 +164,7 @@ impl Transaction {
             &[
                 (&self.tenant.0, Type::UUID),
                 (&claim.scope.as_str(), Type::TEXT),
-                (&claim.attempt, Type::INT4),
+                (&claim.id, Type::UUID),
                 (&code, Type::TEXT),
                 (&retry, Type::FLOAT8),
                 (&next, Type::FLOAT8),
@@ -221,7 +221,7 @@ const STAGE_USAGE: [&str; 6] = [
 
 /// The columns of `gnomon.claim_maintain`, in the order [`maintain_claim`]
 /// reads them.
-const MAINTAIN_CLAIM: [&str; 2] = ["scope", "attempts"];
+const MAINTAIN_CLAIM: [&str; 3] = ["scope", "attempts", "claim_id"];
 
 /// The columns of `gnomon.count_due`, in the order [`due_count`] reads them.
 const DUE_COUNT: [&str; 2] = ["stages", "maintains"];
@@ -273,6 +273,7 @@ fn maintain_claim<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<MaintainC
     Ok(MaintainClaim {
         scope: Scope::new(columns.get::<String>(0)?),
         attempt: columns.get(1)?,
+        id: columns.get(2)?,
     })
 }
 
@@ -514,7 +515,8 @@ mod tests {
     fn a_maintain_claim_decodes_and_refuses_a_row_that_does_not_match() {
         let row = FakeRow::default()
             .with(&"people", Type::TEXT)
-            .with(&3_i32, Type::INT4);
+            .with(&3_i32, Type::INT4)
+            .with(&uuid::Uuid::from_u128(7), Type::UUID);
         let decode = |row: &FakeRow| {
             maintain_claim(&Columns::new(
                 row,
@@ -529,6 +531,7 @@ mod tests {
             MaintainClaim {
                 scope: Scope::new("people"),
                 attempt: 3,
+                id: uuid::Uuid::from_u128(7),
             }
         );
         assert_refuses(

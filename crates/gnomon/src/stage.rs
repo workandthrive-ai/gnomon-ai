@@ -215,15 +215,18 @@ impl StageWrite {
     }
 }
 
-/// A claimed `maintain` request: the Scope to run it on, and the attempt
-/// the claim counted, which the finish names (#43).
+/// A claimed `maintain` request: the Scope to run it on, the attempt the
+/// claim counted and the claim's own id, which the finish names (#43).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MaintainClaim {
     /// The Scope to run `maintain` on.
     pub scope: Scope,
-    /// The attempt the claim counted, which the finish names.
+    /// The attempt the claim counted, which sets the backoff of a failed run.
+    /// A success starts the count again, so it does not name the claim.
     pub attempt: i32,
+    /// The claim's id, which no other claim gets and the finish names.
+    pub id: uuid::Uuid,
 }
 
 /// How a claimed `maintain` run ended.

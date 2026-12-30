@@ -4638,11 +4638,12 @@ create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
 
 -- Claims the Scope that has been due longest among the caller's writable
 -- Scopes: due, and with no lease or an expired one. It sets a lease of
--- `p_lease` from now, by the database's clock, counts the attempt and notes
--- the request count the run answers. It returns the Scope and the attempt,
--- or no row. Two concurrent claims never return the same Scope.
+-- `p_lease` from now, by the database's clock, counts the attempt, notes the
+-- request count the run answers and gives the claim an id of its own. It
+-- returns the Scope, the attempt and the id, or no row. Two concurrent claims
+-- never return the same Scope.
 create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
-  returns table (scope text, attempts integer)
+  returns table (scope text, attempts integer, claim_id uuid)
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
@@ -4668,6 +4669,7 @@ create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
       update gnomon.maintain_request r
         set lease_until = pg_catalog.now() + p_lease,
             claimed_seq = r.request_seq,
+            claim_id = pg_catalog.gen_random_uuid(),
             attempts = r.attempts + 1
         where (r.tenant_id, r.scope) = (
           select d.tenant_id, d.scope
@@ -4679,19 +4681,19 @@ create function gnomon.claim_maintain(p_tenant_id uuid, p_lease interval)
           order by d.due_at, d.scope
           limit 1
           for update skip locked)
-        returning r.scope, r.attempts;
+        returning r.scope, r.attempts, r.claim_id;
   end
   $$;
 
--- Finishes a claimed run. `p_attempt` is the attempt its claim returned. A
--- run that succeeded (`p_error_code` null) is next due `p_next` from now, or
+-- Finishes a claimed run. `p_claim_id` is the id its claim returned. A run that succeeded (`p_error_code` null) is next due `p_next` from now, or
 -- never when `p_next` is null, and at once when an Erasure asked for a run
 -- since the claim. A run that failed is due `p_retry_after` from now. A
--- finish after another claim took the Scope fails with SQLSTATE 9GS01.
+-- finish after another claim took the Scope fails with SQLSTATE 9GS01. A run
+-- whose lease expired but whom no one replaced still finishes.
 create function gnomon.finish_maintain(
   p_tenant_id uuid,
   p_scope text,
-  p_attempt integer,
+  p_claim_id uuid,
   p_error_code text,
   p_retry_after interval,
   p_next interval
@@ -4719,10 +4721,10 @@ create function gnomon.finish_maintain(
             when p_next is null then 'infinity'
             else pg_catalog.now() + p_next end
       where r.tenant_id = p_tenant_id and r.scope = p_scope
-        and r.attempts = p_attempt and r.lease_until is not null;
+        and r.claim_id = p_claim_id and r.lease_until is not null;
     if not found then
       raise exception using errcode = '9GS01',
-        message = pg_catalog.format('Scope %s is no longer claimed at attempt %s', p_scope, p_attempt);
+        message = pg_catalog.format('the claim of Scope %s is no longer held', p_scope);
     end if;
   end
   $$;

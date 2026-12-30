@@ -128,7 +128,7 @@ pub const WRITERS: &[&str] = &[
     "gnomon.claim_stage(uuid,uuid,interval)",
     "gnomon.schedule_maintain(uuid,interval)",
     "gnomon.claim_maintain(uuid,interval)",
-    "gnomon.finish_maintain(uuid,text,integer,text,interval,interval)",
+    "gnomon.finish_maintain(uuid,text,uuid,text,interval,interval)",
     "gnomon.count_due(uuid)",
     "gnomon.finish_stage(uuid,uuid,text,integer,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",

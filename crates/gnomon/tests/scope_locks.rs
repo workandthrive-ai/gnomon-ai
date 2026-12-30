@@ -289,7 +289,11 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             Some(format!(
                 "select gnomon.claim_maintain('{t}', interval '1 hour')"
             )),
-            format!("select gnomon.finish_maintain('{t}', 'billing', 1, null, null, null)"),
+            format!(
+                "select gnomon.finish_maintain('{t}', 'billing', \
+                 (select claim_id from gnomon.maintain_request where scope = 'billing'), null, \
+                 null, null)"
+            ),
         ),
         (
             "write_summary",
