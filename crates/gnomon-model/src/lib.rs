@@ -36,6 +36,7 @@
 //! of the model, `tests/properties.rs`.
 
 pub mod one_pass;
+pub mod said;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
