@@ -8,10 +8,21 @@ use crate::helpers::{
     USER, WORKER, as_caller, assert_invalid_write, assert_refused, claims, nodes, own_xid,
     restore_marks,
 };
+use tokio_postgres::Transaction;
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
 const RETRACT_EPISODE: &str = "select versions from gnomon.retract_episode($1, $2)";
+
+async fn record_episode(tx: &Transaction<'_>, tenant: Uuid, reference_time: &str) -> Uuid {
+    tx.query_typed(
+        "select gnomon.record_episode($1, 'support', 'an Episode', $2::timestamptz, 0)",
+        &[(&tenant, Type::UUID), (&reference_time, Type::TEXT)],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
 
 #[tokio::test]
 async fn retract_episode_deletes_no_committed_row_and_closes_the_version_in_recorded_time_only() {
@@ -132,39 +143,19 @@ async fn no_transaction_both_writes_a_row_naming_an_episode_and_retracts_it() {
     let t = n.w.t1;
     let (node, open) = (n.n1, n.open);
     let admin = n.w.db.admin().await;
-    let record = async || -> Uuid {
+    let record = async |reference_time: &str| -> Uuid {
         let mut client = n.w.db.login().await;
         let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
-        let id = tx
-            .query_typed(
-                "select gnomon.record_episode($1, 'support', 'to retract', now(), 0)",
-                &[(&t, Type::UUID)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
+        let id = record_episode(&tx, t, reference_time).await;
         tx.commit().await.unwrap();
         id
     };
-    let episode = record().await;
+    let episode = record("2030-01-01").await;
     // One that nothing cites.
-    let other = record().await;
+    let other = record("2030-01-01").await;
     // One older than the Node's, so its value is outranked and its write
     // stores a Contribution and no other row.
-    let older: Uuid = {
-        let mut client = n.w.db.login().await;
-        let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
-        let id = tx
-            .query_typed(
-                "select gnomon.record_episode($1, 'support', 'older', '2000-01-01', 0)",
-                &[(&t, Type::UUID)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        tx.commit().await.unwrap();
-        id
-    };
+    let older = record("2000-01-01").await;
     // A write for each table that takes a row naming the Episode, under the
     // table it is here for.
     let writes = [
@@ -274,14 +265,7 @@ async fn a_transaction_that_cites_an_episode_again_and_then_retracts_it_is_refus
         let mut client = n.w.db.login().await;
         let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
         tx.batch_execute(set).await.unwrap();
-        let other: Uuid = tx
-            .query_typed(
-                "select gnomon.record_episode($1, 'support', 'other', now(), 0)",
-                &[(&t, Type::UUID)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
+        let other = record_episode(&tx, t, "2030-01-01").await;
         // From 2030 only, so the Version before then keeps the old value.
         tx.batch_execute(&format!(
             "select gnomon.write_node('{t}', '{}', '{other}', '2030-01-01T00:00:00Z', 'day',
@@ -334,14 +318,7 @@ async fn restored_marks_that_match_the_retracting_transaction_do_not_refuse_it()
     // start time to the older Citations.
     let mut client = n.w.db.login().await;
     let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
-    let other: Uuid = tx
-        .query_typed(
-            "select gnomon.record_episode($1, 'support', 'other', now(), 0)",
-            &[(&t, Type::UUID)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
+    let other = record_episode(&tx, t, "2030-01-01").await;
     let second: Uuid = tx
         .query_typed(
             "select gnomon.create_node($1, 'support', 'node')",

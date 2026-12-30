@@ -2860,7 +2860,7 @@ function = "gnomon.retraction_of_written_episode_check"
 operator = "="
 original = "x.tenant_id = new.tenant_id"
 replacement = "x.tenant_id <> new.tenant_id"
-reason = "Equivalent at the statement look-up, the occurrence that survives (those at the Contribution and Citation look-ups are killed): every statement is written with a Contribution of its Episode in the same transaction, which the look-up before it finds."
+reason = "Equivalent at the statement look-up, the occurrence that survives (those at the other five look-ups are killed): every statement is written with a Contribution of its Episode in the same transaction, which the look-up before it finds."
 
 [[accepted]]
 function = "gnomon.retraction_of_written_episode_check"
