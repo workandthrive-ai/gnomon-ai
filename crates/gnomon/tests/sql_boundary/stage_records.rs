@@ -126,7 +126,7 @@ async fn a_caller_cannot_write_another_tenants_or_scopes_stage_records() {
                 "9GW01",
             ),
             (
-                "select gnomon.finish_stage($1, $2, 'graph', 1, 'succeeded', null, null, null)",
+                "select gnomon.finish_stage($1, $2, 'graph', gen_random_uuid(), 'succeeded', null, null, null)",
                 "9GS01",
             ),
         ] {
@@ -231,7 +231,7 @@ async fn a_finish_gives_one_of_the_three_outcomes_and_an_error_only_for_a_failur
         let refused = tx
             .query_typed(
                 &format!(
-                    "select gnomon.finish_stage($1, $2, 'graph', 1, {status}, {code}, null, {after})"
+                    "select gnomon.finish_stage($1, $2, 'graph', gen_random_uuid(), {status}, {code}, null, {after})"
                 ),
                 &[(&w.t1, Type::UUID), (&w.t1_support, Type::UUID)],
             )

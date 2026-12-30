@@ -11,7 +11,8 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   through the gap it repairs. A transaction whose output is refused commits nothing, the record and
   an earlier write in it included. A finish whose claim was lost, because the lease of zero expired
   and another claim took the record, fails with `Error::StageClaimLost`, and the output rolls back
-  with it. A claim takes a pending record, a retry due now and a running record whose lease expired,
+  with it. A finish of an erased Episode's claim is refused when an Episode is recorded again under
+  the same id and claimed at the same attempt. A claim takes a pending record, a retry due now and a running record whose lease expired,
   and no retry due later, no running record under a live lease, and no succeeded or failed record.
   Eight Stores claiming twenty-four records at once never get the same record. A claim on its own
   connection skips the record another claimer holds under its lock and takes the next. Without SKIP

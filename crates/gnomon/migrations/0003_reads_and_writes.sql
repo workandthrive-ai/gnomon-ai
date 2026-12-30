@@ -253,9 +253,9 @@
 -- `now()`, so workers on hosts whose clocks differ agree on when a lease
 -- expires and when a retry is due. A lease of zero expires at once.
 --
--- A finish (`gnomon.finish_stage`) names the attempt its claim returned. It
--- finishes the record only while the record is still running at that
--- attempt, and otherwise fails with SQLSTATE 9GS01. A worker whose lease
+-- A finish (`gnomon.finish_stage`) names the `claim_id` its claim returned.
+-- It finishes the record only while the record is still running under that
+-- claim, and otherwise fails with SQLSTATE 9GS01. A worker whose lease
 -- expired and whose record another worker claimed since cannot finish it, and
 -- the stage output in the same transaction rolls back with it. A worker whose
 -- lease expired but whom no one replaced still finishes.
@@ -4419,6 +4419,7 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
       update gnomon.stage_record r
         set status = 'running',
             attempts = r.attempts + 1,
+            claim_id = pg_catalog.gen_random_uuid(),
             lease_until = pg_catalog.now() + p_lease,
             retry_at = null,
             updated_at = pg_catalog.now()
@@ -4443,14 +4444,14 @@ create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease 
   end
   $$;
 
--- Finishes a claimed record as succeeded, retry or failed. `p_attempt` is the
--- attempt count its claim returned. A retry is due `p_retry_after` from now.
+-- Finishes a claimed record as succeeded, retry or failed. `p_claim_id` is the
+-- id its claim returned. A retry is due `p_retry_after` from now.
 -- A success keeps the last error an earlier attempt recorded.
 create function gnomon.finish_stage(
   p_tenant_id uuid,
   p_episode_id uuid,
   p_stage text,
-  p_attempt integer,
+  p_claim_id uuid,
   p_status gnomon.stage_status,
   p_error_code text,
   p_error_status integer,
@@ -4485,12 +4486,12 @@ create function gnomon.finish_stage(
                                    else p_error_status end,
           updated_at = pg_catalog.now()
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id and r.stage = p_stage
-        and r.status = 'running' and r.attempts = p_attempt;
+        and r.status = 'running' and r.claim_id = p_claim_id;
     if not found then
       raise exception using errcode = '9GS01',
         message = pg_catalog.format(
-          'the claim of stage %s of Episode %s at attempt %s is no longer held',
-          p_stage, p_episode_id, p_attempt);
+          'the claim of stage %s of Episode %s is no longer held',
+          p_stage, p_episode_id);
     end if;
   end
   $$;
@@ -4572,6 +4573,7 @@ create function gnomon.read_stage_records(p_tenant_id uuid, p_episode_id uuid)
     stage text,
     status gnomon.stage_status,
     attempts integer,
+    claim_id uuid,
     last_error_code text,
     last_error_status integer,
     retry_at timestamptz,
@@ -4581,7 +4583,7 @@ create function gnomon.read_stage_records(p_tenant_id uuid, p_episode_id uuid)
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select r.tenant_id, r.scope, r.episode_id, r.stage, r.status, r.attempts,
+    select r.tenant_id, r.scope, r.episode_id, r.stage, r.status, r.attempts, r.claim_id,
            r.last_error_code, r.last_error_status,
            r.retry_at, r.lease_until, r.created_at, r.updated_at
     from gnomon.stage_record r

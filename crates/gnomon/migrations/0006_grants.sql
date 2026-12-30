@@ -292,7 +292,7 @@ grant insert (tenant_id, episode_id) on gnomon.episode_retraction to gnomon_writ
 grant select on gnomon.stage_record to authenticated, gnomon_worker;
 grant select, insert on gnomon.stage_record to gnomon_writer;
 grant select, delete on gnomon.stage_record to gnomon_eraser;
-grant update (status, attempts, last_error_code, last_error_status, retry_at, lease_until, updated_at) on gnomon.stage_record to gnomon_writer;
+grant update (status, attempts, claim_id, last_error_code, last_error_status, retry_at, lease_until, updated_at) on gnomon.stage_record to gnomon_writer;
 
 grant select on gnomon.stage_usage to authenticated, gnomon_worker;
 grant select, insert on gnomon.stage_usage to gnomon_writer;
@@ -560,7 +560,7 @@ grant execute on function gnomon.stage_pending(uuid, uuid, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.claim_stage(uuid, uuid, interval)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.finish_stage(uuid, uuid, text, integer, gnomon.stage_status, text, integer, interval)
+grant execute on function gnomon.finish_stage(uuid, uuid, text, uuid, gnomon.stage_status, text, integer, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.add_stage_usage(uuid, uuid, text, text, integer, bigint, bigint, numeric)
   to authenticated, gnomon_worker;

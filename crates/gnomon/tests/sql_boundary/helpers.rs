@@ -130,7 +130,7 @@ pub const WRITERS: &[&str] = &[
     "gnomon.claim_maintain(uuid,interval)",
     "gnomon.finish_maintain(uuid,text,uuid,text,interval,interval)",
     "gnomon.count_due(uuid)",
-    "gnomon.finish_stage(uuid,uuid,text,integer,gnomon.stage_status,text,integer,interval)",
+    "gnomon.finish_stage(uuid,uuid,text,uuid,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
     "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[],bigint,bigint)",
     "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[],bigint)",
