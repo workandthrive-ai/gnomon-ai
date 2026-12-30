@@ -1113,3 +1113,35 @@ async fn a_claim_of_an_erased_episodes_stage_cannot_finish_the_stage_of_one_reco
         .await
         .expect("the new claim still holds");
 }
+
+#[tokio::test]
+async fn a_claim_finishes_only_the_stage_and_episode_it_claimed() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let other = w.episode(at(2024, 1, 1), None).await;
+    w.pending(e, "graph").await;
+    let claim = w.claim(Some(e), HOUR).await.expect("the stage is due");
+    w.pending(e, "sentences").await;
+    w.pending(other, "graph").await;
+    let finish = async |named: &StageRecord| {
+        w.caller()
+            .write_stages(
+                w.tenant,
+                &[StageWrite::finish(named, StageOutcome::Succeeded, vec![])],
+            )
+            .await
+    };
+
+    let mut another_stage = claim.clone();
+    another_stage.stage = "sentences".into();
+    let mut another_episode = claim.clone();
+    another_episode.episode = other;
+    for named in [another_stage, another_episode] {
+        let refused = finish(&named).await;
+        assert!(
+            matches!(refused, Err(Error::StageClaimLost(_))),
+            "{refused:?}"
+        );
+    }
+    finish(&claim).await.expect("the claim still holds");
+}
