@@ -30,7 +30,7 @@ use crate::{
     Error, Gap, GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim,
     MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode,
     NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope,
-    ScopeEdge, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId,
+    ScopeEdge, SearchRequest, SearchResults, StageRecord, StageWrite, Step, Summary, SummaryId,
     TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
@@ -1376,9 +1376,10 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_community(community, as_of))
     }
 
-    /// Search: one fused, ranked list of the Versions, Summaries and
-    /// Communities that match `request` As-of its instants, best first, at most
-    /// `limit` of them.
+    /// Search: two ranked lists of what matches `request` As-of its instants,
+    /// best first. One fuses the Versions, Summaries and Communities, at most
+    /// `limit` of them. The other holds the Episodes, at most the request's
+    /// [`episode_limit`](SearchRequest::episode_limit) of them.
     ///
     /// Three branches find candidates: the vector branch, when the query
     /// carries an embedding, the full-text branch, and the neighbourhood
@@ -1407,15 +1408,29 @@ impl Caller<'_> {
     ///
     /// Each result reports where each branch and signal ranked it.
     ///
-    /// A `limit` below 1, a depth other than 1 or 2, a weight below 0 or not
-    /// finite, or an embedding that [`store_embedding`](Self::store_embedding)
+    /// An Episode is found by the words of its content and of its Speaker's
+    /// name, as soon as the call that recorded it returns (ADR-0035,
+    /// ADR-0061). It comes back once, with the Passage of it that BM25 scores
+    /// highest, the first of those that tie, and where that Passage starts.
+    /// Episodes have BM25 counts of their own, so they change no other
+    /// result's ranking, and the same bound on common words. Only the
+    /// known-at instant applies to an Episode, which has no Valid time: one
+    /// recorded after it, or retracted by it, is left out. The request's
+    /// [`conversation`](SearchRequest::conversation) keeps one Conversation's
+    /// Episodes, or leaves them out. An Episode's score is the full-text
+    /// weight over 60 plus its rank, and equal BM25 scores go to the newer
+    /// Episode: the later Reference time, then the later Recorded time. No
+    /// graph signal, embedding or seed reorders or adds an Episode.
+    ///
+    /// A `limit` below 1, an `episode_limit` below 0, a depth other than 1 or
+    /// 2, a weight below 0 or not finite, or an embedding that [`store_embedding`](Self::store_embedding)
     /// would refuse fails with [`Error::Database`] and SQLSTATE 22023.
     pub async fn search(
         &self,
         tenant: impl Into<Option<TenantId>>,
         request: &SearchRequest<'_>,
         limit: i32,
-    ) -> Result<Vec<SearchResult>, Error> {
+    ) -> Result<SearchResults, Error> {
         single!(self, tenant.into(), tx => tx.search(request, limit))
     }
 

@@ -378,7 +378,8 @@ async fn communities_are_written_from_member_summaries_and_sentences_and_cite_th
             10,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     let hit = found
         .iter()
         .find(|h| h.hit == SearchHit::Community(ca.id))

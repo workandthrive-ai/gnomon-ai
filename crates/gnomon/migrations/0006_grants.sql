@@ -673,6 +673,8 @@ grant execute on function gnomon.search_neighbourhood(uuid, uuid[], integer, tim
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search(uuid, text, real[], timestamptz, timestamptz, uuid[], integer, double precision, double precision, double precision, double precision, double precision, integer)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.search_episodes(uuid, text, timestamptz, text, text, double precision, integer)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.store_sentence(uuid, uuid, text, bigint)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_gaps(uuid, text, text, uuid, text, integer)

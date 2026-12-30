@@ -303,7 +303,12 @@ async fn the_one_call_attaches_a_vector_to_every_source_and_name_with_the_text()
     let request = SearchRequest::text("", now())
         .with_embedding(&v)
         .weights(VECTOR);
-    let results = w.caller().search(w.tenant, &request, 10).await.unwrap();
+    let results = w
+        .caller()
+        .search(w.tenant, &request, 10)
+        .await
+        .unwrap()
+        .results;
     for hit in [
         SearchHit::Version {
             version: node_version,
@@ -478,7 +483,12 @@ async fn storing_again_the_embedding_of_a_text_only_a_summary_or_an_alias_has_ke
     let request = SearchRequest::text("", now())
         .with_embedding(&first)
         .weights(VECTOR);
-    let results = w.caller().search(w.tenant, &request, 10).await.unwrap();
+    let results = w
+        .caller()
+        .search(w.tenant, &request, 10)
+        .await
+        .unwrap()
+        .results;
     let hit = SearchHit::Summary {
         summary: s,
         node: a,
@@ -1396,6 +1406,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
                 .search(w.tenant, &request, 10)
                 .await
                 .unwrap()
+                .results
                 .iter()
                 .map(|r| match r.hit {
                     SearchHit::Version { version, .. } => (ResultType::Version, version.0),

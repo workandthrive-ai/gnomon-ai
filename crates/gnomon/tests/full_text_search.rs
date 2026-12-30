@@ -186,7 +186,8 @@ async fn a_search_in_the_transaction_that_wrote_a_text_counts_it_in_the_scope() 
             10,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     tx.rollback().await.unwrap();
 
     assert_eq!(results.len(), 1, "{results:?}");

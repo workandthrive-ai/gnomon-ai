@@ -368,11 +368,14 @@ struct Gather<'a> {
 
 /// Searches and reads what each hit says, in Search's fused order.
 async fn gather(tx: &mut Transaction, g: &Gather<'_>) -> Result<Vec<Candidate>, Error> {
-    let mut search = SearchRequest::text(&g.request.query, g.as_of).seeds(&g.request.center_nodes);
+    // Context shows no Passage yet, so it asks for no Episode.
+    let mut search = SearchRequest::text(&g.request.query, g.as_of)
+        .seeds(&g.request.center_nodes)
+        .episode_limit(0);
     if let Some(embedding) = g.embedding {
         search = search.with_embedding(embedding);
     }
-    let mut results = tx.search(&search, g.candidates as i32).await?;
+    let mut results = tx.search(&search, g.candidates as i32).await?.results;
     results.sort_by_key(|r| r.rank);
 
     enum Found {

@@ -87,13 +87,16 @@ fn reads(plans: &[Value], table: &str) -> bool {
     plans.iter().any(|p| in_node(&p["explain"]["Plan"], table))
 }
 
-/// The plan of the statement the Store itself sent, whose text names
-/// `function`. auto_explain reports it after the statements nested in it.
+/// The plan of the statement the Store itself sent whose text names
+/// `function`. auto_explain reports it after the statements nested in it, so
+/// it is the last that does. A Search sends one statement for its graph
+/// results and then one for its Episodes.
 fn top_level_plan<'a>(plans: &'a [Value], function: &str) -> &'a Value {
-    let last = plans.last().expect("a plan");
-    let text = last["explain"]["Query Text"].as_str().unwrap();
-    assert!(text.contains(function), "the last plan is of {text}");
-    &last["explain"]
+    let found = plans.iter().rev().find(|p| {
+        let text = p["explain"]["Query Text"].as_str().unwrap();
+        text.contains(function)
+    });
+    &found.expect("a plan of the function")["explain"]
 }
 
 #[tokio::test]

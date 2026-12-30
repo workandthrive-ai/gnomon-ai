@@ -32,7 +32,7 @@ ADR-0010 left Episodes out of Search: they were reached through Citations. An ag
 
 ## Consequences
 
-Of this, the Passages and their words are built, as ADR-0061 records. When this was recorded none of it was.
+Of this, the Passages and their words are built, as ADR-0061 records, and so is full-text Search of Episodes in the Store and the Rust crate, with its list, limit, counts and Conversation filter. No Surface carries the hits yet, and Passages have no vectors and are not in Context. When this was recorded none of it was.
 
 - An Episode that repeats what was erased stays, and Search can now find it. A reply may hold a user's words after their Episode is erased, and erasing a Node keeps the Episodes that name it. How an agent's memory finds and removes these is still open.
 - Erasing an Episode must remove its Passages, their words and their vectors (ADR-0003).

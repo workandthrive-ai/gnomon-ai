@@ -539,6 +539,7 @@ async fn a_search_at_a_past_valid_at_returns_no_summary() {
                 )
                 .await
                 .unwrap()
+                .results
                 .into_iter()
                 .filter(|r| matches!(r.hit, SearchHit::Summary { node, .. } if node == f.node))
                 .count()

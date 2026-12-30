@@ -31,7 +31,11 @@ fn current() -> AsOf {
 }
 
 async fn search(w: &World, query: &SearchRequest<'_>, limit: i32) -> Vec<SearchResult> {
-    w.caller().search(w.tenant, query, limit).await.unwrap()
+    w.caller()
+        .search(w.tenant, query, limit)
+        .await
+        .unwrap()
+        .results
 }
 
 /// A Node of Kind `account` in the worker's Scope with this name, written by
@@ -1032,6 +1036,7 @@ async fn an_episode_edge_or_summary_in_a_scope_the_caller_cannot_see_changes_no_
             .search(w.tenant, &SearchRequest::text("sprocket", current()), 20)
             .await
             .unwrap()
+            .results
     }
     let before = only_support(&w).await;
     assert!(!before.is_empty());
@@ -1096,7 +1101,8 @@ async fn an_episode_edge_or_summary_in_a_scope_the_caller_cannot_see_changes_no_
         .seeing(&[SCOPE, hidden])
         .search(w.tenant, &SearchRequest::text("sprocket", current()), 20)
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     let x_version = version_of(&w, x).await.id;
     let seen = find(&both, &node_hit(x_version, x)).unwrap();
     assert_eq!(seen.connectedness.count, 3);
@@ -1190,7 +1196,8 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
     let found = everyone(&w)
         .search(w.tenant, &SearchRequest::text("anvils", current()), 10)
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     assert_eq!(found.len(), 2, "{found:#?}");
 
     // The worker of Acme's Scope erases Acme. Its Community and its Summary
@@ -1214,6 +1221,7 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
             .search(w.tenant, &SearchRequest::text("anvils", current()), 10)
             .await
             .unwrap()
+            .results
             .is_empty()
     );
 }
@@ -1636,6 +1644,7 @@ async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_co
     let mut hits: Vec<SearchHit> = at_valid(Timestamp::MAX)
         .await
         .unwrap()
+        .results
         .iter()
         .map(|r| r.hit)
         .collect();
@@ -2151,7 +2160,7 @@ async fn a_caller_who_sees_every_node_of_an_edge_finds_it_in_every_branch() {
     let embedding = embed_the_sentences(&w).await;
     let both = w.seeing(&[SCOPE, "billing"]);
     let query = SearchRequest::text("kiwi", current()).with_embedding(&embedding);
-    let found = both.search(w.tenant, &query, 10).await.unwrap();
+    let found = both.search(w.tenant, &query, 10).await.unwrap().results;
     let edges = found
         .iter()
         .filter(|r| {

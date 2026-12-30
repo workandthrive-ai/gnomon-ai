@@ -46,6 +46,16 @@ Passages have BM25 counts of their own, so an Episode changes the ranking of no 
 
 A retried `add_episode` finds the Episode under its ID and inserts nothing, so no Passage is written twice.
 
+## How they are searched
+
+`gnomon.search_episodes`, an invoker function under row-level security (ADR-0009), is Episode Search by full text. The Store's Search returns its hits in a list of their own.
+
+- An Episode's score is the BM25 score of its best Passage, and of Passages that tie the first is shown. A sum over Passages would favour long messages.
+- Equal scores go to the newer Episode: the later Reference time, then the later Recorded time, then the higher ID. This is the order in which Extraction's background reads an exchange.
+- Its place is fused as any result's is, the full-text weight over 60 plus its rank, so that a vector branch can join it.
+- Common words are bounded as ADR-0010 bounds the full-text branch's: max-score first, then the cutoff, with the same M of 12,000 token rows and X of 10%. Neither value was measured for Passages, and no timing of this function exists yet.
+- A request returns 10 Episodes unless it says otherwise, and 0 returns none.
+
 ## Considered options
 
 - Splitting in Rust and passing the Passages to the Store. A direct SQL caller could then record an Episode with none, or with text the content does not hold, so the Store would have to check them.
@@ -62,4 +72,4 @@ A retried `add_episode` finds the Episode under its ID and inserts nothing, so n
 - A transaction that records an Episode and then changes its Tenant claim is refused at commit (ADR-0056).
 - A role that inserts an Episode itself, such as a later migration file, needs claims for its Tenant and Scope, as one that inserts a Version does.
 - A delete by hand of an Episode whose Passages hold words, with no Tenant claim in a multi-tenant deployment, is refused at the statement by row-level security on the count changes, before the check of ADR-0056 at commit. A delete by hand of a searched text with words is refused the same way.
-- Embedding the Passages and searching them are not built.
+- Embedding the Passages, and so searching them by vector, is not built.

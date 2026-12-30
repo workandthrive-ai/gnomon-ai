@@ -1681,6 +1681,7 @@ async fn found(w: &World, query: &str) -> Vec<SearchHit> {
         )
         .await
         .unwrap()
+        .results
         .into_iter()
         .map(|r| r.hit)
         .collect()

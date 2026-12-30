@@ -1,12 +1,17 @@
 //! Search (ADR-0010).
 //!
 //! [`Caller::search`](crate::Caller::search) is the one Search call a
-//! consumer runs. It fuses the vector, full-text and neighbourhood branches
-//! over Versions, Summaries and Communities by reciprocal rank fusion, then
+//! consumer runs. It returns [`SearchResults`]: one list of Versions,
+//! Summaries and Communities, and one of Episodes (ADR-0035). For the first
+//! it fuses the vector, full-text and neighbourhood branches by reciprocal
+//! rank fusion, then
 //! reorders the fused candidates by two graph signals, mentions and
 //! connectedness, counted over the rows the caller can see. A signal never
 //! adds a candidate. Each result reports where each branch and signal ranked
 //! it.
+//!
+//! Episodes are found by full text alone, ranked by the BM25 score of their
+//! best Passage, over counts of their own.
 //!
 //! The full-text branch ranks by BM25 the rows whose searchable text holds a
 //! word of the query text. The text is what each Kind marks as searchable:
@@ -32,7 +37,12 @@
 //! `0004_search.sql` says how both stay exact over the rows the caller can
 //! see.
 
-use crate::{AsOf, CommunityId, EdgeId, LastingCommunityId, NodeId, Scope, SummaryId, VersionId};
+use jiff::Timestamp;
+
+use crate::{
+    AsOf, CommunityId, Conversation, EdgeId, EpisodeId, LastingCommunityId, NodeId, Scope,
+    SummaryId, VersionId,
+};
 
 /// What a Version is a Version of: a Node or an Edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,6 +139,25 @@ pub struct SearchRequest<'a> {
     pub depth: i32,
     /// The weights of the ranked lists.
     pub weights: SearchWeights,
+    /// The most Episodes to return. 0 returns none.
+    pub episode_limit: i32,
+    /// Which Conversations' Episodes to return. `None` returns those of all
+    /// of them, and those in none. It filters no other result.
+    pub conversation: Option<ConversationFilter<'a>>,
+}
+
+/// Which Episodes of a Search to keep by their Conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "input: a consumer builds it to pass to a call"
+)]
+pub enum ConversationFilter<'a> {
+    /// Only the Episodes of this Conversation.
+    Only(&'a Conversation),
+    /// All but the Episodes of this Conversation, those in no Conversation
+    /// among them.
+    AllBut(&'a Conversation),
 }
 
 impl<'a> SearchRequest<'a> {
@@ -142,6 +171,8 @@ impl<'a> SearchRequest<'a> {
             seeds: &[],
             depth: 1,
             weights: SearchWeights::default(),
+            episode_limit: 10,
+            conversation: None,
         }
     }
 
@@ -161,6 +192,22 @@ impl<'a> SearchRequest<'a> {
     /// The same Search, expanding the neighbourhood to `depth`.
     pub fn depth(self, depth: i32) -> SearchRequest<'a> {
         SearchRequest { depth, ..self }
+    }
+
+    /// The same Search, returning at most `episode_limit` Episodes.
+    pub fn episode_limit(self, episode_limit: i32) -> SearchRequest<'a> {
+        SearchRequest {
+            episode_limit,
+            ..self
+        }
+    }
+
+    /// The same Search, returning only the Episodes `conversation` keeps.
+    pub fn conversation(self, conversation: ConversationFilter<'a>) -> SearchRequest<'a> {
+        SearchRequest {
+            conversation: Some(conversation),
+            ..self
+        }
     }
 
     /// The same Search, with these weights.
@@ -220,4 +267,50 @@ pub struct SearchResult {
     pub mentions: SignalRank,
     /// What the connectedness signal counted.
     pub connectedness: SignalRank,
+}
+
+/// What one Search found.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SearchResults {
+    /// The Versions, Summaries and Communities, best first.
+    pub results: Vec<SearchResult>,
+    /// The Episodes, in a list and a ranking of their own, best first.
+    pub episodes: Vec<EpisodeHit>,
+}
+
+/// One Episode a Search found.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct EpisodeHit {
+    /// The Episode.
+    pub episode: EpisodeId,
+    /// The Episode's Scope.
+    pub scope: Scope,
+    /// Who said it, if the Episode names a Speaker.
+    pub speaker: Option<String>,
+    /// When it was said.
+    pub reference_time: Timestamp,
+    /// Whether Versions may be derived from it (ADR-0034).
+    pub evidence: bool,
+    /// Its best Passage.
+    pub passage: Passage,
+    /// The reciprocal rank fusion score, with k = 60 and the query's weights.
+    pub score: f64,
+    /// Its place among the Episodes, from 1.
+    pub rank: i64,
+    /// The BM25 score and rank the full-text branch gave it.
+    pub full_text: Option<BranchRank<f64>>,
+}
+
+/// One Passage of an Episode, and where it sits (ADR-0061).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Passage {
+    /// Its place among the Episode's Passages, from 0.
+    pub ordinal: i32,
+    /// The character of the Episode's content it starts at, from 0.
+    pub starts_at: i32,
+    /// Its text, without the Speaker.
+    pub content: String,
 }

@@ -114,6 +114,7 @@
 -- `gnomon.passage_token`. No search text names an Episode. Passages have BM25
 -- counts of their own, in the same three count tables, told apart by their
 -- `passage` column, so no Episode changes the ranking of another source.
+-- `gnomon.search_episodes` searches them, in a list and a ranking of their own.
 --
 -- Who writes. Five trigger functions keep the search index, one for each job:
 -- `gnomon.index_changed_search_texts` writes the search text and token rows,
@@ -3049,6 +3050,325 @@ create function gnomon.search(
       from scored s
       order by s.total desc, s.id
       limit p_limit;
+  end
+  $$;
+
+-- Episode Search (ADR-0035, ADR-0061). The Episodes whose Passages hold a
+-- word of the query text, each once, ranked by the BM25 score of its best
+-- Passage, the first of those that tie. An Episode has no Valid time, so only
+-- known-at applies: one recorded after it, or retracted by it, is left out,
+-- and a null known-at leaves out every retracted one. `p_only_conversation`
+-- keeps the Episodes of that Conversation alone, and `p_but_conversation`
+-- leaves them out, keeping those in no Conversation. Equal scores go to the
+-- newer Episode: the later Reference time, then the later Recorded time, then
+-- the higher ID. An Episode's score is its full-text weight over 60 plus its
+-- rank, as a result of `gnomon.search` scores, so a weight of 0 returns none.
+--
+-- The BM25 counts are those of Passages alone, over the allowed Scopes and at
+-- every time. The work spent on common words is bounded as the full-text
+-- branch bounds it (ADR-0010), with the same M and X, neither of them measured
+-- again for Passages:
+--
+--   max-score   the words are scored rarest first. A word adds less than its
+--               idf times k1 + 1, so once `p_limit` visible Episodes score
+--               above what the words not yet read could add, a Passage that
+--               holds only those is skipped, and the others that could still
+--               reach them get the words one lookup by key at a time. The
+--               results are those of unpruned BM25.
+--   the cutoff  when that would read more than M token rows, each word in
+--               more than X of the Passages is left out, or every word but
+--               the rarest when all are. This changes the ranking.
+--
+-- The Episodes are looked up by key, best score first, until `p_limit` are
+-- visible, and then every other that ties the last of them. Episodes that all
+-- say the same short thing tie, and each is looked up. When few of the scored
+-- Episodes are visible, as under a filter for a small Conversation, each is
+-- looked up too.
+create function gnomon.search_episodes(
+  p_tenant_id uuid,
+  p_query text,
+  p_known_at timestamptz,
+  p_only_conversation text,
+  p_but_conversation text,
+  p_full_text_weight double precision,
+  p_limit integer
+)
+  returns table (
+    episode_id uuid,
+    scope text,
+    speaker text,
+    reference_time timestamptz,
+    evidence boolean,
+    ordinal integer,
+    starts_at integer,
+    content text,
+    score double precision,
+    rank bigint,
+    full_text_score double precision,
+    full_text_rank bigint
+  )
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp set jit = off
+  as $$
+  declare
+    -- M and X of ADR-0010, as in `gnomon.search_full_text`.
+    c_most_rows constant float8 := 12000;
+    c_common_share constant float8 := 0.1;
+    w_full_text float8 := coalesce(p_full_text_weight, 1);
+    v_passages float8;
+    v_mean float8;
+    -- The query words that occur in a Passage of the allowed Scopes, rarest
+    -- first, each with its frequency (its token rows) and its idf.
+    v_tokens text[];
+    v_rows float8[];
+    v_idf float8[];
+    v_n integer;
+    v_cut boolean := false;
+    -- The Passages below hold the scores of words 1 to `v_j`, or of every
+    -- word once `v_whole` is set.
+    v_j integer := 1;
+    v_whole boolean := false;
+    v_bound float8;
+    v_threshold float8;
+    c_episodes uuid[];
+    c_ordinals integer[];
+    c_scopes text[];
+    c_dls integer[];
+    c_scores float8[];
+    -- The best Episodes that are visible, each with its best Passage.
+    f_episodes uuid[];
+    f_ordinals integer[];
+    f_scopes text[];
+    f_scores float8[];
+    -- The words the cutoff keeps.
+    k_tokens text[];
+    k_rows float8[];
+    k_idf float8[];
+  begin
+    if p_limit is null or p_limit < 1 then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = pg_catalog.format('a Search returns at least one Episode, not %s', p_limit);
+    end if;
+    if w_full_text < 0 or w_full_text = 'NaN'::float8 or w_full_text = 'Infinity'::float8 then
+      raise exception using errcode = 'invalid_parameter_value',
+        message = 'a Search weight is a finite number of at least 0';
+    end if;
+    if w_full_text = 0 then
+      return;
+    end if;
+
+    -- The counts, each read once by key, with the changes of the caller's own
+    -- transaction, as `gnomon.search_full_text` reads those of search texts.
+    select t.versions, t.words / t.versions
+    into v_passages, v_mean
+    from (
+      select pg_catalog.sum(x.versions)::float8 as versions,
+             pg_catalog.sum(x.words)::float8 as words
+      from (
+        select s.versions, s.words from gnomon.search_scope_length s
+        where s.tenant_id = p_tenant_id and s.passage
+        union all
+        select d.versions, d.words from gnomon.search_count_delta d
+        where d.tenant_id = p_tenant_id and d.token is null and d.passage
+          and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
+      ) x
+    ) t;
+    select pg_catalog.array_agg(w.token order by w.versions, w.token),
+           pg_catalog.array_agg(w.versions order by w.versions, w.token),
+           pg_catalog.array_agg(pg_catalog.ln(1 + (v_passages - w.versions + 0.5) / (w.versions + 0.5))
+                                order by w.versions, w.token)
+    into v_tokens, v_rows, v_idf
+    from (
+      select q.token, f.versions
+      from (
+        select distinct x.lexeme as token
+        from pg_catalog.unnest(pg_catalog.to_tsvector(
+               'simple'::pg_catalog.regconfig, coalesce(p_query, ''))) x
+      ) q
+      cross join lateral (
+        select pg_catalog.sum(x.versions)::float8 as versions
+        from (
+          select c.versions from gnomon.search_token_frequency c
+          where c.tenant_id = p_tenant_id and c.token = q.token and c.passage
+          union all
+          select d.versions from gnomon.search_count_delta d
+          where d.tenant_id = p_tenant_id and d.token = q.token and d.passage
+            and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
+        ) x
+        offset 0
+      ) f
+      where f.versions > 0
+    ) w;
+    v_n := coalesce(pg_catalog.cardinality(v_tokens), 0);
+    if v_n = 0 then
+      return;
+    end if;
+
+    loop
+      if not v_whole then
+        -- The cutoff: keep the words in at most `c_common_share` of the
+        -- Passages, or the rarest when there is none, and start again with
+        -- no limit on the rows.
+        if not v_cut
+           and (select pg_catalog.sum(r) from pg_catalog.unnest(v_rows[1:v_j]) r) > c_most_rows then
+          k_tokens := '{}';
+          k_rows := '{}';
+          k_idf := '{}';
+          for i in 1 .. v_n loop
+            if v_rows[i] <= c_common_share * v_passages then
+              k_tokens := k_tokens || v_tokens[i];
+              k_rows := k_rows || v_rows[i];
+              k_idf := k_idf || v_idf[i];
+            end if;
+          end loop;
+          if pg_catalog.cardinality(k_tokens) = 0 then
+            k_tokens := v_tokens[1:1];
+            k_rows := v_rows[1:1];
+            k_idf := v_idf[1:1];
+          end if;
+          v_tokens := k_tokens;
+          v_rows := k_rows;
+          v_idf := k_idf;
+          v_n := pg_catalog.cardinality(v_tokens);
+          v_cut := true;
+          v_j := 1;
+        end if;
+
+        -- Words 1 to `v_j`, from their token rows read by key, their parts
+        -- added rarest first so that every path gets the same sum.
+        select pg_catalog.array_agg(c.episode_id), pg_catalog.array_agg(c.ordinal),
+               pg_catalog.array_agg(c.scope), pg_catalog.array_agg(c.dl),
+               pg_catalog.array_agg(c.score)
+        into c_episodes, c_ordinals, c_scopes, c_dls, c_scores
+        from (
+          select p.episode_id, p.ordinal, p.scope, p.dl,
+                 pg_catalog.sum(e.idf * p.tf * 2.2
+                   / (p.tf + 1.2 * (0.25 + 0.75 * p.dl / v_mean)) order by e.pos) as score
+          from rows from (pg_catalog.unnest(v_tokens[1:v_j]), pg_catalog.unnest(v_idf[1:v_j]))
+                 with ordinality e(token, idf, pos)
+          cross join lateral (
+            select x.episode_id, x.ordinal, x.scope, x.tf, x.dl from gnomon.passage_token x
+            where x.tenant_id = p_tenant_id and x.token = e.token
+            offset 0
+          ) p
+          group by p.episode_id, p.ordinal, p.scope, p.dl
+        ) c;
+        v_whole := v_j = v_n;
+      end if;
+
+      -- Each Episode's best Passage, and then the Episodes, best first, each
+      -- looked up by key until `p_limit` are visible, with those that tie.
+      with best as materialized (
+        select distinct on (t.episode_id) t.episode_id, t.ordinal, t.scope, t.score
+        from rows from (pg_catalog.unnest(c_episodes), pg_catalog.unnest(c_ordinals),
+                        pg_catalog.unnest(c_scopes), pg_catalog.unnest(c_scores))
+               t(episode_id, ordinal, scope, score)
+        order by t.episode_id, t.score desc, t.ordinal
+      ),
+      visible as materialized (
+        select b.episode_id, b.ordinal, b.scope, b.score
+        from (select * from best o order by o.score desc) b
+        cross join lateral (
+          select from gnomon.episode e
+          where e.tenant_id = p_tenant_id and e.id = b.episode_id
+            and (p_known_at is null or e.recorded_at <= p_known_at)
+            and (p_only_conversation is null or e.conversation = p_only_conversation)
+            and (p_but_conversation is null
+                 or e.conversation is distinct from p_but_conversation)
+            and not exists (
+              select from gnomon.episode_retraction r
+              where r.tenant_id = p_tenant_id and r.episode_id = e.id
+                and (p_known_at is null or r.recorded_at <= p_known_at)
+              offset 0)
+          offset 0
+        ) v
+        order by b.score desc
+        fetch first p_limit rows with ties
+      )
+      select pg_catalog.array_agg(v.episode_id), pg_catalog.array_agg(v.ordinal),
+             pg_catalog.array_agg(v.scope), pg_catalog.array_agg(v.score)
+      into f_episodes, f_ordinals, f_scopes, f_scores
+      from visible v;
+      exit when v_whole;
+
+      -- Max-score. With `p_limit` Episodes visible, the lowest score of
+      -- theirs is what another has to reach.
+      v_threshold := null;
+      if pg_catalog.cardinality(f_scores) >= p_limit then
+        select pg_catalog.min(s) into v_threshold from pg_catalog.unnest(f_scores) s;
+      end if;
+      select pg_catalog.sum(u.idf) * 2.2 into v_bound
+      from pg_catalog.unnest(v_idf[v_j + 1:v_n]) u(idf);
+      -- Strictly above, so a Passage that holds only other words scores
+      -- below the threshold and cannot tie with it. The words not read give
+      -- each Passage that could still reach it one lookup each.
+      if v_threshold > v_bound
+         and (v_cut
+              or (select pg_catalog.sum(r) from pg_catalog.unnest(v_rows[1:v_j]) r)
+                 + (v_n - v_j) * (select pg_catalog.count(*) from pg_catalog.unnest(c_scores) s
+                                  where s + v_bound >= v_threshold)
+                 <= c_most_rows) then
+        select pg_catalog.array_agg(c.episode_id), pg_catalog.array_agg(c.ordinal),
+               pg_catalog.array_agg(c.scope), pg_catalog.array_agg(c.score)
+        into c_episodes, c_ordinals, c_scopes, c_scores
+        from (
+          select t.episode_id, t.ordinal, t.scope, f.score
+          from rows from (pg_catalog.unnest(c_episodes), pg_catalog.unnest(c_ordinals),
+                          pg_catalog.unnest(c_scopes), pg_catalog.unnest(c_dls),
+                          pg_catalog.unnest(c_scores))
+                 t(episode_id, ordinal, scope, dl, partial)
+          cross join lateral (
+            select pg_catalog.sum(y.part order by y.pos) as score
+            from (
+              select 0::bigint as pos, t.partial as part
+              union all
+              select n.pos, n.idf * x.tf * 2.2 / (x.tf + 1.2 * (0.25 + 0.75 * t.dl / v_mean))
+              from rows from (pg_catalog.unnest(v_tokens[v_j + 1:v_n]),
+                              pg_catalog.unnest(v_idf[v_j + 1:v_n]))
+                     with ordinality n(token, idf, pos)
+              cross join lateral (
+                select x.tf from gnomon.passage_token x
+                where x.tenant_id = p_tenant_id and x.scope = t.scope and x.token = n.token
+                  and x.episode_id = t.episode_id and x.ordinal = t.ordinal
+                offset 0
+              ) x
+            ) y
+          ) f
+          where t.partial + v_bound >= v_threshold
+        ) c;
+        v_whole := true;
+      else
+        v_j := v_j + 1;
+      end if;
+    end loop;
+
+    -- The newer Episode takes a tie, and then each Passage is read by key.
+    return query
+      select r.episode_id, r.scope, r.speaker, r.reference_time, r.evidence, r.ordinal,
+             p.starts_at, p.content, w_full_text / (60 + r.place), r.place, r.score, r.place
+      from (
+        select t.episode_id, t.ordinal, t.scope, t.score, e.speaker, e.reference_time,
+               e.evidence,
+               pg_catalog.row_number() over (
+                 order by t.score desc, e.reference_time desc, e.recorded_at desc,
+                          t.episode_id desc) as place
+        from rows from (pg_catalog.unnest(f_episodes), pg_catalog.unnest(f_ordinals),
+                        pg_catalog.unnest(f_scopes), pg_catalog.unnest(f_scores))
+               t(episode_id, ordinal, scope, score)
+        cross join lateral (
+          select x.speaker, x.reference_time, x.recorded_at, x.evidence from gnomon.episode x
+          where x.tenant_id = p_tenant_id and x.id = t.episode_id
+          offset 0
+        ) e
+        order by place
+        limit p_limit
+      ) r
+      cross join lateral (
+        select x.starts_at, x.content from gnomon.passage x
+        where x.tenant_id = p_tenant_id and x.scope = r.scope and x.episode_id = r.episode_id
+          and x.ordinal = r.ordinal
+        offset 0
+      ) p
+      order by r.place;
   end
   $$;
 

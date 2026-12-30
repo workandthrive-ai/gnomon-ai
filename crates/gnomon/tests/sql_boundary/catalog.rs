@@ -383,6 +383,7 @@ const CALLER_READS: &[&str] = &[
     "gnomon.root_properties()",
     "gnomon.search(uuid,text,real[],timestamp with time zone,timestamp with time zone,uuid[],integer,double precision,double precision,double precision,double precision,double precision,integer)",
     "gnomon.search_connectedness(uuid,uuid[],uuid[],uuid[],timestamp with time zone,timestamp with time zone)",
+    "gnomon.search_episodes(uuid,text,timestamp with time zone,text,text,double precision,integer)",
     "gnomon.search_full_text(uuid,text,timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_mentions(uuid,uuid[],text[],uuid[],text[],timestamp with time zone,timestamp with time zone)",
     "gnomon.search_neighbourhood(uuid,uuid[],integer,timestamp with time zone,timestamp with time zone,integer)",
@@ -612,6 +613,7 @@ async fn the_search_functions_and_resolutions_full_text_half_run_with_jit_off() 
     let client = w.db.login().await;
     let names = [
         "search",
+        "search_episodes",
         "search_full_text",
         "search_vector",
         "resolve_full_text",

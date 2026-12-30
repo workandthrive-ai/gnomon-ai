@@ -48,7 +48,7 @@ pub async fn full_text(
 ) -> Result<Vec<Found>, Error> {
     let request = SearchRequest::text(query, as_of).weights(FULL_TEXT);
     let results = caller.search(tenant, &request, limit).await?;
-    Ok(found(&results, |r| r.full_text))
+    Ok(found(&results.results, |r| r.full_text))
 }
 
 /// What the vector branch finds, in a world that holds only Versions.
@@ -63,7 +63,7 @@ pub async fn vector(
         .with_embedding(query)
         .weights(VECTOR);
     let results = caller.search(tenant, &request, limit).await?;
-    Ok(found(&results, |r| r.vector))
+    Ok(found(&results.results, |r| r.vector))
 }
 
 /// The results as `branch` ranked them. Each is a Version, and its place in

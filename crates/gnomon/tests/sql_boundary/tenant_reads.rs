@@ -142,6 +142,10 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select * from gnomon.search_full_text($1, 'engine', '2024-06-01', null, 10)",
         ),
         (
+            "search_episodes",
+            "select * from gnomon.search_episodes($1, 'engines', null, null, null, 1, 10)",
+        ),
+        (
             "search_vector",
             "select * from gnomon.search_vector($1, $2, '2024-06-01', null, 10)",
         ),

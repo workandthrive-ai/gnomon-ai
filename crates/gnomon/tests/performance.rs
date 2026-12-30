@@ -126,7 +126,11 @@ async fn fused_search_of(
         let (text, q) = data.query_for(&mut rng, &centres);
         let request = SearchRequest::text(&text, current).with_embedding(&q);
         let started = Instant::now();
-        let results = caller.search(data.tenant(), &request, 10).await.unwrap();
+        let results = caller
+            .search(data.tenant(), &request, 10)
+            .await
+            .unwrap()
+            .results;
         let took = started.elapsed();
         assert!(!results.is_empty(), "a search found nothing for {text:?}");
         if i >= SEARCH_WARM_UP {
@@ -149,7 +153,11 @@ async fn fused_search_of(
         let (_, q) = data.query_for(&mut rng, &centres);
         let request = SearchRequest::text(COMMON_WORD, current).with_embedding(&q);
         let started = Instant::now();
-        let results = caller.search(data.tenant(), &request, 10).await.unwrap();
+        let results = caller
+            .search(data.tenant(), &request, 10)
+            .await
+            .unwrap()
+            .results;
         let took = started.elapsed();
         assert!(
             !results.is_empty(),
@@ -395,7 +403,7 @@ async fn word_frequency_case(
                 let (caller, (text, q)) = (&caller, &queries[i]);
                 async move {
                     let request = SearchRequest::text(text, current).with_embedding(q);
-                    let results = caller.search(tenant, &request, 10).await.unwrap();
+                    let results = caller.search(tenant, &request, 10).await.unwrap().results;
                     assert!(!results.is_empty(), "a search found nothing for {text:?}");
                 }
             })

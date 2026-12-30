@@ -8,9 +8,10 @@ use super::Transaction;
 use super::columns::{ColumnSource, Columns};
 use crate::child_span;
 use crate::{
-    BranchRank, CommunityId, EdgeId, Error, FullTextNameMatch, LastingCommunityId, Mention, NodeId,
-    ResolutionCandidate, Scope, SearchHit, SearchRequest, SearchResult, SignalRank, SummaryId,
-    VectorNameMatch, VersionId, Versioned,
+    BranchRank, CommunityId, ConversationFilter, EdgeId, EpisodeHit, EpisodeId, Error,
+    FullTextNameMatch, LastingCommunityId, Mention, NodeId, Passage, ResolutionCandidate, Scope,
+    SearchHit, SearchRequest, SearchResult, SearchResults, SignalRank, SummaryId, VectorNameMatch,
+    VersionId, Versioned,
 };
 
 /// Search, Resolution and embeddings.
@@ -72,7 +73,7 @@ impl Transaction {
         &mut self,
         request: &SearchRequest<'_>,
         limit: i32,
-    ) -> Result<Vec<SearchResult>, Error> {
+    ) -> Result<SearchResults, Error> {
         match self.search_span() {
             Some(span) => {
                 let search = self.search_rows(request, limit);
@@ -87,7 +88,7 @@ impl Transaction {
         &mut self,
         request: &SearchRequest<'_>,
         limit: i32,
-    ) -> Result<Vec<SearchResult>, Error> {
+    ) -> Result<SearchResults, Error> {
         let call = self.call();
         let embedding: Option<Vec<f32>> = request.embedding.map(<[f32]>::to_vec);
         let seeds: Vec<uuid::Uuid> = request.seeds.iter().map(|n| n.0).collect();
@@ -155,7 +156,43 @@ impl Transaction {
                 }
             }
         }
-        self.done(call, results)
+        let episodes = self.search_episodes(request).await?;
+        self.done(call, SearchResults { results, episodes })
+    }
+
+    /// The Episodes of [`search`](Self::search), from a ranking of their own.
+    async fn search_episodes(
+        &mut self,
+        request: &SearchRequest<'_>,
+    ) -> Result<Vec<EpisodeHit>, Error> {
+        if request.episode_limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (only, but) = match request.conversation {
+            None => (None, None),
+            Some(ConversationFilter::Only(c)) => (Some(c.as_str()), None),
+            Some(ConversationFilter::AllBut(c)) => (None, Some(c.as_str())),
+        };
+        let rows = self
+            .query(
+                &format!(
+                    "select {} from gnomon.search_episodes($1, $2, $3, $4, $5, $6, $7)",
+                    EPISODE_HIT.join(", ")
+                ),
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&request.text, Type::TEXT),
+                    (&request.as_of.known_at, Type::TIMESTAMPTZ),
+                    (&only, Type::TEXT),
+                    (&but, Type::TEXT),
+                    (&request.weights.full_text, Type::FLOAT8),
+                    (&request.episode_limit, Type::INT4),
+                ],
+            )
+            .await?;
+        rows.iter()
+            .map(|r| episode_hit(&Columns::new(r, 0, &EPISODE_HIT, "gnomon.search_episodes")))
+            .collect()
     }
 }
 
@@ -199,6 +236,23 @@ const SEARCH_HIT: [&str; 17] = [
     "mentions_rank",
     "connectedness",
     "connectedness_rank",
+];
+
+/// The columns of `gnomon.search_episodes`, in the order [`episode_hit`] reads
+/// them.
+const EPISODE_HIT: [&str; 12] = [
+    "episode_id",
+    "scope",
+    "speaker",
+    "reference_time",
+    "evidence",
+    "ordinal",
+    "starts_at",
+    "content",
+    "score",
+    "rank",
+    "full_text_score",
+    "full_text_rank",
 ];
 
 /// The columns of `gnomon.community` that a Search reads for the Communities
@@ -282,6 +336,25 @@ fn search_result<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<SearchResu
     })
 }
 
+/// An Episode a Search found, from `columns`, a shape of [`EPISODE_HIT`].
+fn episode_hit<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<EpisodeHit, Error> {
+    Ok(EpisodeHit {
+        episode: EpisodeId(columns.get(0)?),
+        scope: Scope::new(columns.get::<String>(1)?),
+        speaker: columns.get(2)?,
+        reference_time: columns.get(3)?,
+        evidence: columns.get(4)?,
+        passage: Passage {
+            ordinal: columns.get(5)?,
+            starts_at: columns.get(6)?,
+            content: columns.get(7)?,
+        },
+        score: columns.get(8)?,
+        rank: columns.get(9)?,
+        full_text: branch(columns, 10, 11)?,
+    })
+}
+
 /// What one branch of a Search found of a hit, from the columns `value` and
 /// `rank`, or none when the branch did not find it.
 fn branch<'r, T: FromSql<'r>, R: ColumnSource>(
@@ -311,6 +384,7 @@ fn lasting_community<R: ColumnSource>(
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
     use tokio_postgres::types::Type;
 
     use super::*;
@@ -514,6 +588,64 @@ mod tests {
         assert_eq!(
             unexpected(decode_hit(&hit_row("alias"))),
             "gnomon.search, column kind: no search result kind is named \"alias\""
+        );
+    }
+
+    #[test]
+    fn a_well_formed_row_decodes_to_its_episode_hit_and_one_that_does_not_is_refused() {
+        let said_at: Timestamp = "2026-03-01T00:00:00Z".parse().unwrap();
+        let row = FakeRow::default()
+            .with(&id(1), Type::UUID)
+            .with(&"people", Type::TEXT)
+            .with(&Some("Priya"), Type::TEXT)
+            .with(&said_at, Type::TIMESTAMPTZ)
+            .with(&false, Type::BOOL)
+            .with(&2_i32, Type::INT4)
+            .with(&1500_i32, Type::INT4)
+            .with(&"I moved.", Type::TEXT)
+            .with(&0.5_f64, Type::FLOAT8)
+            .with(&3_i64, Type::INT8)
+            .with(&Some(0.25_f64), Type::FLOAT8)
+            .with(&Some(4_i64), Type::INT8);
+        let decode = |row: &FakeRow| {
+            episode_hit(&Columns::new(
+                row,
+                0,
+                &EPISODE_HIT,
+                "gnomon.search_episodes",
+            ))
+        };
+
+        assert_eq!(
+            decode(&row).unwrap(),
+            EpisodeHit {
+                episode: EpisodeId(id(1)),
+                scope: Scope::new("people"),
+                speaker: Some("Priya".into()),
+                reference_time: said_at,
+                evidence: false,
+                passage: Passage {
+                    ordinal: 2,
+                    starts_at: 1500,
+                    content: "I moved.".into(),
+                },
+                score: 0.5,
+                rank: 3,
+                full_text: Some(BranchRank {
+                    value: 0.25,
+                    rank: 4,
+                }),
+            }
+        );
+        assert_eq!(decode(&row.clone().nulled(2)).unwrap().speaker, None);
+        assert_eq!(decode(&row.clone().nulled(11)).unwrap().full_text, None);
+        assert_refuses(
+            &row,
+            "gnomon.search_episodes",
+            &EPISODE_HIT,
+            &[2, 11],
+            &[],
+            decode,
         );
     }
 

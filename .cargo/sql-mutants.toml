@@ -4274,3 +4274,107 @@ operator = "drop term"
 original = "e.tenant_id = new.tenant_id"
 replacement = "true"
 reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on episode repeats the Tenant term."
+
+# gnomon.search_episodes (0004_search.sql) is bounded as
+# gnomon.search_full_text is, and names its Tenant in each read, as it does
+# (see there). Each Tenant entry covers every read under that alias.
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "s.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_scope_length repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "d.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_count_delta repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "c.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on search_token_frequency repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on the table it reads repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on episode repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: the caller's policy on episode_retraction repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+# The apply at commit deletes a transaction's count changes, so no row of
+# another transaction is ever committed.
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "d.written_in = pg_catalog.pg_current_xact_id_if_assigned()"
+replacement = "true"
+reason = "Equivalent: a count change is deleted at the commit of the transaction that wrote it, so a transaction sees only its own."
+
+# A Passage's and a token row's foreign keys carry the Episode's Scope, and an
+# Episode's ID is unique in the Tenant.
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "x.scope = t.scope"
+replacement = "true"
+reason = "Equivalent: a token row carries its Episode's Scope, and the ID is unique, so the ID, Passage and word find the same row without the Scope term."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "x.scope = r.scope"
+replacement = "true"
+reason = "Equivalent: a Passage carries its Episode's Scope, and the ID is unique, so the ID and place find the same row without the Scope term."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = ">"
+original = "v_threshold > v_bound"
+replacement = "v_threshold >= v_bound"
+reason = "Equivalent: a Passage holding only the words not scored yet scores strictly below their bound, so at a threshold equal to it none can reach the threshold either."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = ">="
+original = "s + v_bound >= v_threshold"
+replacement = "s + v_bound > v_threshold"
+reason = "Equivalent: a Passage at exactly the threshold here has a whole score below it, so only the estimate of the lookups moves, and only where two different sums of BM25 parts land on the same double."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = ">="
+original = "t.partial + v_bound >= v_threshold"
+replacement = "t.partial + v_bound > v_threshold"
+reason = "Equivalent: with words still to score, each part is strictly below its bound, so a Passage at exactly the threshold here has a whole score below it."
+
+# An Episode's Passages are only added, and the apply at commit deletes a
+# count that reaches 0, so a word's count is positive or there is none.
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = ">"
+original = "f.versions > 0"
+replacement = "f.versions >= 0"
+reason = "Equivalent: no word of a Passage is counted 0, and a word with no count sums to null, which both comparisons drop."

@@ -679,12 +679,17 @@ pub async fn search(
                 mentions: w.mentions.unwrap_or(defaults.mentions),
                 connectedness: w.connectedness.unwrap_or(defaults.connectedness),
             },
+            // The Surfaces carry no Episode hits yet (#419), so they ask
+            // for none.
+            episode_limit: 0,
+            conversation: None,
         };
         let results = caller
             .search(request.tenant.map(TenantId), &query, limit as i32)
             .await?;
         Ok(SearchResponse {
             results: results
+                .results
                 .into_iter()
                 .map(|r| SearchResultView {
                     hit: match r.hit {

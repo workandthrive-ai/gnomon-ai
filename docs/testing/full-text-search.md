@@ -65,6 +65,10 @@
   whose 45 token rows are far below M, gets unpruned BM25. So no result depends on a Scope the
   caller cannot read.
 
+- Episode Search (#683) has the same bound over the Passages, and its own tests,
+  `crates/gnomon/tests/episode_search_bound.rs`, against an unpruned BM25 over the Passages in the
+  same `bm25.sql`.
+
 ## Full-text Search's counts and the Sentences tests store
 
 Five trigger functions maintain the search tables, each a definer that no role may execute
