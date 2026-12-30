@@ -563,6 +563,31 @@ async fn a_call_for_one_tenant_does_not_move_the_turn_of_the_others() {
     assert_eq!(tenants, [a, b, c]);
 }
 
+/// A stage whose end could not be written keeps its lease, so no read names
+/// it, and it is still work.
+#[tokio::test]
+async fn a_stage_whose_end_could_not_be_written_is_work_left() {
+    let q = Queue::new().await;
+    q.add(support::tenant(), "support", "#a").await;
+    q.db.admin()
+        .await
+        .batch_execute(
+            "create function public.refuse() returns trigger language plpgsql as $$
+             begin raise exception 'refused'; end $$;
+             create trigger refuse before update on gnomon.stage_record
+               for each row when (new.status <> 'running') execute function public.refuse()",
+        )
+        .await
+        .unwrap();
+    let turns = Turns::new(WorkerConfig::default());
+
+    let report = q.run_due(&turns, None, Duration::from_secs(60), 100).await;
+
+    assert_eq!((report.stages, report.errors), (0, 1));
+    assert_eq!(q.store.due_pairs().await.unwrap(), []);
+    assert!(report.work_left);
+}
+
 #[tokio::test]
 async fn a_pair_whose_claim_fails_does_not_stop_the_call() {
     let q = Queue::new().await;

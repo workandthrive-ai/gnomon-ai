@@ -1351,8 +1351,9 @@ export interface RunDueRequest {
  */
 export interface RunDueResponse {
   /**
-   * The stages and `maintain` runs it gave up on at the deadline. Another
-   * call claims them when their lease ends.
+   * The stages and `maintain` runs it gave up on at the deadline, and a
+   * claim that had not answered by then. Another call claims them when
+   * their lease ends.
    */
   abandoned: number
   /**
@@ -1386,9 +1387,9 @@ export interface RunDueResponse {
   succeeded: number
   /**
    * Whether work remains: a pair still had due work when the call
-   * returned, or the call abandoned a stage. It is true too when the call
-   * could not find out. A stage waiting for a retry is not due, and is not
-   * counted.
+   * returned, or the call abandoned a stage or `errors` is not 0. It is
+   * true too when the call could not find out, as when its deadline
+   * passed. A stage waiting for a retry is not due, and is not counted.
    */
   work_left: boolean
 }

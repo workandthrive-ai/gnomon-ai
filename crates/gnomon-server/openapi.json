@@ -3912,7 +3912,7 @@
       "description": "What a `run_due` call did.",
       "properties": {
         "abandoned": {
-          "description": "The stages and `maintain` runs it gave up on at the deadline. Another\ncall claims them when their lease ends.",
+          "description": "The stages and `maintain` runs it gave up on at the deadline, and a\nclaim that had not answered by then. Another call claims them when\ntheir lease ends.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -3958,7 +3958,7 @@
           "type": "integer"
         },
         "work_left": {
-          "description": "Whether work remains: a pair still had due work when the call\nreturned, or the call abandoned a stage. It is true too when the call\ncould not find out. A stage waiting for a retry is not due, and is not\ncounted.",
+          "description": "Whether work remains: a pair still had due work when the call\nreturned, or the call abandoned a stage or `errors` is not 0. It is\ntrue too when the call could not find out, as when its deadline\npassed. A stage waiting for a retry is not due, and is not counted.",
           "type": "boolean"
         }
       },

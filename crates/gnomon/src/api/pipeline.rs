@@ -573,16 +573,17 @@ pub struct RunDueResponse {
     pub failed: usize,
     /// The `maintain` runs it made.
     pub maintained: usize,
-    /// The stages and `maintain` runs it gave up on at the deadline. Another
-    /// call claims them when their lease ends.
+    /// The stages and `maintain` runs it gave up on at the deadline, and a
+    /// claim that had not answered by then. Another call claims them when
+    /// their lease ends.
     pub abandoned: usize,
     /// The pairs whose claim or stage ended in an error. Each error was
     /// logged, and the other pairs still ran.
     pub errors: usize,
     /// Whether work remains: a pair still had due work when the call
-    /// returned, or the call abandoned a stage. It is true too when the call
-    /// could not find out. A stage waiting for a retry is not due, and is not
-    /// counted.
+    /// returned, or the call abandoned a stage or `errors` is not 0. It is
+    /// true too when the call could not find out, as when its deadline
+    /// passed. A stage waiting for a retry is not due, and is not counted.
     pub work_left: bool,
     /// Why the call returned.
     pub stopped: QueueStopView,

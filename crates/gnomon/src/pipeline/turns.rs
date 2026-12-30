@@ -269,10 +269,10 @@ pub struct DueReport {
     /// The pairs whose claim or stage ended in an error, which was logged.
     pub errors: usize,
     /// Whether work remains: a pair still had due work when the call
-    /// returned, or the call abandoned a stage, which is due again when its
-    /// lease ends. It is true too when the call could not find out, as when
-    /// its deadline passed. A stage waiting for a retry is not due, and is not
-    /// counted.
+    /// returned, or the call abandoned a stage or could not write its end, so
+    /// it is due again when its lease ends. It is true too when the call could
+    /// not find out, as when its deadline passed. A stage waiting for a retry
+    /// is not due, and is not counted.
     pub work_left: bool,
     /// Why the call returned.
     pub stopped: QueueStop,
@@ -386,9 +386,11 @@ impl Pipeline {
             }
         }
         let left = ends.saturating_duration_since(Instant::now());
-        // An abandoned stage is leased, so no read names it yet. Past the
-        // deadline there is no time to read.
+        // An abandoned stage is leased, and so is one whose end could not be
+        // written, so no read names it yet. Past the deadline there is no time
+        // to read.
         report.work_left = report.abandoned > 0
+            || report.errors > 0
             || left.is_zero()
             || match turns.read(store, left.min(READ_LIMIT)).await {
                 Ok(pairs) => pairs.iter().any(wanted),
