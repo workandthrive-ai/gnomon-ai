@@ -275,6 +275,29 @@ async fn above_m_a_word_in_more_than_x_of_the_passages_is_left_out() {
 }
 
 #[tokio::test]
+async fn the_cutoff_ignores_a_word_whose_only_episode_the_callers_transaction_erased() {
+    // Both words are in more than X of the 12,001 Passages, so the cutoff
+    // keeps the rarer, `d`. The query also says `zulu`, whose only Episode the
+    // caller's own transaction has erased. Its count with that change is
+    // zero, so it is no word of the query and changes nothing.
+    let (w, mut client) = saying(&[(1, "c"), (12_000, "c d")]).await;
+    let zulu = record_all(&w, &[("zulu".to_string(), None)]).await[0];
+    let tx = w.raw(&mut client).await;
+    tx.execute_typed(
+        "select gnomon.erase_episode($1, $2)",
+        &[(&w.tenant.0, Type::UUID), (&zulu, Type::UUID)],
+    )
+    .await
+    .unwrap();
+    let none = Filter::default();
+
+    let got = searched(&tx, &w, "c d zulu", none, 10).await;
+
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, unpruned(&tx, &w, "d", none, 10).await);
+}
+
+#[tokio::test]
 async fn a_query_that_reads_m_token_rows_and_no_more_is_scored_whole() {
     // `r` is in 5 Passages and `c` in all 11,995, so the two words have
     // 12,000 token rows, and fewer Episodes hold `r` than the limit.
@@ -421,5 +444,133 @@ async fn an_episode_and_its_passage_are_read_by_key_with_or_without_statistics()
                 assert!(reads.index_entries <= most, "{what}: {reads:?}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn each_scored_episodes_retraction_is_read_by_key() {
+    // 2,000 Episodes, 20 of them saying each of `w0` to `w99`, and those of
+    // `w50` and above retracted. The 20 of a word tie, so each is looked up,
+    // and its Retraction by one probe, which finds one row or none.
+    let w = World::new().await;
+    let episodes: Vec<_> = (0..2_000)
+        .map(|i| (format!("w{} said", i % 100), None))
+        .collect();
+    let ids = record_all(&w, &episodes).await;
+    let retracted: Vec<Uuid> = (0..2_000)
+        .filter(|i| i % 100 >= 50)
+        .map(|i| ids[i])
+        .collect();
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
+        .await
+        .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.episode_retraction (tenant_id, scope, episode_id)
+         select tenant_id, scope, id from gnomon.episode where id = any($1)",
+        &[(&retracted, Type::UUID_ARRAY)],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    admin.batch_execute("analyze").await.unwrap();
+
+    let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+        &[(&w.tenant.0, Type::UUID)];
+    for (word, results, entries) in [("w7", 10, 0), ("w57", 0, 20)] {
+        let call = format!(
+            "select count(*) from gnomon.search_episodes($1, '{word}', null, null, null, 1, 10)"
+        );
+        for (setting, r, found) in
+            support::texts::reads_of_call(&w, "gnomon.episode_retraction", &call, params).await
+        {
+            assert_eq!(found, results, "{word}, {setting:?}");
+            assert_eq!(
+                (r.sequential_scans, r.index_scans, r.index_entries),
+                (0, 20, entries),
+                "{word}, {setting:?}: {r:?}"
+            );
+        }
+    }
+}
+
+/// A World of 5,000 Episodes, each of a word that 500 say and one of its own.
+async fn many_words() -> World {
+    let w = World::new().await;
+    let episodes: Vec<_> = (0..5_000)
+        .map(|i| (format!("alpha{} n{i}", i % 10), None))
+        .collect();
+    record_all(&w, &episodes).await;
+    w
+}
+
+#[tokio::test]
+async fn only_the_counts_of_the_query_words_are_read() {
+    // Each query word has one count, among those of the 5,010 words the
+    // Passages hold. The table is vacuumed first, so no index entry of an old
+    // row version is left to read.
+    let w = many_words().await;
+    support::texts::vacuum_until_clean(&w.db, "gnomon.search_token_frequency").await;
+    let call = "select count(*)
+                from gnomon.search_episodes($1, 'alpha3 n7', null, null, null, 1, 10)";
+    let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+        &[(&w.tenant.0, Type::UUID)];
+    for (setting, r, found) in
+        support::texts::reads_of_call(&w, "gnomon.search_token_frequency", call, params).await
+    {
+        assert_eq!(found, 10, "{setting:?}");
+        assert!(
+            r.sequential_scans == 0 && r.index_entries == 2 && r.rows_fetched <= 2,
+            "{setting:?}: {r:?}, where the counts of the two words, read by key, are the plan"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_the_transactions_count_changes_of_the_query_words_are_read() {
+    // The caller's transaction has changed the Passage counts of 5,000 words
+    // and of its Scope. A Search in it reads those of its two words and of the
+    // Scope, each by key. The rows are inserted as the superuser in the
+    // caller's transaction, whose mark they carry.
+    let w = many_words().await;
+    let mut client = w.db.admin().await;
+    for setting in support::texts::PLAN_SETTINGS {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set constraints all deferred")
+            .await
+            .unwrap();
+        tx.execute_typed(
+            "insert into gnomon.search_count_delta
+                 (tenant_id, scope, token, passage, versions, words)
+             select $1, $2, t, true, 1, 0
+             from (select 'word' || i as t from generate_series(1, 4998) i
+                   union all values ('alpha3'), ('n7'), (null)) x",
+            &[(&w.tenant.0, Type::UUID), (&SCOPE, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        tx.batch_execute(&format!(
+            "analyze gnomon.search_count_delta; set local role gnomon_worker; {setting}"
+        ))
+        .await
+        .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&w.claims(), Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let before = support::texts::reads(&tx, "gnomon.search_count_delta").await;
+        let found = searched(&tx, &w, "alpha3 n7", Filter::default(), 10).await;
+        let r = support::texts::reads(&tx, "gnomon.search_count_delta").await - before;
+        tx.rollback().await.unwrap();
+        assert_eq!(found.len(), 10, "{setting:?}");
+        assert_eq!(
+            (r.sequential_scans, r.index_scans, r.index_entries),
+            (0, 3, 3),
+            "{setting:?}: {r:?}, where one lookup by key of the Scope's change and of each \
+             word's is the plan"
+        );
     }
 }
