@@ -8,7 +8,8 @@
 //!   standing Episode states that instant for a place it may come from.
 //! - A statement of a bound is one row that names every bound it moves. The
 //!   rows apply in the order they were recorded, and one applies whole or not
-//!   at all, so no set of held groups has to be solved.
+//!   at all, so no set of held groups has to be solved. Where two cannot both
+//!   be true, the lower-ranked one is held and the pass runs again.
 //! - A Kind's rule is fixed once anything is stored, so no row records it.
 //!
 //! The merge itself, which picks a winner for each property and day, is the
@@ -304,6 +305,16 @@ pub struct Version {
 
 type Key = (i64, i64, usize, usize);
 
+/// The statement that last moved a bound: its rank, and its row.
+#[derive(Clone, Copy)]
+struct Mover {
+    key: Key,
+    row: usize,
+}
+
+/// The row of a statement that a higher-ranked one cannot be true beside.
+struct GivesWay(usize);
+
 /// What one pass leaves: the Valid time of each row that counts.
 pub struct State(pub Vec<Option<Span>>);
 
@@ -441,78 +452,139 @@ impl Log {
             .or(bound.own)
     }
 
-    /// The one pass: each standing row in the order it was recorded. A repeat
-    /// can state a start and an end, in two rows. Where the start is refused,
-    /// it is tried once more after the end, which can make room for it.
+    /// The Valid time of each row that counts after `k` transactions. Where two
+    /// statements of a bound cannot both be true, the lower-ranked one is held
+    /// and the pass runs again without it.
+    ///
+    /// The loop ends: a pass names only a statement that it applied, so never
+    /// one already held, and each rerun holds one more of the finitely many
+    /// rows.
     pub fn state(&self, c: &Case, er: &Erased, k: usize) -> State {
         let standing = self.standing(c, er, k);
+        let mut held = BTreeSet::new();
+        loop {
+            match self.pass(c, &standing, k, &held) {
+                Ok(state) => return state,
+                Err(GivesWay(i)) => {
+                    let new = held.insert(i);
+                    debug_assert!(new, "row {i} gave way twice");
+                }
+            }
+        }
+    }
+
+    /// One pass: each standing row that is not held, in the order it was
+    /// recorded. A repeat can state a start and an end, in two rows. Where the
+    /// start is refused, it is tried once more after the end, which can make
+    /// room for it.
+    fn pass(
+        &self,
+        c: &Case,
+        standing: &[bool],
+        k: usize,
+        held: &BTreeSet<usize>,
+    ) -> Result<State, GivesWay> {
         let mut valid: Vec<Option<Span>> = vec![];
-        // The statement that last moved each bound.
-        let mut moved_by: Vec<[Option<Key>; 2]> = vec![[None; 2]; self.rows.len()];
+        let mut moved_by: Vec<[Option<Mover>; 2]> = vec![[None; 2]; self.rows.len()];
         let mut refused: Option<usize> = None;
         for (i, row) in self.rows.iter().enumerate() {
             valid.push(None);
-            if !standing[i] {
+            if !standing[i] || held.contains(&i) {
                 continue;
             }
             match &row.body {
-                Body::Claim { from, to, .. } => {
-                    let v = Span {
-                        from: self.resolve(&standing, k, from),
-                        to: self.resolve(&standing, k, to),
-                    };
+                Body::Claim { .. } => {
+                    let v = self.claimed(standing, k, i);
                     valid[i] = (!v.is_empty()).then_some(v);
                 }
                 Body::Move { .. } => {
-                    let applied = self.apply(c, (&standing, k), &mut valid, &mut moved_by, i);
+                    let applied = self.apply(c, (standing, k), &mut valid, &mut moved_by, i)?;
                     let before = refused.take().filter(|&j| self.rows[j].tx == row.tx);
                     if applied && let Some(j) = before {
-                        self.apply(c, (&standing, k), &mut valid, &mut moved_by, j);
+                        self.apply(c, (standing, k), &mut valid, &mut moved_by, j)?;
                     }
                     refused = (!applied).then_some(i);
                 }
             }
         }
-        State(valid)
+        Ok(State(valid))
+    }
+
+    /// The Valid time row `i` claims, before any statement of a bound. A
+    /// statement claims none.
+    fn claimed(&self, standing: &[bool], k: usize, i: usize) -> Span {
+        match &self.rows[i].body {
+            Body::Claim { from, to, .. } => Span {
+                from: self.resolve(standing, k, from),
+                to: self.resolve(standing, k, to),
+            },
+            Body::Move { .. } => Span::default(),
+        }
     }
 
     /// Applies the statement of a bound in row `i` to every bound it names
-    /// that is left, or to none of them, and returns whether it did.
+    /// that is left, or to none of them, and returns whether it did. A higher
+    /// rank that set one of them skips it. So does a start at or after an end,
+    /// unless a statement of a lower rank set the other bound and the one the
+    /// Contribution claims would leave room: then that one gives way. Under
+    /// latest-wins every earlier statement ranks lower. A start and an end
+    /// stated in one transaction do not displace each other.
     fn apply(
         &self,
         c: &Case,
         (standing, k): (&[bool], usize),
         valid: &mut [Option<Span>],
-        moved_by: &mut [[Option<Key>; 2]],
+        moved_by: &mut [[Option<Mover>; 2]],
         i: usize,
-    ) -> bool {
+    ) -> Result<bool, GivesWay> {
         let row = &self.rows[i];
         let Body::Move { targets, at } = &row.body else {
-            return false;
+            return Ok(false);
         };
         let Some(at) = self.resolve(standing, k, at) else {
-            return false;
+            return Ok(false);
         };
         let mine = self.key(c, row);
         let targets: Vec<_> = targets
             .iter()
             .filter_map(|&(j, side)| Some((j, side, valid[j]?)))
             .collect();
-        let refused = targets.iter().any(|&(j, side, v)| {
-            let outranked = self.rule == Rule::Ranked
+        let ranked = self.rule == Rule::Ranked;
+        let outranked = targets.iter().any(|&(j, side, _)| {
+            ranked
                 && (c.ep(self.rows[j].episode).authority > mine.0
-                    || moved_by[j][side as usize].is_some_and(|by| by > mine));
-            outranked || v.with(side, at).is_empty()
+                    || moved_by[j][side as usize].is_some_and(|by| by.key > mine))
         });
-        if !refused {
-            for (j, side, v) in targets {
-                // The two sides of one row can both be named only where they
-                // are one instant, and no Valid time is empty.
-                valid[j] = Some(v.with(side, at));
-                moved_by[j][side as usize] = Some(mine);
-            }
+        if outranked {
+            return Ok(false);
         }
-        !refused
+        let crossed: Vec<_> = targets
+            .iter()
+            .filter(|&&(_, side, v)| v.with(side, at).is_empty())
+            .collect();
+        if !crossed.is_empty() {
+            let lower: Option<Vec<Mover>> = crossed
+                .into_iter()
+                .map(|&(j, side, _)| {
+                    let other = moved_by[j][1 - side as usize]?;
+                    let gives_way = self.rows[other.row].tx != row.tx
+                        && (!ranked || other.key < mine)
+                        && !self.claimed(standing, k, j).with(side, at).is_empty();
+                    gives_way.then_some(other)
+                })
+                .collect();
+            return match lower.and_then(|l| l.into_iter().min_by_key(|m| m.key)) {
+                Some(m) => Err(GivesWay(m.row)),
+                None => Ok(false),
+            };
+        }
+        for (j, side, v) in targets {
+            // The two sides of one row can both be named only where they are
+            // one instant, and no Valid time is empty.
+            valid[j] = Some(v.with(side, at));
+            moved_by[j][side as usize] = Some(Mover { key: mine, row: i });
+        }
+        Ok(true)
     }
 
     /// The rows that state property `p` of a place at a day, with the value.
