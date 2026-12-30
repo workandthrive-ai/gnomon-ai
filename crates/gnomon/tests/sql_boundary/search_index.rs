@@ -1,36 +1,40 @@
-//! The search texts, token rows and BM25 counts (ADR-0010): a caller reads only
-//! its own and writes none, and the search index triggers are the definer's.
+//! The search texts, Passages, token rows and BM25 counts (ADR-0010, ADR-0061):
+//! a caller reads only its own and writes none, and the search index triggers
+//! are the definer's.
 
 use crate::helpers::{USER, WORKER, as_caller, assert_refused, claims, searchable_world, world};
 use crate::support;
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
-/// The search texts, their token table, the BM25 counts of each Scope and
-/// each transaction's changes to them (ADR-0010), which `0001_schema.sql`
-/// creates.
+/// The search texts and the Passages, their token tables, the BM25 counts of
+/// each Scope and each transaction's changes to them (ADR-0010, ADR-0061),
+/// which `0001_schema.sql` creates.
 const SEARCH_TABLES: &[&str] = &[
     "search_text",
     "search_token",
+    "passage",
+    "passage_token",
     "search_token_frequency",
     "search_scope_length",
     "search_count_delta",
 ];
 
-/// The four search index trigger functions, definers (ADR-0009), one for each
+/// The five search index trigger functions, definers (ADR-0009), one for each
 /// job: they write those tables and the name rows, and delete the full vectors
 /// nothing uses. `gnomon.store_embedding` alone updates the bits of a search
 /// text.
-const SEARCH_INDEX_FUNCTIONS: [&str; 4] = [
+const SEARCH_INDEX_FUNCTIONS: [&str; 5] = [
     "gnomon.delete_unused_vector()",
     "gnomon.apply_search_count_delta()",
     "gnomon.record_search_count_delta()",
     "gnomon.index_changed_search_texts()",
+    "gnomon.index_episode_passages()",
 ];
 
 /// Every trigger that calls a function of `gnomon_definer`, as its table, its
 /// name and the function of its job: the vector cleanup, the count apply, the
-/// record of count changes and the indexing of texts.
+/// record of count changes, the indexing of texts and that of Passages.
 const SEARCH_INDEX_TRIGGERS: &[(&str, &str, &str)] = &[
     (
         "embedding",
@@ -61,6 +65,21 @@ const SEARCH_INDEX_TRIGGERS: &[(&str, &str, &str)] = &[
         "search_token",
         "search_token_count_deleted",
         "gnomon.record_search_count_delta()",
+    ),
+    (
+        "passage_token",
+        "passage_token_count_inserted",
+        "gnomon.record_search_count_delta()",
+    ),
+    (
+        "passage_token",
+        "passage_token_count_deleted",
+        "gnomon.record_search_count_delta()",
+    ),
+    (
+        "episode",
+        "episode_index_passages",
+        "gnomon.index_episode_passages()",
     ),
     (
         "version",
@@ -137,17 +156,24 @@ async fn a_caller_reads_only_its_own_tenants_and_scopes_token_rows_and_counts() 
                 .collect();
             assert_eq!(scopes, expected, "{role} searched {tenant}");
         }
-        // The counts a caller reads are its own Scope's: one document, which
-        // says "zebra" and "support".
-        let documents: i64 = tx
+        // The counts a caller reads are its own Scope's: one search text,
+        // which says "zebra" and "support", and one Passage.
+        let documents: Vec<(bool, i64)> = tx
             .query_typed(
-                "select sum(versions)::bigint from gnomon.search_scope_length where tenant_id = $1",
+                "select passage, sum(versions)::bigint from gnomon.search_scope_length
+                 where tenant_id = $1 group by passage order by passage",
                 &[(&w.t1, Type::UUID)],
             )
             .await
-            .unwrap()[0]
-            .get(0);
-        assert_eq!(documents, 1, "{role} counted documents of another Scope");
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(
+            documents,
+            [(false, 1), (true, 1)],
+            "{role} counted documents of another Scope"
+        );
     }
 }
 
@@ -166,7 +192,7 @@ async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_ev
         .await
         .unwrap()[0]
         .get(0);
-    let t = w.t1;
+    let (t, own_episode) = (w.t1, w.t1_support);
     let forgeries = |scope: &str| {
         vec![
             // A forged search text of the caller's own Version, and changes to
@@ -190,6 +216,21 @@ async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_ev
             ),
             format!("update gnomon.search_token set tf = 99 where scope = '{scope}'"),
             format!("delete from gnomon.search_token where scope = '{scope}'"),
+            // A forged Passage, and a forged word for the caller's own.
+            format!(
+                "insert into gnomon.passage (tenant_id, scope, episode_id, ordinal, starts_at,
+                                             content, words)
+                 values ('{t}', '{scope}', '{own_episode}', 1, 0, 'forged', 1)"
+            ),
+            format!("update gnomon.passage set content = 'forged' where scope = '{scope}'"),
+            format!("delete from gnomon.passage where scope = '{scope}'"),
+            format!(
+                "insert into gnomon.passage_token (tenant_id, scope, token, episode_id, ordinal,
+                                                   tf, dl)
+                 values ('{t}', '{scope}', 'forged', '{own_episode}', 0, 1, 1)"
+            ),
+            format!("update gnomon.passage_token set tf = 99 where scope = '{scope}'"),
+            format!("delete from gnomon.passage_token where scope = '{scope}'"),
             format!(
                 "insert into gnomon.search_token_frequency (tenant_id, scope, token, versions)
                  values ('{t}', '{scope}', 'forged', 1000)"

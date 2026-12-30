@@ -83,7 +83,9 @@ async fn cleanup_world() -> CleanupWorld {
             tenant: Some(TenantId(w.t1)),
             ..NewEpisode::new(
                 Scope::new("support"),
-                "an Episode that nothing cites".to_owned(),
+                // It has no word, so its delete changes no count of
+                // Passages (ADR-0061).
+                "...".to_owned(),
                 "2024-01-01T00:00:00Z".parse().unwrap(),
             )
         })
@@ -529,6 +531,34 @@ async fn a_delete_by_hand_with_no_tenant_claim_is_refused_at_commit() {
             "the refused delete from {table} left changed rows"
         );
     }
+    // An Episode whose Passages hold words is refused sooner, by row-level
+    // security on the changes to the counts, as a search text with words is
+    // (ADR-0061).
+    let store = Store::connect(&c.w.db.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let EpisodeId(episode) = store
+        .as_worker(TenantId(c.w.t1), Scope::new("support"), None)
+        .record_episode(&NewEpisode {
+            tenant: Some(TenantId(c.w.t1)),
+            ..NewEpisode::new(
+                Scope::new("support"),
+                "words that nothing cites".to_owned(),
+                "2024-01-01T00:00:00Z".parse().unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    let before = support::erasure::rows_of(&admin, &tables).await;
+    let e = admin
+        .query_typed(
+            "delete from gnomon.episode where id = $1",
+            &[(&episode, Type::UUID)],
+        )
+        .await
+        .expect_err("a delete of an Episode with words and no claim committed");
+    assert_eq!(e.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE), "{e:?}");
+    assert_eq!(support::erasure::rows_of(&admin, &tables).await, before);
 }
 
 #[tokio::test]
@@ -602,7 +632,7 @@ async fn a_commit_time_cleanup_still_commits_and_does_its_work_after_a_change_of
                         "select (select count(*) from gnomon.search_count_delta),
                                 (select coalesce(sum(versions), 0)::bigint
                                  from gnomon.search_scope_length
-                                 where tenant_id = $1 and scope = 'support')",
+                                 where tenant_id = $1 and scope = 'support' and not passage)",
                         &[(&w.t1, Type::UUID)],
                     )
                     .await

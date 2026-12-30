@@ -476,6 +476,10 @@ const EPISODE_TABLES: &[(&str, bool)] = &[
     ("contribution", true),
     // A marker that the Episode never held, which any Episode can get.
     ("episode_retraction", false),
+    // The Episode's own text and words, not derived from it: Search finds
+    // replies too (ADR-0035).
+    ("passage", false),
+    ("passage_token", false),
     // Written by a Retraction from the retracted Version's Citations, and no
     // Citation names an Episode that is not evidence.
     ("retracted_version_episode", false),

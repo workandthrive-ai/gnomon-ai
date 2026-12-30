@@ -26,10 +26,10 @@ create or replace function gnomon_test.search_full_text_unpruned(
         select sum(y.versions)::float8 as versions, sum(y.words)::float8 as words
         from (
           select s.versions, s.words from gnomon.search_scope_length s
-          where s.tenant_id = p_tenant_id
+          where s.tenant_id = p_tenant_id and not s.passage
           union all
           select d.versions, d.words from gnomon.search_count_delta d
-          where d.tenant_id = p_tenant_id and d.token is null
+          where d.tenant_id = p_tenant_id and d.token is null and not d.passage
             and d.written_in = pg_current_xact_id_if_assigned()
         ) y
       ) x
@@ -39,10 +39,10 @@ create or replace function gnomon_test.search_full_text_unpruned(
       from (select distinct w.lexeme as token
             from unnest(to_tsvector('simple'::regconfig, coalesce(p_query, ''))) w) q
       join (select c.token, c.versions from gnomon.search_token_frequency c
-            where c.tenant_id = p_tenant_id
+            where c.tenant_id = p_tenant_id and not c.passage
             union all
             select d.token, d.versions from gnomon.search_count_delta d
-            where d.tenant_id = p_tenant_id and d.token is not null
+            where d.tenant_id = p_tenant_id and d.token is not null and not d.passage
               and d.written_in = pg_current_xact_id_if_assigned()) c
         on c.token = q.token
       group by q.token

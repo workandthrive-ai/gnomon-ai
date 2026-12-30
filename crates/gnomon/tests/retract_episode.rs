@@ -2220,6 +2220,10 @@ const EPISODE_TABLES: &[(&str, bool)] = &[
     ("contribution", true),
     // The marker itself.
     ("episode_retraction", false),
+    // The Episode's own text and words, which Retract Episode keeps
+    // (ADR-0035).
+    ("passage", false),
+    ("passage_token", false),
     // Written by a Retraction from the retracted Version's Citations, which
     // may name a retracted Episode that the Version kept.
     ("retracted_version_episode", false),

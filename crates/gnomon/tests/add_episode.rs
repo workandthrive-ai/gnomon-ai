@@ -280,6 +280,25 @@ async fn a_retry_with_the_same_id_repeats_no_committed_work() {
 }
 
 #[tokio::test]
+async fn a_retried_call_stores_the_episodes_passages_once() {
+    let w = world().await;
+    let model = Script::steady();
+    let pipeline = Pipeline::new(model.models(), ontology()).with_timing(fast());
+    let mut r = request(&w);
+    r.id = Some(EpisodeId(uuid::Uuid::now_v7_for_test()));
+    r.wait = false;
+
+    pipeline.add_episode(&w.caller(), r.clone()).await.unwrap();
+    let (passages, words) = (count(&w, "passage").await, count(&w, "passage_token").await);
+    assert_eq!(passages, 1);
+    assert!(words > 0);
+    pipeline.add_episode(&w.caller(), r).await.unwrap();
+
+    assert_eq!(count(&w, "passage").await, passages);
+    assert_eq!(count(&w, "passage_token").await, words);
+}
+
+#[tokio::test]
 async fn a_crash_after_the_episode_is_stored_resumes_at_the_graph_stage() {
     let w = world().await;
     let model = Script::steady();
@@ -839,9 +858,11 @@ async fn background_episodes_are_shown_to_the_model_and_cited_by_nothing_the_cal
         assert!(text.contains("She runs Acme."));
         assert!(text.find("opened the account").unwrap() < text.find("owns Acme Ltd").unwrap());
     }
-    // Nothing the call wrote refers to a background Episode.
+    // Nothing the call wrote refers to a background Episode. Its own Passages
+    // were written when it was stored.
     let admin = w.db.admin().await;
-    let tables = support::erasure::tables_with_an_episode_reference(&admin).await;
+    let mut tables = support::erasure::tables_with_an_episode_reference(&admin).await;
+    tables.retain(|t| !["passage", "passage_token"].contains(&t.as_str()));
     let rows = support::erasure::rows_of(&admin, &tables).await;
     assert!(
         rows.iter()
@@ -1356,7 +1377,9 @@ async fn a_background_episode_that_moved_to_another_scope_after_the_check_fails_
              create function public.move_background() returns trigger
                language plpgsql security definer as $$
                begin
-                 update gnomon.episode set scope = 'billing' where id = '{}';
+                 -- Its Passages name its Scope (ADR-0061).
+                 delete from gnomon.passage where episode_id = '{0}';
+                 update gnomon.episode set scope = 'billing' where id = '{0}';
                  return new;
                end $$;
              create trigger move_background before update on gnomon.stage_record

@@ -237,7 +237,7 @@ Erase Episode (`Caller::erase_episode`) removes an Episode, everything gnomon de
 
 | Data | Removed |
 |---|---|
-| The Episode and its text | Yes, at commit |
+| The Episode, its text, and the Passages and words indexed from it | Yes, at commit |
 | Values that only this Episode gave, in current and closed Versions | Yes |
 | Sentences, Summaries and Communities that drew on what is removed, current and closed | Yes, as set out below |
 | Search rows and embeddings of what is removed | Yes |

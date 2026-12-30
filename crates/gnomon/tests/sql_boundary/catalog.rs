@@ -295,12 +295,13 @@ async fn every_policy_calls_the_policy_functions_in_a_sub_select() {
 }
 
 /// The SECURITY DEFINER functions `gnomon_definer` owns (ADR-0009): Kind
-/// registration, the setting of a Kind's merge rule, and the four trigger
+/// registration, the setting of a Kind's merge rule, and the five trigger
 /// functions that write the search tables, one for each job.
 const DEFINERS: &[&str] = &[
     "gnomon.apply_search_count_delta(",
     "gnomon.delete_unused_vector(",
     "gnomon.index_changed_search_texts(",
+    "gnomon.index_episode_passages(",
     "gnomon.record_search_count_delta(",
     "gnomon.register_kind(",
     "gnomon.set_merge_rule(",

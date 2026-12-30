@@ -319,6 +319,10 @@ grant select on gnomon.search_token to authenticated, gnomon_worker;
 grant select, insert, delete on gnomon.search_token to gnomon_definer;
 grant select, insert, delete on gnomon.search_token to gnomon_eraser;
 
+grant select on gnomon.passage, gnomon.passage_token to authenticated, gnomon_worker;
+grant insert on gnomon.passage, gnomon.passage_token to gnomon_definer;
+grant select, delete on gnomon.passage, gnomon.passage_token to gnomon_eraser;
+
 grant select on gnomon.search_token_frequency to authenticated, gnomon_worker;
 grant select, insert, delete, update on gnomon.search_token_frequency to gnomon_definer;
 
@@ -639,6 +643,8 @@ grant execute on function gnomon.delete_search_texts(uuid, uuid[])
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.index_search_text(uuid, text, uuid[], boolean)
   to gnomon_definer, gnomon_eraser;
+grant execute on function gnomon.split_passages(text)
+  to gnomon_definer;
 grant execute on function gnomon.search_full_text(uuid, text, timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.embedding_vector(real[])
@@ -751,6 +757,7 @@ begin
   alter function gnomon.apply_search_count_delta() owner to gnomon_definer;
   alter function gnomon.record_search_count_delta() owner to gnomon_definer;
   alter function gnomon.index_changed_search_texts() owner to gnomon_definer;
+  alter function gnomon.index_episode_passages() owner to gnomon_definer;
   alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
   alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in

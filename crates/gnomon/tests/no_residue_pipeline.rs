@@ -62,6 +62,9 @@ const DIM: usize = support::DEFAULT_DIMENSION as usize;
 // is part of another or of a hash, so finding one in a row means the name.
 const ACCOUNTS: [&str; 4] = ["ann", "bob", "cyd", "dot"];
 const COMPANIES: [&str; 3] = ["alpha", "beta", "gamma"];
+/// What holds an Episode's own text, and so may still hold a value that a
+/// surviving Episode states.
+const KEPT_TEXT: &[&str] = &["episode", "passage", "passage_token"];
 
 /// The value an Episode alone states, so no other row can hold it.
 fn marker(n: usize) -> String {
@@ -1017,7 +1020,7 @@ async fn run(case: &Case) -> Reached {
         let mut unheld: Vec<&str> = dropped_values.iter().map(String::as_str).collect();
         unheld.extend(holding(&dropped_values));
         assert_no_residue(&admin, &residue).await;
-        assert_held_nowhere(&admin, &unheld, &["episode"]).await;
+        assert_held_nowhere(&admin, &unheld, KEPT_TEXT).await;
         assert_invariants(&admin).await;
 
         // What maintain rebuilds comes from what remains: from here on
@@ -1042,7 +1045,7 @@ async fn run(case: &Case) -> Reached {
                 ..residue
             };
             assert_no_residue(&admin, &rebuilt).await;
-            assert_held_nowhere(&admin, &unheld, &["episode"]).await;
+            assert_held_nowhere(&admin, &unheld, KEPT_TEXT).await;
             assert_invariants(&admin).await;
             {
                 let log = log.lock().unwrap();

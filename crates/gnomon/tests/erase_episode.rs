@@ -349,6 +349,8 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         "community_citation",
         "contribution",
         "episode_retraction",
+        "passage",
+        "passage_token",
         "retracted_version_episode",
         "stage_record",
         "stage_usage",

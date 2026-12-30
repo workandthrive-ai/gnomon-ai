@@ -283,8 +283,9 @@
 --                                the erasure count of each Scope it reaches,
 --                                which it advances and never deletes.
 --   `gnomon.erase_episode_rows`  every row that names the Episode: stage
---                                records and usage counts, and Summaries and
---                                Communities with their Citations.
+--                                records and usage counts, Passages with
+--                                their words and BM25 counts, and Summaries
+--                                and Communities with their Citations.
 --   `gnomon.erase_version_text`  every row derived from a Version's text:
 --                                its search text, with its bits, token rows
 --                                and BM25 counts, name rows and Sentences.
@@ -482,8 +483,8 @@ create function gnomon.erase_version_text(p_tenant_id uuid, p_versions uuid[])
 -- of those left (see the header) and the bound statements about that
 -- Retraction's Contributions, the bound statements about its own
 -- Contributions, its Contributions, statements, Citations and retraction
--- mark, its stage records and usage counts, and the Summaries and
--- Communities that cite it.
+-- mark, its stage records and usage counts, its Passages and their words,
+-- and the Summaries and Communities that cite it.
 create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
   returns gnomon.scoped_hash[]
   language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
@@ -532,6 +533,12 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
       where u.tenant_id = p_tenant_id and u.episode_id = p_episode_id;
     delete from gnomon.stage_record r
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id;
+    -- The words in one statement, and not one Passage at a time by the
+    -- foreign key.
+    delete from gnomon.passage_token k
+      where k.tenant_id = p_tenant_id and k.episode_id = p_episode_id;
+    delete from gnomon.passage p
+      where p.tenant_id = p_tenant_id and p.episode_id = p_episode_id;
     v_texts := gnomon.erase_summaries_and_communities(
       p_tenant_id,
       array(select distinct c.summary_id from gnomon.summary_citation c

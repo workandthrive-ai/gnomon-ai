@@ -1138,16 +1138,20 @@ create table gnomon.search_token_frequency (
   tenant_id uuid not null,
   scope text not null,
   token text not null,
+  -- Whether the row counts Passages, which have BM25 counts of their own, or
+  -- the other search texts (ADR-0061).
+  passage boolean not null default false,
   versions bigint not null check (versions > 0),
-  primary key (tenant_id, scope, token)
+  primary key (tenant_id, scope, token, passage)
 );
 
 create table gnomon.search_scope_length (
   tenant_id uuid not null,
   scope text not null,
+  passage boolean not null default false,
   versions bigint not null check (versions > 0),
   words bigint not null check (words > 0),
-  primary key (tenant_id, scope)
+  primary key (tenant_id, scope, passage)
 );
 
 -- The changes one transaction made to the counts, which its commit applies
@@ -1158,11 +1162,12 @@ create table gnomon.search_count_delta (
   tenant_id uuid not null,
   scope text not null,
   token text,
+  passage boolean not null default false,
   written_in xid8 not null default pg_current_xact_id(),
   versions bigint not null,
   words bigint not null,
   constraint search_count_delta_once unique nulls not distinct
-    (tenant_id, written_in, scope, token)
+    (tenant_id, written_in, scope, token, passage)
 );
 
 alter table gnomon.search_token_frequency enable row level security;
@@ -1582,6 +1587,55 @@ create index search_token_text on gnomon.search_token (tenant_id, text_id, scope
 
 alter table gnomon.search_token enable row level security;
 
+-- The Passages of an Episode: the parts of its content that Search matches
+-- and Context shows (ADR-0061). A trigger writes them in the transaction that
+-- stores the Episode. An Episode never changes, so its Passages never do.
+create table gnomon.passage (
+  tenant_id uuid not null,
+  scope text not null,
+  episode_id uuid not null,
+  -- The Passage's place among the Episode's, from 0, and the character of
+  -- the content it starts at, from 0.
+  ordinal integer not null check (ordinal >= 0),
+  starts_at integer not null check (starts_at >= 0),
+  -- The Passage's own text, without the Speaker.
+  content text not null,
+  -- The length of the searchable text in words, the Speaker's among them, as
+  -- its token rows hold it.
+  words integer not null check (words >= 0),
+  -- The Episode leads, so only a lookup that has it uses this key, as the ID
+  -- leads that of `search_text` (#86).
+  primary key (episode_id, ordinal, tenant_id, scope),
+  foreign key (tenant_id, scope, episode_id)
+    references gnomon.episode (tenant_id, scope, id) on delete cascade
+);
+
+alter table gnomon.passage enable row level security;
+
+-- One row per word of each Passage, the token table of Episode Search, of the
+-- same shape as `search_token` and for the same reason (ADR-0010).
+create table gnomon.passage_token (
+  tenant_id uuid not null,
+  scope text not null,
+  token text not null check (token <> ''),
+  episode_id uuid not null,
+  ordinal integer not null,
+  -- How often the word occurs in the Passage and its Speaker's name, and the
+  -- length of the two in words.
+  tf integer not null check (tf > 0),
+  dl integer not null check (dl >= tf),
+  primary key (tenant_id, scope, token, episode_id, ordinal) include (tf, dl),
+  foreign key (tenant_id, scope, episode_id, ordinal)
+    references gnomon.passage (tenant_id, scope, episode_id, ordinal) on delete cascade
+);
+
+-- An Erasure deletes an Episode's rows by this, and the foreign key finds a
+-- Passage's.
+create index passage_token_episode on gnomon.passage_token
+  (tenant_id, episode_id, scope, ordinal);
+
+alter table gnomon.passage_token enable row level security;
+
 -- A gap whose last attempt failed for a reason a retry cannot change, such as
 -- a model's refusal (#39). The gap listing skips it until the record is
 -- reset. A record names one gap: an Edge Version without a Sentence, a Node
@@ -1706,7 +1760,11 @@ alter table gnomon.erasure_count enable row level security;
 -- and reads and writes the tables it writes:
 --
 --   select  version, node, edge, sentence, summary, community
---   all     search_text, search_token, embedding, node_name
+--   all     search_text, search_token, embedding, node_name, passage,
+--           passage_token
+--
+-- The index of Passages writes what it reads from the Episodes its insert
+-- gave it, so it needs no policy on `episode` (ADR-0061).
 do $$
 declare
   t record;
@@ -1760,6 +1818,8 @@ begin
       ('stage_usage',          true,  true,  'true', 'true', false, null, null, null),
       ('search_text',          true,  false, 'true', 'true', false, 'all', null, null),
       ('search_token',         false, false, null, null, false, 'all', null, null),
+      ('passage',              false, false, null, null, false, 'all', null, null),
+      ('passage_token',        false, false, null, null, false, 'all', null, null),
       ('embedding',            true,  true,  null, null, false, 'all', null, null),
       ('summary',              true,  true,
          'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select',

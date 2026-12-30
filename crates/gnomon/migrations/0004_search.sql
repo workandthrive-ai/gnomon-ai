@@ -108,6 +108,13 @@
 -- those Scopes whatever its time. The As-of instants decide only which are
 -- returned.
 --
+-- Passages (ADR-0061). An Episode is split into Passages as it is stored:
+-- `gnomon.index_episode_passages`, a trigger of `episode`, writes each to
+-- `gnomon.passage` and its words, with the Speaker's, to
+-- `gnomon.passage_token`. No search text names an Episode. Passages have BM25
+-- counts of their own, in the same three count tables, told apart by their
+-- `passage` column, so no Episode changes the ranking of another source.
+--
 -- Who writes. Four trigger functions keep the search index, one for each job:
 -- `gnomon.index_changed_search_texts` writes the search text and token rows,
 -- `gnomon.record_search_count_delta` records the count changes,
@@ -347,8 +354,9 @@
 -- at commit. A full vector shared with a surviving row that has its bits
 -- stays, and so does one whose text a reopened or replayed Version still has
 -- (#191). One that only erased or recomputed text used goes with its rows,
--- and the Pipeline embeds a new recomputed text afterwards. No search row names an
--- Episode, so `gnomon.erase_episode_rows` needs nothing more.
+-- and the Pipeline embeds a new recomputed text afterwards. No search text
+-- names an Episode. Its Passages and their words are `gnomon.erase_episode_rows`'s
+-- to delete.
 --
 -- Erase Episode inserts the Versions it replays, so they are indexed from
 -- their recomputed text. A Version it reopens is the one that stood just
@@ -1095,23 +1103,26 @@ create function gnomon.apply_search_count_delta() returns trigger
     for d in
       select x.* from gnomon.search_count_delta x
       where x.tenant_id = new.tenant_id and x.written_in = new.written_in
-      order by x.token is null, x.scope, x.token
+      order by x.token is null, x.scope, x.token, x.passage
     loop
       if d.token is not null and d.versions > 0 then
-        insert into gnomon.search_token_frequency as f (tenant_id, scope, token, versions)
-          values (d.tenant_id, d.scope, d.token, d.versions)
-          on conflict (tenant_id, scope, token)
+        insert into gnomon.search_token_frequency as f
+            (tenant_id, scope, token, passage, versions)
+          values (d.tenant_id, d.scope, d.token, d.passage, d.versions)
+          on conflict (tenant_id, scope, token, passage)
             do update set versions = f.versions + excluded.versions;
       elsif d.token is not null and d.versions < 0 then
         perform from gnomon.search_token_frequency f
           where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
+            and f.passage = d.passage
           for update;
         update gnomon.search_token_frequency f set versions = f.versions + d.versions
           where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
-            and f.versions + d.versions > 0;
+            and f.passage = d.passage and f.versions + d.versions > 0;
         if not found then
           delete from gnomon.search_token_frequency f
-            where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token;
+            where f.tenant_id = d.tenant_id and f.scope = d.scope and f.token = d.token
+              and f.passage = d.passage;
         end if;
       elsif d.token is null and (d.versions <> 0 or d.words <> 0) then
         -- A Scope's net change can add texts while it adds no word or
@@ -1122,22 +1133,23 @@ create function gnomon.apply_search_count_delta() returns trigger
         -- inserts it meanwhile, the insert adds to that row.
         if d.versions < 0 then
           perform from gnomon.search_scope_length l
-            where l.tenant_id = d.tenant_id and l.scope = d.scope
+            where l.tenant_id = d.tenant_id and l.scope = d.scope and l.passage = d.passage
             for update;
         end if;
         update gnomon.search_scope_length l
           set versions = l.versions + d.versions, words = l.words + d.words
-          where l.tenant_id = d.tenant_id and l.scope = d.scope
+          where l.tenant_id = d.tenant_id and l.scope = d.scope and l.passage = d.passage
             and l.versions + d.versions > 0;
         if not found and d.versions > 0 then
-          insert into gnomon.search_scope_length as l (tenant_id, scope, versions, words)
-            values (d.tenant_id, d.scope, d.versions, d.words)
-            on conflict (tenant_id, scope)
+          insert into gnomon.search_scope_length as l
+              (tenant_id, scope, passage, versions, words)
+            values (d.tenant_id, d.scope, d.passage, d.versions, d.words)
+            on conflict (tenant_id, scope, passage)
               do update set versions = l.versions + excluded.versions,
                             words = l.words + excluded.words;
         elsif not found then
           delete from gnomon.search_scope_length l
-            where l.tenant_id = d.tenant_id and l.scope = d.scope;
+            where l.tenant_id = d.tenant_id and l.scope = d.scope and l.passage = d.passage;
         end if;
       end if;
     end loop;
@@ -1147,7 +1159,9 @@ create function gnomon.apply_search_count_delta() returns trigger
   end
   $$;
 
--- The record of count changes. A statement trigger of `search_token`.
+-- The record of count changes. A statement trigger of `search_token` and
+-- `passage_token`, whose texts are Passages, each named by its Episode and
+-- its place in it, and counted apart from the others (ADR-0061).
 create function gnomon.record_search_count_delta() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -1157,16 +1171,31 @@ create function gnomon.record_search_count_delta() returns trigger
     -- Token rows written or deleted: the changes to their Scopes' counts.
     -- A text's rows are always written and deleted together.
     v_sign := case when tg_op = 'INSERT' then 1 else -1 end;
-    insert into gnomon.search_count_delta as x (tenant_id, scope, token, versions, words)
-      select c.tenant_id, c.scope, c.token, v_sign * pg_catalog.count(*), 0
-      from changed c group by c.tenant_id, c.scope, c.token
-      union all
-      select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.text_id),
-             v_sign * pg_catalog.sum(c.tf)
-      from changed c group by c.tenant_id, c.scope
-      on conflict (tenant_id, written_in, scope, token)
-        do update set versions = x.versions + excluded.versions,
-                      words = x.words + excluded.words;
+    if tg_table_name = 'passage_token' then
+      insert into gnomon.search_count_delta as x
+          (tenant_id, scope, token, passage, versions, words)
+        select c.tenant_id, c.scope, c.token, true, v_sign * pg_catalog.count(*), 0
+        from changed c group by c.tenant_id, c.scope, c.token
+        union all
+        select c.tenant_id, c.scope, null, true,
+               v_sign * pg_catalog.count(distinct (c.episode_id, c.ordinal)),
+               v_sign * pg_catalog.sum(c.tf)
+        from changed c group by c.tenant_id, c.scope
+        on conflict (tenant_id, written_in, scope, token, passage)
+          do update set versions = x.versions + excluded.versions,
+                        words = x.words + excluded.words;
+    else
+      insert into gnomon.search_count_delta as x (tenant_id, scope, token, versions, words)
+        select c.tenant_id, c.scope, c.token, v_sign * pg_catalog.count(*), 0
+        from changed c group by c.tenant_id, c.scope, c.token
+        union all
+        select c.tenant_id, c.scope, null, v_sign * pg_catalog.count(distinct c.text_id),
+               v_sign * pg_catalog.sum(c.tf)
+        from changed c group by c.tenant_id, c.scope
+        on conflict (tenant_id, written_in, scope, token, passage)
+          do update set versions = x.versions + excluded.versions,
+                        words = x.words + excluded.words;
+    end if;
     return null;
   end
   $$;
@@ -1211,6 +1240,114 @@ create function gnomon.index_changed_search_texts() returns trigger
   end
   $$;
 
+-- The Passages of a content, in order: each with its place among them, from 0,
+-- the character it starts at, from 0, and its text. Joined, they are the
+-- content (ADR-0061). A content of up to `c_most` characters is one Passage.
+-- A longer one is cut from its start: while more is left, the next Passage
+-- ends at the last place among its first `c_most` characters that makes it at
+-- least `c_least` long and is after a line break, or else after a sentence
+-- end, or else after white space. Where there is none, it is `c_most` long.
+--
+-- The content is read in pieces of 255 characters, the most a regular
+-- expression repeats, so only what is in no Passage yet is held and measured,
+-- and the cost grows with the content's length. A `substr` of the content at
+-- each Passage would read it again from its start.
+create function gnomon.split_passages(p_content text)
+  returns table (ordinal integer, starts_at integer, content text)
+  language plpgsql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    c_most constant integer := 1500;
+    c_least constant integer := 750;
+    -- The places a Passage may end, the best first. Each matches as much of
+    -- the text as ends there.
+    c_breaks constant text[] := array[
+      '^.*\n',
+      '^.*(?:[.!?][[:space:]]|[。！？])',
+      '^.*[[:space:]]'];
+    v_piece text;
+    -- What has been read and is in no Passage yet.
+    v_rest text := '';
+    v_head text;
+    v_break text;
+    v_cut text;
+  begin
+    ordinal := 0;
+    starts_at := 0;
+    for v_piece in
+      select m[1] from pg_catalog.regexp_matches(p_content, '.{1,255}', 'g') m
+    loop
+      v_rest := v_rest || v_piece;
+      while pg_catalog.char_length(v_rest) > c_most loop
+        v_head := pg_catalog.left(v_rest, c_most);
+        content := v_head;
+        foreach v_break in array c_breaks loop
+          v_cut := substring(v_head from v_break);
+          if pg_catalog.char_length(v_cut) >= c_least then
+            content := v_cut;
+            exit;
+          end if;
+        end loop;
+        return next;
+        v_rest := pg_catalog.substr(v_rest, pg_catalog.char_length(content) + 1);
+        ordinal := ordinal + 1;
+        starts_at := starts_at + pg_catalog.char_length(content);
+      end loop;
+    end loop;
+    content := v_rest;
+    return next;
+  end
+  $$;
+
+-- The index of Passages (ADR-0061). A statement trigger of `episode`, so every
+-- Episode has its Passages and their words from the transaction that stores
+-- it. It writes what the inserted rows give it, under the caller's claims and
+-- the definer's policies. A word longer than 512 bytes is left out: with a
+-- Scope of 1,024 bytes it might not fit a B-tree entry.
+create function gnomon.index_episode_passages() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    with split as materialized (
+      select e.tenant_id, e.scope, e.id as episode_id, p.ordinal, p.starts_at, p.content,
+             pg_catalog.to_tsvector('simple'::pg_catalog.regconfig,
+                                    coalesce(pg_catalog.left(e.speaker, 256), ''))
+             || pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, p.content) as words
+      from changed e
+      cross join lateral gnomon.split_passages(e.content) p
+    ),
+    word as materialized (
+      select s.tenant_id, s.scope, s.episode_id, s.ordinal, w.lexeme as token,
+             pg_catalog.cardinality(w.positions) as tf
+      from split s
+      cross join lateral pg_catalog.unnest(s.words) w
+      where pg_catalog.octet_length(w.lexeme) <= 512
+    ),
+    size as materialized (
+      select w.episode_id, w.ordinal, pg_catalog.sum(w.tf)::integer as words
+      from word w
+      group by w.episode_id, w.ordinal
+    ),
+    passage as (
+      insert into gnomon.passage
+          (tenant_id, scope, episode_id, ordinal, starts_at, content, words)
+        select s.tenant_id, s.scope, s.episode_id, s.ordinal, s.starts_at, s.content,
+               coalesce(z.words, 0)
+        from split s
+        left join size z on z.episode_id = s.episode_id and z.ordinal = s.ordinal
+    )
+    insert into gnomon.passage_token (tenant_id, scope, token, episode_id, ordinal, tf, dl)
+      select w.tenant_id, w.scope, w.token, w.episode_id, w.ordinal, w.tf, z.words
+      from word w
+      join size z on z.episode_id = w.episode_id and z.ordinal = w.ordinal;
+    return null;
+  end
+  $$;
+
+create trigger episode_index_passages after insert on gnomon.episode
+  referencing new table as changed
+  for each statement execute function gnomon.index_episode_passages();
+
 create trigger version_index_search_text after insert on gnomon.version
   referencing new table as changed
   for each statement execute function gnomon.index_changed_search_texts();
@@ -1244,6 +1381,14 @@ create trigger search_token_count_inserted after insert on gnomon.search_token
   for each statement execute function gnomon.record_search_count_delta();
 
 create trigger search_token_count_deleted after delete on gnomon.search_token
+  referencing old table as changed
+  for each statement execute function gnomon.record_search_count_delta();
+
+create trigger passage_token_count_inserted after insert on gnomon.passage_token
+  referencing new table as changed
+  for each statement execute function gnomon.record_search_count_delta();
+
+create trigger passage_token_count_deleted after delete on gnomon.passage_token
   referencing old table as changed
   for each statement execute function gnomon.record_search_count_delta();
 
@@ -1463,10 +1608,10 @@ create function gnomon.search_full_text(
              pg_catalog.sum(x.words)::float8 as words
       from (
         select s.versions, s.words from gnomon.search_scope_length s
-        where s.tenant_id = p_tenant_id
+        where s.tenant_id = p_tenant_id and not s.passage
         union all
         select d.versions, d.words from gnomon.search_count_delta d
-        where d.tenant_id = p_tenant_id and d.token is null
+        where d.tenant_id = p_tenant_id and d.token is null and not d.passage
           and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
       ) x
     ) t;
@@ -1486,10 +1631,10 @@ create function gnomon.search_full_text(
         select pg_catalog.sum(x.versions)::float8 as versions
         from (
           select c.versions from gnomon.search_token_frequency c
-          where c.tenant_id = p_tenant_id and c.token = q.token
+          where c.tenant_id = p_tenant_id and c.token = q.token and not c.passage
           union all
           select d.versions from gnomon.search_count_delta d
-          where d.tenant_id = p_tenant_id and d.token = q.token
+          where d.tenant_id = p_tenant_id and d.token = q.token and not d.passage
             and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
         offset 0
@@ -2099,10 +2244,10 @@ create function gnomon.resolve_full_text(
              pg_catalog.sum(x.words)::float8 as words
       from (
         select s.versions, s.words from gnomon.search_scope_length s
-        where s.tenant_id = p_tenant_id
+        where s.tenant_id = p_tenant_id and not s.passage
         union all
         select d.versions, d.words from gnomon.search_count_delta d
-        where d.tenant_id = p_tenant_id and d.token is null
+        where d.tenant_id = p_tenant_id and d.token is null and not d.passage
           and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
       ) x
     ),
@@ -2115,10 +2260,10 @@ create function gnomon.resolve_full_text(
         select pg_catalog.sum(x.versions)::float8 as versions
         from (
           select c.versions from gnomon.search_token_frequency c
-          where c.tenant_id = p_tenant_id and c.token = q.token
+          where c.tenant_id = p_tenant_id and c.token = q.token and not c.passage
           union all
           select d.versions from gnomon.search_count_delta d
-          where d.tenant_id = p_tenant_id and d.token = q.token
+          where d.tenant_id = p_tenant_id and d.token = q.token and not d.passage
             and d.written_in = pg_catalog.pg_current_xact_id_if_assigned()
         ) x
         offset 0
