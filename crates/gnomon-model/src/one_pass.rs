@@ -10,7 +10,7 @@
 //!   rows apply in the order they were recorded, and one applies whole or not
 //!   at all, so no set of held groups has to be solved. Where two cannot both
 //!   be true, the lower-ranked one is held and the pass runs again.
-//! - A Kind's rule is fixed once anything is stored, so no row records it.
+//! - A Kind's rule is fixed while anything is stored, so no row records it.
 //!
 //! The merge itself, which picks a winner for each property and day, is the
 //! same. It also covers what that model does not: the precision of a bound
@@ -1008,7 +1008,10 @@ impl Log {
                 true
             }
             Op::SetRule(rule) => {
-                let free = self.rows.is_empty() || self.rule == rule;
+                // Rows of erased Episodes keep their places here, and count
+                // for nothing.
+                let stored = |row: &Row| !self.erased.contains(&row.episode);
+                let free = !self.rows.iter().any(stored) || self.rule == rule;
                 if free {
                     self.rule = rule;
                 }
