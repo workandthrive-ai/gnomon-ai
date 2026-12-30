@@ -480,10 +480,12 @@ operations! {
     optional(tenant: Text, direction: Direction, kinds: Texts, valid_at: Text, known_at: Text, limit: Count, cursor: Text);
 
     /// Searches the graph by `text`, an `embedding`, or `seeds` and their
-    /// neighbourhood, with the signals weighted by `weights`.
+    /// neighbourhood, with the signals weighted by `weights`. The Episodes
+    /// come in a list of their own, at most `episode_limit` of them.
+    /// `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
     search, search_sync = api::SEARCH => SearchResponse;
     required();
-    optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count);
+    optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count, episode_limit: Count, conversation: TextMap);
 
     /// The Episodes a Node or Edge Version cites, a page at a time.
     citations, citations_sync = api::CITATIONS => CitationsResponse;

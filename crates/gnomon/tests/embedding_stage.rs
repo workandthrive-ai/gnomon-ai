@@ -813,3 +813,38 @@ async fn an_embed_call_waits_as_long_as_the_endpoint_asks() {
     assert_eq!(embedder.calls().len(), 2);
     assert!(started.elapsed() >= Duration::from_secs(2));
 }
+
+/// A chat model that counts the calls made to it.
+#[derive(Default)]
+struct CountedChat(std::sync::atomic::AtomicUsize);
+
+impl ModelClient for CountedChat {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Chat.complete(request)
+    }
+}
+
+#[tokio::test]
+async fn an_episode_added_without_waiting_is_found_by_its_words_with_no_model_call() {
+    let w = World::new().await;
+    let chat = Arc::new(CountedChat::default());
+    let embedder = Script::new(100);
+    let pipeline = Pipeline::new(Models::new(chat.clone(), chat.clone()), ontology())
+        .with_timing(fast())
+        .with_embedder(embedder.clone());
+    let mut r = request(&w);
+    r.wait = false;
+
+    let stored = pipeline.add_episode(&w.caller(), r).await.unwrap();
+    let request = gnomon::api::SearchRequest {
+        tenant: Some(w.tenant.0),
+        ..serde_json::from_value(json!({ "text": "Acme" })).unwrap()
+    };
+    let found = gnomon::api::search(&w.caller(), &request).await.unwrap();
+
+    let ids: Vec<_> = found.episodes.iter().map(|e| e.episode).collect();
+    assert_eq!(ids, [stored.episode.0]);
+    assert_eq!(chat.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(embedder.calls().is_empty() && embedder.embedded_texts().is_empty());
+}

@@ -296,7 +296,9 @@ const CONTEXT_DESCRIPTION: &str = "Returns Context for a query, as text: the Nod
 
 const SEARCH_DESCRIPTION: &str = "Returns the Versions of Nodes and Edges, the Summaries and \
     the Communities that match a text, best first, with each one's ID, Scope and score but not \
-    its properties: read a Version's properties with `get_as_of`. It searches as of `valid_at` \
+    its properties: read a Version's properties with `get_as_of`. In a list of their own it \
+    returns the Episodes whose words match, what was said, each with its Speaker, Reference \
+    time, whether it is evidence and the passage of it that matched best. It searches as of `valid_at` \
     and `known_at`, each now when left out, and only what the signed-in caller may read.";
 
 const GET_AS_OF_DESCRIPTION: &str = "Returns one Episode, Node or Edge as it stood at an As-of \

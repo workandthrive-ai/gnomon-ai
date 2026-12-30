@@ -280,6 +280,23 @@ class ContextResponse(TypedDict):
     text: str
 
 
+class ConversationFilterViewOnly(TypedDict):
+    """Only the Episodes of this Conversation."""
+    # The Conversation's key.
+    conversation: str
+    type: Literal["only"]
+
+
+class ConversationFilterViewAllBut(TypedDict):
+    """
+    All but the Episodes of this Conversation, those in no Conversation
+    among them.
+    """
+    # The Conversation's key.
+    conversation: str
+    type: Literal["all_but"]
+
+
 class CountDueRequest(TypedDict):
     """Asks how much queued work is due in the caller's writable Scopes."""
     # The Tenant to count in. Left out, it is the caller's, or the default
@@ -358,6 +375,28 @@ class EdgeVersionView(TypedDict):
     # `{property: value}` of the Edge Kind's properties, with no nulls. It may
     # be empty.
     values: dict[str, Json]
+
+
+class EpisodeHitView(TypedDict):
+    """One Episode a Search found."""
+    # The Episode's ID.
+    episode: str
+    # Whether Versions may be derived from it.
+    evidence: bool
+    # The BM25 score and rank of the full-text branch.
+    full_text: NotRequired[BranchRankView_double | None]
+    # Its best Passage.
+    passage: PassageView
+    # The place among the Episodes, from 1.
+    rank: int
+    # When it was said.
+    reference_time: str
+    # The Episode's Scope.
+    scope: str
+    # The reciprocal rank fusion score, with k = 60.
+    score: float
+    # Who said it, or `null` when the Episode names no Speaker.
+    speaker: NotRequired[str | None]
 
 
 class EpisodeView(TypedDict):
@@ -763,6 +802,16 @@ class NodeVersionView(TypedDict):
     values: dict[str, Json]
 
 
+class PassageView(TypedDict):
+    """One Passage of an Episode, and where it sits."""
+    # Its text, without the Speaker.
+    content: str
+    # Its place among the Episode's Passages, from 0.
+    ordinal: int
+    # The character of the Episode's content it starts at, from 0.
+    starts_at: int
+
+
 class ReadKindRequest(TypedDict):
     """Reads a Kind of the Tenant's Ontology, a root Kind included."""
     # The Kind's name.
@@ -873,11 +922,17 @@ class SearchRequest(TypedDict):
     A Search by text, an embedding or both, As-of a valid-at and a known-at
     instant (ADR-0010).
     """
+    # Which Conversations' Episodes to return. Left out, those of all of
+    # them, and those in none. It filters no other result.
+    conversation: NotRequired[ConversationFilterView | None]
     # How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.
     depth: NotRequired[int | None]
     # Searched by vector, of the deployment's embedding dimension. Left
     # out, no vector branch runs.
     embedding: NotRequired[list[float] | None]
+    # The most Episodes, at most 200. Left out, it is 10, and 0 returns
+    # none.
+    episode_limit: NotRequired[int | None]
     # According to what gnomon believed at this RFC 3339 time. Left out, it
     # reads the current belief.
     known_at: NotRequired[str | None]
@@ -899,7 +954,9 @@ class SearchRequest(TypedDict):
 
 class SearchResponse(TypedDict):
     """A Search's results, best first."""
-    # The results, best first.
+    # The Episodes, in a list and a ranking of their own, best first.
+    episodes: list[EpisodeHitView]
+    # The Versions, Summaries and Communities, best first.
     results: list[SearchResultView]
 
 
@@ -1140,6 +1197,10 @@ ContextFormat: TypeAlias = Literal["toon"] | Literal["json_compact"] | Literal["
 
 # One row of Context. Its type is fixed, and its properties are plain JSON.
 ContextRow: TypeAlias = ContextRowNode | ContextRowEdge | ContextRowSummary | ContextRowCommunity
+
+
+# Which Episodes of a Search to keep by their Conversation.
+ConversationFilterView: TypeAlias = ConversationFilterViewOnly | ConversationFilterViewAllBut
 
 
 # Which Edges of a Node a traversal follows.

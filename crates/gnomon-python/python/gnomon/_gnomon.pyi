@@ -179,12 +179,14 @@ class Caller:
         """
         The sync form of `run_queue`, for a plain script.
         """
-    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> Coroutine[Any, Any, SearchResponse]:
+    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None) -> Coroutine[Any, Any, SearchResponse]:
         """
         Searches the graph by `text`, an `embedding`, or `seeds` and their
-        neighbourhood, with the signals weighted by `weights`.
+        neighbourhood, with the signals weighted by `weights`. The Episodes
+        come in a list of their own, at most `episode_limit` of them.
+        `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
         """
-    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None) -> SearchResponse:
+    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None) -> SearchResponse:
         """
         The sync form of `search`, for a plain script.
         """

@@ -406,6 +406,23 @@ export interface ContextResponse {
 export type ContextRow = NodeRow | EdgeRow | SummaryRow | CommunityRow
 
 /**
+ * Which Episodes of a Search to keep by their Conversation.
+ */
+export type ConversationFilterView = {
+  /**
+   * The Conversation's key.
+   */
+  conversation: string
+  type: "only"
+} | {
+  /**
+   * The Conversation's key.
+   */
+  conversation: string
+  type: "all_but"
+}
+
+/**
  * Asks how much queued work is due in the caller's writable Scopes.
  */
 export interface CountDueRequest {
@@ -550,6 +567,48 @@ export interface EdgeVersionView {
    * be empty.
    */
   values: { [key: string]: Json }
+}
+
+/**
+ * One Episode a Search found.
+ */
+export interface EpisodeHitView {
+  /**
+   * The Episode's ID.
+   */
+  episode: string
+  /**
+   * Whether Versions may be derived from it.
+   */
+  evidence: boolean
+  /**
+   * The BM25 score and rank of the full-text branch.
+   */
+  full_text?: BranchRankView_double | null
+  /**
+   * Its best Passage.
+   */
+  passage: PassageView
+  /**
+   * The place among the Episodes, from 1.
+   */
+  rank: number
+  /**
+   * When it was said.
+   */
+  reference_time: string
+  /**
+   * The Episode's Scope.
+   */
+  scope: string
+  /**
+   * The reciprocal rank fusion score, with k = 60.
+   */
+  score: number
+  /**
+   * Who said it, or `null` when the Episode names no Speaker.
+   */
+  speaker?: string | null
 }
 
 /**
@@ -1205,6 +1264,24 @@ export interface NodeVersionView {
 }
 
 /**
+ * One Passage of an Episode, and where it sits.
+ */
+export interface PassageView {
+  /**
+   * Its text, without the Speaker.
+   */
+  content: string
+  /**
+   * Its place among the Episode's Passages, from 0.
+   */
+  ordinal: number
+  /**
+   * The character of the Episode's content it starts at, from 0.
+   */
+  starts_at: number
+}
+
+/**
  * A bound's precision. `unknown` is a bound the source did not state, and
  * has no `at`.
  */
@@ -1390,6 +1467,11 @@ export interface RunQueueResponse {
  */
 export interface SearchRequest {
   /**
+   * Which Conversations' Episodes to return. Left out, those of all of
+   * them, and those in none. It filters no other result.
+   */
+  conversation?: ConversationFilterView | null
+  /**
    * How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.
    */
   depth?: number | null
@@ -1398,6 +1480,11 @@ export interface SearchRequest {
    * out, no vector branch runs.
    */
   embedding?: number[] | null
+  /**
+   * The most Episodes, at most 200. Left out, it is 10, and 0 returns
+   * none.
+   */
+  episode_limit?: number | null
   /**
    * According to what gnomon believed at this RFC 3339 time. Left out, it
    * reads the current belief.
@@ -1436,7 +1523,11 @@ export interface SearchRequest {
  */
 export interface SearchResponse {
   /**
-   * The results, best first.
+   * The Episodes, in a list and a ranking of their own, best first.
+   */
+  episodes: EpisodeHitView[]
+  /**
+   * The Versions, Summaries and Communities, best first.
    */
   results: SearchResultView[]
 }

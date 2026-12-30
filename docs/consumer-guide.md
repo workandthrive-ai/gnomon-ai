@@ -309,6 +309,15 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 - What a callback raises becomes a typed error by the same rules as a built-in adapter's failure: an error with HTTP status 429 or 5xx is retried within the call, and other statuses and refusals are not. [Running the queue](#running-the-queue) says which of them a stage retries later.
 - What a model says about why it refused can repeat the Episode, so gnomon stores it nowhere: the stage record holds the code `model.refused`. Printing a `ModelError`, with `Display` or `Debug`, leaves those words out, and so does the `Debug` output of a `CallbackError`. `ModelError::Refused` shows the vendor's category, such as `cyber`, when it is an identifier. A Rust caller that holds the error can read the words from its `words` field. A reason you give `ModelRefused` in a binding is dropped with the error.
 
+## Finding what was said
+
+`search` returns Episodes in `episodes`, a list apart from `results`, best first. Each hit holds the Episode's ID and Scope, its Speaker (`null` when it names none), its Reference time, whether it is evidence, and the Passage of it that matched best, with where that Passage starts. The words of an Episode and its Speaker are searchable as soon as `add_episode` returns, with `wait: false` too.
+
+- `episode_limit` is the most Episodes to return, at most 200. Left out, it is 10, and 0 returns none.
+- `conversation` keeps one Conversation's Episodes, `{"type": "only", "conversation": "thread-1"}`, or leaves them out, `{"type": "all_but", "conversation": "thread-1"}`. All but one includes the Episodes in no Conversation. It filters no other result.
+- `known_at` leaves out an Episode recorded after it, or retracted by then. `valid_at` does not apply to an Episode.
+- Episodes are found by full text only, so an `embedding` matches none of them. `context` shows no Episode yet.
+
 ## Search on a Node with many Edges
 
 Search's neighbourhood branch follows Edges from the seed Nodes. It counts the Episodes that cite every Edge joining a Node before it keeps the 50 most-mentioned, so its cost grows with the Edges a Node has, and the limit of 50 bounds the result and not the work. The performance suite's budgets for the fused Search (p95 under 100 ms at 50,000 visible rows and under 250 ms at 200,000) hold for graphs where no Node has more than 2 Edges. They have not been shown to hold for a Node with thousands of Edges.

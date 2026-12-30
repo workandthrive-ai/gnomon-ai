@@ -44,9 +44,9 @@ use uuid::Uuid;
 use super::span::{operation_span, traced};
 use super::{ApiError, parse_time};
 use crate::{
-    AsOf, Bound, BranchRank, Caller, Direction, EdgeId, EdgeVersion, EpisodeId, Kind, KindOf,
-    NewKind, NodeId, NodeVersion, Precision, Scope, SearchHit, SearchWeights, SignalRank, TenantId,
-    Traversal, ValidTime, VersionId, Versioned,
+    AsOf, Bound, BranchRank, Caller, Conversation, ConversationFilter, Direction, EdgeId,
+    EdgeVersion, EpisodeId, Kind, KindOf, NewKind, NodeId, NodeVersion, Precision, Scope,
+    SearchHit, SearchWeights, SignalRank, TenantId, Traversal, ValidTime, VersionId, Versioned,
 };
 
 /// The operation name of [`TraverseRequest`].
@@ -84,6 +84,10 @@ pub const MAX_PAGE_SIZE: u32 = 200;
 
 /// The number of results of a Search that names no `limit`.
 pub const DEFAULT_SEARCH_LIMIT: u32 = 10;
+
+/// The number of Episodes of a Search that names no `episode_limit`, as
+/// many as [`SearchRequest::text`](crate::SearchRequest::text) asks for.
+pub const DEFAULT_EPISODE_LIMIT: u32 = 10;
 
 // ---------------------------------------------------------------------------
 // Views
@@ -540,6 +544,35 @@ pub struct SearchRequest {
     /// The most results, at most 200. Left out, it is 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The most Episodes, at most 200. Left out, it is 10, and 0 returns
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_limit: Option<u32>,
+    /// Which Conversations' Episodes to return. Left out, those of all of
+    /// them, and those in none. It filters no other result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<ConversationFilterView>,
+}
+
+/// Which Episodes of a Search to keep by their Conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "input: a consumer builds it to pass to a call"
+)]
+pub enum ConversationFilterView {
+    /// Only the Episodes of this Conversation.
+    Only {
+        /// The Conversation's key.
+        conversation: String,
+    },
+    /// All but the Episodes of this Conversation, those in no Conversation
+    /// among them.
+    AllBut {
+        /// The Conversation's key.
+        conversation: String,
+    },
 }
 
 /// What a Version is a Version of.
@@ -633,12 +666,51 @@ pub struct SearchResultView {
     pub connectedness: SignalRankView,
 }
 
+/// One Passage of an Episode, and where it sits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct PassageView {
+    /// Its place among the Episode's Passages, from 0.
+    pub ordinal: i32,
+    /// The character of the Episode's content it starts at, from 0.
+    pub starts_at: i32,
+    /// Its text, without the Speaker.
+    pub content: String,
+}
+
+/// One Episode a Search found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct EpisodeHitView {
+    /// The Episode's ID.
+    pub episode: Uuid,
+    /// The Episode's Scope.
+    pub scope: String,
+    /// Who said it, or `null` when the Episode names no Speaker.
+    pub speaker: Option<String>,
+    /// When it was said.
+    #[schemars(extend("format" = "date-time"))]
+    pub reference_time: String,
+    /// Whether Versions may be derived from it.
+    pub evidence: bool,
+    /// Its best Passage.
+    pub passage: PassageView,
+    /// The reciprocal rank fusion score, with k = 60.
+    pub score: f64,
+    /// The place among the Episodes, from 1.
+    pub rank: i64,
+    /// The BM25 score and rank of the full-text branch.
+    pub full_text: Option<BranchRankView<f64>>,
+}
+
 /// A Search's results, best first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct SearchResponse {
-    /// The results, best first.
+    /// The Versions, Summaries and Communities, best first.
     pub results: Vec<SearchResultView>,
+    /// The Episodes, in a list and a ranking of their own, best first.
+    pub episodes: Vec<EpisodeHitView>,
 }
 
 fn branch<T>(b: BranchRank<T>) -> BranchRankView<T> {
@@ -663,6 +735,18 @@ pub async fn search(
     let span = operation_span!(SEARCH, caller);
     traced(span, caller, async {
         let limit = page_size(request.limit, DEFAULT_SEARCH_LIMIT)?;
+        let episode_limit = request
+            .episode_limit
+            .unwrap_or(DEFAULT_EPISODE_LIMIT)
+            .min(MAX_PAGE_SIZE);
+        let conversation = request.conversation.as_ref().map(|filter| match filter {
+            ConversationFilterView::Only { conversation } => {
+                (true, Conversation::new(conversation.clone()))
+            }
+            ConversationFilterView::AllBut { conversation } => {
+                (false, Conversation::new(conversation.clone()))
+            }
+        });
         let defaults = SearchWeights::default();
         let w = request.weights;
         let seeds: Vec<NodeId> = request.seeds.iter().copied().map(NodeId).collect();
@@ -679,10 +763,14 @@ pub async fn search(
                 mentions: w.mentions.unwrap_or(defaults.mentions),
                 connectedness: w.connectedness.unwrap_or(defaults.connectedness),
             },
-            // The Surfaces carry no Episode hits yet (#419), so they ask
-            // for none.
-            episode_limit: 0,
-            conversation: None,
+            episode_limit: episode_limit as i32,
+            conversation: conversation.as_ref().map(|(only, c)| {
+                if *only {
+                    ConversationFilter::Only(c)
+                } else {
+                    ConversationFilter::AllBut(c)
+                }
+            }),
         };
         let results = caller
             .search(request.tenant.map(TenantId), &query, limit as i32)
@@ -722,6 +810,25 @@ pub async fn search(
                     neighbourhood: r.neighbourhood.map(branch),
                     mentions: signal(r.mentions),
                     connectedness: signal(r.connectedness),
+                })
+                .collect(),
+            episodes: results
+                .episodes
+                .into_iter()
+                .map(|e| EpisodeHitView {
+                    episode: e.episode.0,
+                    scope: e.scope.to_string(),
+                    speaker: e.speaker,
+                    reference_time: e.reference_time.to_string(),
+                    evidence: e.evidence,
+                    passage: PassageView {
+                        ordinal: e.passage.ordinal,
+                        starts_at: e.passage.starts_at,
+                        content: e.passage.content,
+                    },
+                    score: e.score,
+                    rank: e.rank,
+                    full_text: e.full_text.map(branch),
                 })
                 .collect(),
         })
