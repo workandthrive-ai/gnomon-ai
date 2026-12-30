@@ -298,8 +298,9 @@ const SEARCH_DESCRIPTION: &str = "Returns the Versions of Nodes and Edges, the S
     the Communities that match a text, best first, with each one's ID, Scope and score but not \
     its properties: read a Version's properties with `get_as_of`. In a list of their own it \
     returns the Episodes whose words match, what was said, each with its Speaker, Reference \
-    time, whether it is evidence and the passage of it that matched best. It searches as of `valid_at` \
-    and `known_at`, each now when left out, and only what the signed-in caller may read.";
+    time, whether it is evidence and the passage of it that matched best. It searches as of \
+    `valid_at` and `known_at`, each now when left out, except that `valid_at` does not apply to \
+    an Episode, and only what the signed-in caller may read.";
 
 const GET_AS_OF_DESCRIPTION: &str = "Returns one Episode, Node or Edge as it stood at an As-of \
     read: an Episode with its content and Reference time, or the Version of a Node or an Edge \
