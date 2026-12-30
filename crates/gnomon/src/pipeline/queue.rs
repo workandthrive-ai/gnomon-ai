@@ -22,7 +22,8 @@
 //! Nothing here starts a task. [`Pipeline::work`] is a loop around
 //! `run_queue` that a consumer runs on a task of its own for one caller, and
 //! stops claiming once its [`Stop`] is set. [`Pipeline::work_due`], which the
-//! server runs, finds the pairs with due work itself.
+//! server runs, and [`Pipeline::run_due`], one bounded call, find the pairs
+//! with due work themselves.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,20 +306,21 @@ impl Pipeline {
         Ok(report)
     }
 
-    /// One stage or one `maintain` run of the caller's Scope in `tenant`,
-    /// which has no deadline but its own and, once `stop` is set, the grace
-    /// period. It claims nothing when `stop` is set before the claim.
+    /// One stage or one `maintain` run of the caller's Scope in `tenant`. It
+    /// has its own deadline, and the grace period once `ends` passes or `stop`
+    /// is set. It claims nothing when `stop` is set before the claim.
     pub(super) async fn run_one(
         &self,
         caller: &Caller<'_>,
         tenant: TenantId,
+        ends: Option<Instant>,
         stop: &Stop,
     ) -> Result<QueueReport, PipelineError> {
         let (tenant, share) = self.bind(caller, Some(tenant)).await?;
         self.schedule(caller, tenant).await?;
         let mut report = QueueReport::new();
         if !stop.is_stopped() {
-            report.record(&self.run_unit(caller, tenant, share, None, stop).await?);
+            report.record(&self.run_unit(caller, tenant, share, ends, stop).await?);
         }
         Ok(report)
     }

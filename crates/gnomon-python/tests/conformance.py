@@ -88,13 +88,13 @@ def claims(tenant: str, scopes: list[str]) -> dict:
     }
 
 
-def call(caller: gnomon.Caller, operation: str, request: dict, use_async: bool) -> dict:
+def call(caller: gnomon.Caller | gnomon.Client, operation: str, request: dict, use_async: bool) -> dict:
     """Sends one operation and returns its body, or raises a GnomonError.
 
     The async form runs in its own event loop for each call, so the sync form
     never runs inside a loop, which it refuses.
     """
-    if operation not in gnomon.OPERATIONS:
+    if operation not in gnomon.OPERATIONS and operation != "run_due":
         raise AssertionError(f"the Python runner has no operation {operation}")
     if use_async:
         async def awaited() -> dict:
@@ -114,17 +114,22 @@ def run_case(client: gnomon.Client, case: dict, tenant: str, use_async: bool) ->
     for i, step in enumerate(case["steps"], 1):
         where = f"{case['name']}: step {i} ({step['operation']}) on Python"
         ran = {"surfaces": ["python"], "setup": False}
-        caller = worker if step["operation"] in QUEUE_OPERATIONS else user
+        if step["operation"] == "run_due":
+            caller = client
+        else:
+            caller = worker if step["operation"] in QUEUE_OPERATIONS else user
         request = substitute(step["input"], bound)
         expect = step["expect"]
         try:
             body = call(caller, step["operation"], request, use_async)
-        except gnomon.GnomonError as e:
+        except (gnomon.GnomonError, TypeError) as e:
+            # A keyword the request does not have is refused by Python.
+            code = "invalid_request" if isinstance(e, TypeError) else e.code
             if "error" not in expect:
-                raise AssertionError(f"{where}: expected a result, got the error {e.code}") from e
-            if expect["error"] != e.code:
+                raise AssertionError(f"{where}: expected a result, got the error {code}") from e
+            if expect["error"] != code:
                 raise AssertionError(
-                    f"{where}: expected the error {expect['error']}, got {e.code}"
+                    f"{where}: expected the error {expect['error']}, got {code}"
                 ) from e
             report.append(ran)
             continue

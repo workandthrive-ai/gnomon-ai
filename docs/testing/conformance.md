@@ -148,6 +148,15 @@ A case may list `grants`: `erasure` and `kind_registration`. The runner grants E
 functions to `authenticated`, the role every user call runs as, before the case runs, as a
 deployment would (ADR-0009). A case without them checks that those calls fail with `forbidden`.
 
+## Binding cases
+
+`crates/gnomon-conformance/cases/bindings/` holds the cases for `run_due` (#429), the call only the
+bindings make. The Python and Node runners replay them and send a `run_due` step to the client
+itself. Their Rust drivers run each on a multi-tenant database where a second Tenant has queued work
+(`crates/gnomon/tests/support/binding_cases.rs`), and then check that every stage of both Tenants
+succeeded and that each write of a stage record was made under claims naming its Tenant and Scope
+alone.
+
 ## Token cases
 
 `crates/gnomon-conformance/cases/tokens/` holds the cases for a surface that verifies a JWT: an

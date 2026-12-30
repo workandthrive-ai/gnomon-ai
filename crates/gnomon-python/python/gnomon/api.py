@@ -833,6 +833,51 @@ class RetractedView(TypedDict):
     recorded_by: NotRequired[str | None]
 
 
+class RunDueRequest(TypedDict):
+    """
+    Finds the Tenant and Scope pairs with due work and runs their stages and
+    `maintain` requests, in turn, until the deadline passes, the stage limit
+    is reached or no pair is left.
+    """
+    # How long the call may claim new stages, in milliseconds. Left out, it
+    # is 25000; at most 120000. A stage running when it passes gets the
+    # `pipeline.queue_grace` setting to finish: unless set, 0 in a binding.
+    deadline_ms: NotRequired[int | None]
+    # The most stages and `maintain` runs to make. Left out, it is 100; at
+    # most 1000.
+    max_stages: NotRequired[int | None]
+    # Runs the work of this Tenant alone. Left out, it is every Tenant's.
+    tenant: NotRequired[str | None]
+
+
+class RunDueResponse(TypedDict):
+    """What a `run_due` call did."""
+    # The stages and `maintain` runs it gave up on at the deadline, and a
+    # claim that had not answered by then. Another call claims them when
+    # their lease ends.
+    abandoned: int
+    # The pairs whose claim or stage ended in an error. Each error was
+    # logged, and the other pairs still ran.
+    errors: int
+    # Of those, how many failed for the last time.
+    failed: int
+    # The `maintain` runs it made.
+    maintained: int
+    # Of those, how many failed and are due again after a backoff.
+    retried: int
+    # The stages it ran to the end of an attempt.
+    stages: int
+    # Why the call returned.
+    stopped: QueueStopView
+    # Of those, how many committed.
+    succeeded: int
+    # Whether work remains: a pair still had due work when the call
+    # returned, or the call abandoned a stage or `errors` is not 0. It is
+    # true too when the call could not find out, as when its deadline
+    # passed. A stage waiting for a retry is not due, and is not counted.
+    work_left: bool
+
+
 class RunQueueRequest(TypedDict):
     """
     Claims due stage records, and `maintain` requests when none is due, in

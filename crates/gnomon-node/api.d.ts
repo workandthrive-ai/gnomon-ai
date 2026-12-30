@@ -1324,6 +1324,77 @@ export interface RetractedView {
 }
 
 /**
+ * Finds the Tenant and Scope pairs with due work and runs their stages and
+ * `maintain` requests, in turn, until the deadline passes, the stage limit
+ * is reached or no pair is left.
+ */
+export interface RunDueRequest {
+  /**
+   * How long the call may claim new stages, in milliseconds. Left out, it
+   * is 25000; at most 120000. A stage running when it passes gets the
+   * `pipeline.queue_grace` setting to finish: unless set, 0 in a binding.
+   */
+  deadline_ms?: number | null
+  /**
+   * The most stages and `maintain` runs to make. Left out, it is 100; at
+   * most 1000.
+   */
+  max_stages?: number | null
+  /**
+   * Runs the work of this Tenant alone. Left out, it is every Tenant's.
+   */
+  tenant?: string | null
+}
+
+/**
+ * What a `run_due` call did.
+ */
+export interface RunDueResponse {
+  /**
+   * The stages and `maintain` runs it gave up on at the deadline, and a
+   * claim that had not answered by then. Another call claims them when
+   * their lease ends.
+   */
+  abandoned: number
+  /**
+   * The pairs whose claim or stage ended in an error. Each error was
+   * logged, and the other pairs still ran.
+   */
+  errors: number
+  /**
+   * Of those, how many failed for the last time.
+   */
+  failed: number
+  /**
+   * The `maintain` runs it made.
+   */
+  maintained: number
+  /**
+   * Of those, how many failed and are due again after a backoff.
+   */
+  retried: number
+  /**
+   * The stages it ran to the end of an attempt.
+   */
+  stages: number
+  /**
+   * Why the call returned.
+   */
+  stopped: QueueStopView
+  /**
+   * Of those, how many committed.
+   */
+  succeeded: number
+  /**
+   * Whether work remains: a pair still had due work when the call
+   * returned, or the call abandoned a stage or `errors` is not 0. It is
+   * true too when the call could not find out, as when its deadline
+   * passed. A stage waiting for a retry is not due, and is not counted.
+   */
+  work_left: boolean
+}
+
+/**
  * Claims due stage records, and `maintain` requests when none is due, in
  * the caller's writable Scopes, and runs them until the deadline passes,
  * the stage limit is reached or nothing is due.

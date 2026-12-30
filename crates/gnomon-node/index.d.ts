@@ -6,7 +6,7 @@
 // scripts/api-types.js generates from the server's OpenAPI document, so they
 // follow the Rust types. Run `npm run types` after a change to one.
 
-import type { ErrorCode, Json, Operations } from './api'
+import type { ErrorCode, Json, Operations, RunDueRequest, RunDueResponse } from './api'
 
 export * from './api'
 
@@ -177,6 +177,14 @@ export declare class Client {
    * environment alone; `GNOMON_*` variables are laid over it.
    */
   constructor(config?: string | { [key: string]: Json } | null, options?: ClientOptions)
+  /**
+   * Finds the Tenant and Scope pairs with due work and runs their stages, in
+   * turn, until no pair is left, `deadline_ms` passes or `max_stages` have
+   * run. It needs no list of Scopes, and acts on each pair as its worker
+   * alone. Call it from your own schedule when you run no server, and again
+   * while `work_left` is true.
+   */
+  runDue(request?: RunDueRequest): Promise<RunDueResponse>
   /** A caller that runs each call as the user the verified claims name. */
   asUser(claims: { [key: string]: Json }): Caller
   /**

@@ -59,7 +59,7 @@ Each call is a method of a `Caller` that returns a Promise.
 
 - The Pipeline calls: `addEpisode`, `maintain` and `context`. `addEpisode` waits for its stages unless the request says `wait: false`.
 - The Store calls beside them: `getAsOf`, `traverse`, `search`, `citations`, `listNodeEpisodes`, `retractEpisode`, the Erasure calls, Kind registration, and `kindSchemas` for generating your own types from the Kinds.
-- The queue: `client.asWorker(tenant, scope)` gives a caller for `runQueue` and `countDue`.
+- The queue: `client.runDue()` finds the Scopes with due work and runs them, within a deadline and a stage limit. `client.asWorker(tenant, scope)` gives a caller for `runQueue` and `countDue` on one Scope.
 
 A request is the matching HTTP request body, with the same snake_case keys, and the result is the response body. `OPERATIONS` maps each method to its operation. A failed call throws a `GnomonError` whose `code` is the stable error code. Its `message` is a public detail that is safe to show to your own users: for the codes `database`, `invalid_connection`, `forbidden` and `conflict` it is a fixed text, and the full text, which can name a host, a table or a value from a request, is on `private_detail` for you to log. Only the server's Surfaces raise `unauthenticated` and `rate_limited`, so this binding never throws them.
 
@@ -72,7 +72,7 @@ Read the [consumer guide](https://github.com/workandthrive-ai/gnomon-ai/blob/mai
 - which hosts run this package and which need the gnomon server, such as Cloudflare Workers and Supabase Edge Functions;
 - verifying the token before `asUser`, because gnomon trusts the claims it is given, with a Supabase Auth example, and keeping the Tenant in `app_metadata`, never in `user_metadata`;
 - the deadlines that bound each call, since a Promise cannot be cancelled;
-- running the queue with `runQueue` when you pass `wait: false`, the pool settings, and the grants Erasure and Kind registration need.
+- running the queue with `runDue` when you pass `wait: false`, the pool settings, and the grants Erasure and Kind registration need.
 
 ## Licence
 

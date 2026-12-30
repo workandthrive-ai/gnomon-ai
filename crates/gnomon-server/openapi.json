@@ -3853,5 +3853,127 @@
     {
       "bearer": []
     }
-  ]
+  ],
+  "x-gnomon-binding-schemas": {
+    "QueueStopView": {
+      "description": "Why `run_queue` returned.",
+      "oneOf": [
+        {
+          "const": "empty",
+          "description": "Nothing was due.",
+          "type": "string"
+        },
+        {
+          "const": "deadline",
+          "description": "The deadline passed.",
+          "type": "string"
+        },
+        {
+          "const": "stage_limit",
+          "description": "The call ran as many stages as it was allowed.",
+          "type": "string"
+        }
+      ]
+    },
+    "RunDueRequest": {
+      "additionalProperties": false,
+      "description": "Finds the Tenant and Scope pairs with due work and runs their stages and\n`maintain` requests, in turn, until the deadline passes, the stage limit\nis reached or no pair is left.",
+      "properties": {
+        "deadline_ms": {
+          "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\n`pipeline.queue_grace` setting to finish: unless set, 0 in a binding.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_stages": {
+          "description": "The most stages and `maintain` runs to make. Left out, it is 100; at\nmost 1000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tenant": {
+          "description": "Runs the work of this Tenant alone. Left out, it is every Tenant's.",
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunDueResponse": {
+      "description": "What a `run_due` call did.",
+      "properties": {
+        "abandoned": {
+          "description": "The stages and `maintain` runs it gave up on at the deadline, and a\nclaim that had not answered by then. Another call claims them when\ntheir lease ends.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "description": "The pairs whose claim or stage ended in an error. Each error was\nlogged, and the other pairs still ran.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Of those, how many failed for the last time.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maintained": {
+          "description": "The `maintain` runs it made.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retried": {
+          "description": "Of those, how many failed and are due again after a backoff.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stages": {
+          "description": "The stages it ran to the end of an attempt.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "$ref": "#/components/schemas/QueueStopView",
+          "description": "Why the call returned."
+        },
+        "succeeded": {
+          "description": "Of those, how many committed.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "work_left": {
+          "description": "Whether work remains: a pair still had due work when the call\nreturned, or the call abandoned a stage or `errors` is not 0. It is\ntrue too when the call could not find out, as when its deadline\npassed. A stage waiting for a retry is not due, and is not counted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stages",
+        "succeeded",
+        "retried",
+        "failed",
+        "maintained",
+        "abandoned",
+        "errors",
+        "work_left",
+        "stopped"
+      ],
+      "type": "object"
+    }
+  }
 }

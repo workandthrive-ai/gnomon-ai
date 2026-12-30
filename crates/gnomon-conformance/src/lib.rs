@@ -103,6 +103,16 @@
 //! or is on [`CODES_WITHOUT_A_CASE`] with its reason. `tests/error_codes.rs`
 //! fails on a code that is neither, and on a listed code that a case asserts.
 //!
+//! # Binding cases
+//!
+//! `cases/bindings/` holds the cases for `run_due`, the call only the
+//! bindings make: no Operation, so no other surface runs them. Their runners
+//! read [`bindings_dir`] beside `cases/`, and send a `run_due` step to the
+//! client itself, which takes no caller. The Rust driver of each binding runs
+//! them on a multi-tenant database where another Tenant has queued work, and
+//! checks that the call ran that work too, and that each stage record was
+//! written under claims that name its Tenant and Scope alone.
+//!
 //! # Token cases
 //!
 //! `cases/tokens/` holds the cases for a surface that verifies a JWT: the
@@ -432,6 +442,11 @@ pub trait Surface {
 /// The directory of this crate's cases.
 pub fn cases_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("cases")
+}
+
+/// The directory of the cases only the bindings run.
+pub fn bindings_dir() -> std::path::PathBuf {
+    cases_dir().join("bindings")
 }
 
 /// The directory of the token cases, for a surface that verifies a JWT.

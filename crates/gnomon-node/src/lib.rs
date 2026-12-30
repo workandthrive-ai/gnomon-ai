@@ -23,9 +23,9 @@ use gnomon::api::{self, ApiError, ErrorCode, Surface};
 use gnomon::callback::{
     Callback, CallbackError, CallbackFuture, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
 };
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, WorkerConfig, process_env};
 use gnomon::model::RefusalWords;
-use gnomon::pipeline::{Callbacks, Pipeline, Roles};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles, Turns};
 use gnomon::{Scope, Store, TenantId, Tls};
 use napi::bindgen_prelude::{Promise, block_on};
 use napi::threadsafe_function::ThreadsafeFunction;
@@ -195,6 +195,9 @@ fn callbacks(options: &mut ClientOptions) -> std::result::Result<Callbacks, Erro
 struct Inner {
     store: Store,
     pipeline: Pipeline,
+    /// Where `run_due`'s turn over the Tenants and Scopes has got to, kept
+    /// between calls.
+    turns: Turns,
 }
 
 /// The configuration, from a file path, an object or the environment alone,
@@ -276,8 +279,24 @@ impl Client {
         let store = block_on(Store::connect(&url, &connect))
             .map_err(|e| gnomon_error(&ApiError::Store(e)))?;
         Ok(Client {
-            inner: Arc::new(Inner { store, pipeline }),
+            inner: Arc::new(Inner {
+                store,
+                pipeline,
+                turns: Turns::new(WorkerConfig::default()),
+            }),
         })
+    }
+
+    /// Finds the Tenant and Scope pairs with due work and runs them in turn,
+    /// within the bounds `request` names. It settles as a `Caller`'s `call`
+    /// does.
+    #[napi(
+        ts_return_type = "Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>"
+    )]
+    pub async fn run_due(&self, request: Value) -> Result<Value> {
+        let inner = &self.inner;
+        let ran = api::run_due(&inner.pipeline, &inner.store, &inner.turns, request).await;
+        Ok(settled(ran))
     }
 
     /// A caller that runs each call as the user `claims` names, under
@@ -335,6 +354,18 @@ pub struct Caller {
     who: Who,
 }
 
+/// A call's outcome as `index.js` reads it.
+fn settled(outcome: std::result::Result<Value, ApiError>) -> Value {
+    match outcome {
+        Ok(body) => json!({ "ok": body }),
+        Err(e) => json!({
+            "error": e.code().as_str(),
+            "message": e.public_detail(),
+            "privateDetail": e.to_string(),
+        }),
+    }
+}
+
 /// Runs one operation on the Store and the Pipeline.
 async fn execute(
     inner: &Inner,
@@ -369,14 +400,8 @@ impl Caller {
         ts_return_type = "Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>"
     )]
     pub async fn call(&self, operation: String, request: Value) -> Result<Value> {
-        let outcome = execute(&self.inner, &self.who, &operation, request).await;
-        Ok(match outcome {
-            Ok(body) => json!({ "ok": body }),
-            Err(e) => json!({
-                "error": e.code().as_str(),
-                "message": e.public_detail(),
-                "privateDetail": e.to_string(),
-            }),
-        })
+        Ok(settled(
+            execute(&self.inner, &self.who, &operation, request).await,
+        ))
     }
 }

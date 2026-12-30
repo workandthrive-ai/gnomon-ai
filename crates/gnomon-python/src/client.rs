@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gnomon::api::{self, ApiError, Surface};
 use gnomon::callback::{DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH};
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
-use gnomon::pipeline::{Callbacks, Pipeline, Roles};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, WorkerConfig, process_env};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles, Turns};
 use gnomon::{Scope, Store, TenantId};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::PyStaticExpr;
@@ -31,6 +31,9 @@ use crate::runtime;
 struct Inner {
     store: Store,
     pipeline: Pipeline,
+    /// Where `run_due`'s turn over the Tenants and Scopes has got to, kept
+    /// between calls.
+    turns: Turns,
     /// Whether a role is a Python function, whose coroutines a sync call
     /// needs an event loop for.
     callbacks: bool,
@@ -178,9 +181,50 @@ impl Client {
             inner: Arc::new(Inner {
                 store,
                 pipeline,
+                turns: Turns::new(WorkerConfig::default()),
                 callbacks: any_callback,
             }),
         })
+    }
+
+    /// Finds the Tenant and Scope pairs with due work and runs their stages,
+    /// in turn, until no pair is left, `deadline_ms` passes or `max_stages`
+    /// have run. It needs no list of Scopes, and acts on each pair as its
+    /// worker alone. Call it from your own schedule when you run no server,
+    /// and again while `work_left` is true. `tenant` restricts it to one
+    /// Tenant's work. A stage still running at the deadline is treated as
+    /// `run_queue` treats it.
+    #[pyo3(signature = (*, tenant = None, deadline_ms = None, max_stages = None))]
+    fn run_due<'py>(
+        &self,
+        py: Python<'py>,
+        tenant: Option<Text<'py>>,
+        deadline_ms: Option<Count<'py>>,
+        max_stages: Option<Count<'py>>,
+    ) -> PyResult<Awaitable<'py, hints::RunDueResponse>> {
+        let body = request(&[
+            ("tenant", tenant.as_ref().map(|a| &a.0)),
+            ("deadline_ms", deadline_ms.as_ref().map(|a| &a.0)),
+            ("max_stages", max_stages.as_ref().map(|a| &a.0)),
+        ])?;
+        start(py, run_due(self.inner.clone(), body)).map(Awaitable::new)
+    }
+
+    /// The sync form of `run_due`, for a plain script.
+    #[pyo3(signature = (*, tenant = None, deadline_ms = None, max_stages = None))]
+    fn run_due_sync<'py>(
+        &self,
+        py: Python<'py>,
+        tenant: Option<Text<'py>>,
+        deadline_ms: Option<Count<'py>>,
+        max_stages: Option<Count<'py>>,
+    ) -> PyResult<Response<hints::RunDueResponse>> {
+        let body = request(&[
+            ("tenant", tenant.as_ref().map(|a| &a.0)),
+            ("deadline_ms", deadline_ms.as_ref().map(|a| &a.0)),
+            ("max_stages", max_stages.as_ref().map(|a| &a.0)),
+        ])?;
+        finish(py, self.inner.callbacks, run_due(self.inner.clone(), body)).map(Response::new)
     }
 
     /// A caller that runs each call as the user `claims` names, under
@@ -264,6 +308,11 @@ async fn execute(
     api::call(&inner.pipeline, &caller, operation, request).await
 }
 
+/// Runs one bounded call over the pairs with due work.
+async fn run_due(inner: Arc<Inner>, request: Value) -> Result<Value, ApiError> {
+    api::run_due(&inner.pipeline, &inner.store, &inner.turns, request).await
+}
+
 /// A request body from the arguments a method was given. An argument left
 /// out, or given as `None`, is left out of the body, so the request type's
 /// default applies.
@@ -279,21 +328,18 @@ fn request(fields: &[(&str, Option<&Bound<'_, PyAny>>)]) -> PyResult<Value> {
     Ok(Value::Object(body))
 }
 
-/// The awaitable of one operation. Dropping it, as cancelling the awaiting
+/// The awaitable of one call. Dropping it, as cancelling the awaiting
 /// task does, drops the Rust future, which stops its work.
-fn start<'py>(
-    py: Python<'py>,
-    caller: &Caller,
-    operation: &'static str,
-    request: Value,
-) -> PyResult<Bound<'py, PyAny>> {
-    let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
+fn start(
+    py: Python<'_>,
+    call: impl Future<Output = Result<Value, ApiError>> + Send + 'static,
+) -> PyResult<Bound<'_, PyAny>> {
     runtime::future_into_py(py, async move {
         call.await.map(Json).map_err(|e| to_py_err(&e))
     })
 }
 
-/// Runs one operation to its end on the binding's runtime, with the GIL
+/// Runs one call to its end on the binding's runtime, with the GIL
 /// released, for a plain script. It refuses to run in a thread that has a
 /// running event loop, because it would block the loop: use the async form
 /// there. When a role is a Python function, the call runs on an event loop
@@ -301,9 +347,8 @@ fn start<'py>(
 /// coroutines run.
 fn finish(
     py: Python<'_>,
-    caller: &Caller,
-    operation: &'static str,
-    request: Value,
+    callbacks: bool,
+    call: impl Future<Output = Result<Value, ApiError>> + Send + 'static,
 ) -> PyResult<Json> {
     if py
         .import("asyncio")?
@@ -314,8 +359,7 @@ fn finish(
             "a sync call would block the running event loop: await the async form instead",
         ));
     }
-    let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
-    if caller.inner.callbacks {
+    if callbacks {
         return runtime::run(py, async move {
             call.await.map(Json).map_err(|e| to_py_err(&e))
         });
@@ -357,7 +401,8 @@ macro_rules! operations {
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    start(py, self, $operation, body).map(Awaitable::new)
+                    let call = execute(self.inner.clone(), self.who.clone(), $operation, body);
+                    start(py, call).map(Awaitable::new)
                 }
 
                 #[doc = concat!("The sync form of `", stringify!($method), "`, for a plain script.")]
@@ -373,7 +418,8 @@ macro_rules! operations {
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    finish(py, self, $operation, body).map(Response::new)
+                    let call = execute(self.inner.clone(), self.who.clone(), $operation, body);
+                    finish(py, self.inner.callbacks, call).map(Response::new)
                 }
             )*
         }

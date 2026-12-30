@@ -16,7 +16,7 @@ gnomon is one Rust library with five ways in.
 
 The bindings and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
 
-- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`.
+- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`. The bindings add [`run_due`](#running-the-queue-with-no-server), which is no operation.
 - The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`), Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
 
 Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the bindings or HTTP, where your application sets them:
@@ -230,7 +230,7 @@ A stage that fails in a way that can pass with time, such as a network error, a 
 
 The retry limit ends a stage once it has had 34 attempts and was queued 24 hours ago or longer. An `add_episode` that waits, repeated with the same `episode_id`, takes attempts without a wait between them, so it can use up the 34 early. The stage is then still retried until the 24 hours have passed, and a retry set before then runs even when it falls due later. A stage whose worker stops on every attempt, for example because the process runs out of memory, reaches the limit too. The claim after that marks it failed, with `stage.abandoned` as its error code, and goes on to the next one. No attempt ran, so the `failed` count of `run_queue` does not include it. The Episode's stage record shows it.
 
-The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker. `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
+The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_due` on the client from a scheduled function or job ([below](#running-the-queue-with-no-server)), or run the server's worker. `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
 
 The server's worker needs no list of Scopes. It finds the Tenant and Scope pairs with due work and runs each as a worker of that pair alone. It runs `server.worker.concurrent_stages` stages at once, 4 by default, and hands each free place to the Tenants in turn, and within a Tenant to its Scopes in turn, so a busy Tenant does not hold back another. It looks for new pairs at most once a second. `server.worker.tenant` and `server.worker.scopes` restrict it, each on its own:
 
@@ -243,7 +243,19 @@ The server's worker needs no list of Scopes. It finds the Tenant and Scope pairs
 
 An earlier release's worker claimed nothing without `scopes`. To keep a process from claiming work, start it with `--no-worker`. MCP's `add_episode` returns without waiting when the server's own worker claims the Episode's Scope, which with no list is every Scope.
 
-With the Rust crate, `Store::due_pairs` lists the Tenant and Scope pairs with due work across all Tenants, so your job need not be given them. Run the queue for each pair on a worker caller of that pair. A Scope key can name a person, so do not log one. The bindings do not offer it yet.
+### Running the queue with no server
+
+An application with no server needs no list of its Scopes. `client.run_due()` in Python, or `client.runDue()` in Node, finds the Tenant and Scope pairs with due work and runs their stages and `maintain` requests one at a time, in the same turns as the server's worker. It acts on each pair as a worker of that pair alone. It is a call on the client, not on a caller, and neither the HTTP API nor MCP offers it. The database login it uses can find work in every Tenant, so call it from a job of your own and not on behalf of a user.
+
+One call ends when no pair is left, after `max_stages` stages and `maintain` runs (100 by default, at most 1000), or once `deadline_ms` passes (25000 by default, at most 120000). `tenant` restricts it to one Tenant. It returns what it ran, and `stopped` says which of the three ended it. `work_left` is true when a pair still has due work, when the call gave up on a stage at its deadline, when `errors` is not 0, or when the call could not find out, as when its deadline passed. Call again then, or on your next schedule. A stage waiting for a retry is not due and does not count. The call reads the pairs once, when it starts. `errors` counts the pairs whose claim or stage ended in an error: each is logged, and the other pairs still run.
+
+`queue_grace` applies to a stage still running at the deadline, as it does for [`run_queue`](#one-scope-at-a-time). It is 0 in a binding, so `run_due` returns by its deadline, also when the database does not answer.
+
+The client remembers where the turn stopped, so the next call on it goes on from there. A call with `tenant` does not move the turn between Tenants. A new process starts the turn again.
+
+With the Rust crate, `Pipeline::run_due` is the same call, and `Store::due_pairs` lists the pairs. A Scope key can name a person, so do not log one.
+
+### One Scope at a time
 
 `run_queue` claims due stages and runs them one after another until the queue is empty, `max_stages` have run, or `deadline_ms` passes. A stage still running at the deadline gets `[pipeline] queue_grace` seconds to finish. After that it is abandoned: its lease must end before another worker retries it, and the model calls it made are spent again.
 
@@ -394,7 +406,7 @@ Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Op
 - The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
 - When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
 - A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
-- The queue worker has no Operation span yet. The Store calls and model attempts of the stages it runs, and its `maintain` runs, have spans of their own, which have no parent, and an event it logs outside them is in the log only. The Store calls by which it looks for work and claims it have no span, whether or not they find any, so an idle worker exports none. A poll that fails logs `the queue call failed`. `run_queue` over the HTTP API polls the same way, so its Operation span has beneath it only the work it claimed.
+- The queue worker has no Operation span yet. The Store calls and model attempts of the stages it runs, and its `maintain` runs, have spans of their own, which have no parent, and an event it logs outside them is in the log only. The Store calls by which it looks for work and claims it have no span, whether or not they find any, so an idle worker exports none. A poll that fails logs `the queue call failed`. `run_queue` over the HTTP API polls the same way, so its Operation span has beneath it only the work it claimed. A binding's `run_due` is no Operation and has no span of its own.
 - `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the spans, the usage events and the [Erasure events](#erasure-events) are dropped from both. `RUST_LOG=info,gnomon::store=warn` drops only the Store spans.
 
 [Spans beneath an Operation](#spans-beneath-an-operation) show where a slow call spent its time.

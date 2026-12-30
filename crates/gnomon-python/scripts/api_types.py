@@ -2,7 +2,10 @@
 OpenAPI document that crates/gnomon-server builds from the same Rust types
 (ADR-0017). It is the Python twin of crates/gnomon-node/scripts/api-types.js.
 
-    python scripts/api_types.py [openapi.json [output]]
+    python scripts/api_types.py [openapi.json [output [--routes-only]]]
+
+--routes-only leaves out the types of the calls only the bindings make, as the
+HTTP client's generator does.
 
 With no output it writes python/gnomon/api.py. scripts/test-python.sh runs it
 into a temporary file and fails when api.py differs; `update-stubs` rewrites
@@ -242,7 +245,10 @@ def main() -> None:
     source = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT.parent / "gnomon-server" / "openapi.json"
     output = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "python" / "gnomon" / "api.py"
     document = json.loads(source.read_text())
-    schemas = document["components"]["schemas"]
+    # The routes' types, and those of the calls only the bindings make. The two
+    # share the types both name.
+    bindings = {} if sys.argv[3:] == ["--routes-only"] else document["x-gnomon-binding-schemas"]
+    schemas = bindings | document["components"]["schemas"]
     writer = Writer(schemas)
     for name in sorted(schemas):
         if name == "Problem":

@@ -8,7 +8,7 @@
 //! in at `crates/gnomon-server/openapi.json`, and a test fails when the types
 //! change without it.
 
-use gnomon::api::{ErrorCode, REGISTRY};
+use gnomon::api::{ErrorCode, REGISTRY, RunDueRequest, RunDueResponse};
 use gnomon::auth::Route;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -39,14 +39,28 @@ struct ProblemSchema {
     detail: String,
 }
 
+/// The extension that holds the types of the calls only the bindings make, so
+/// that their generators read every type from this one document. No route
+/// takes them, so they are not among the components.
+const BINDING_SCHEMAS: &str = "x-gnomon-binding-schemas";
+
+fn settings() -> SchemaSettings {
+    SchemaSettings::draft2020_12().with(|s| {
+        s.definitions_path = "/components/schemas".into();
+        s.meta_schema = None;
+    })
+}
+
+fn binding_schemas() -> Map<String, Value> {
+    let mut generator = settings().into_generator();
+    generator.subschema_for::<RunDueRequest>();
+    generator.subschema_for::<RunDueResponse>();
+    generator.take_definitions(true)
+}
+
 /// The document, as JSON.
 pub fn document() -> Value {
-    let mut generator = SchemaSettings::draft2020_12()
-        .with(|s| {
-            s.definitions_path = "/components/schemas".into();
-            s.meta_schema = None;
-        })
-        .into_generator();
+    let mut generator = settings().into_generator();
     let problem = generator.subschema_for::<ProblemSchema>();
     let mut paths = Map::new();
     for operation in REGISTRY {
@@ -96,6 +110,7 @@ pub fn document() -> Value {
         "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
         "security": [{"bearer": []}],
         "paths": paths,
+        BINDING_SCHEMAS: binding_schemas(),
         "components": {
             "schemas": schemas,
             "responses": {
