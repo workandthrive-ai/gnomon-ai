@@ -21,7 +21,7 @@ We chose this because a proxy cannot check a gnomon token, cannot know which ope
   - We chose this because the text of a `database`, `invalid_connection`, `forbidden` or `conflict` error can name a host, a table, a function, a policy or a quoted value.
   - The server logs the private part as the code and the SQLSTATE, and no text that could hold a value from a request. The Python and Node bindings use the public detail as an error's message and keep the full text on `private_detail`, for a consumer that logs it on purpose.
 - The listener runs hyper with a timer, so a client that sends no complete header within 30 seconds is closed. The 30 seconds is hyper's default, fixed in the code and not configurable. `axum::serve` gives hyper no timer, so the server runs its own accept loop to supply one.
-- Operations with no bound of their own end after `server.request_deadline_seconds`, 60 by default. `maintain` and `run_queue` keep their own deadlines. `add_episode` and the four Erasures have no request deadline, because `add_episode` with `wait` runs every stage inline and a large `erase_scope` would roll back each time. Bounding them is separate work.
+- Operations with no bound of their own end after `server.request_deadline_seconds`, 60 by default. `maintain` and `run_queue` keep their own deadlines. `add_episode` and the four Erasures take no `server.request_deadline_seconds`; the section below says what bounds each.
   - Each Operation's entry says which class it is in, and the type has no default, so an Operation cannot be added without a decision. A call over MCP or stdio takes the class of the Operation it runs.
   - The deadline is a `tokio::time::timeout` at the gate around every step the gate runs. Over HTTP and stdio that is token verification, the body read and the call, so it covers a hung JWKS fetch and a slow body as well as the Operation. Over MCP the guard and rmcp have done the first two before the gate starts, so the deadline covers the rate limiter, the Tenant check and the call. The 10-second fetch timeout bounds a JWKS fetch there, and a slow MCP body is the proxy's to stop.
   - A call the deadline ends answers `unavailable` (HTTP 503). Dropping the call closes the connection of a Store call that was in a transaction, so what it had not committed rolls back. A COMMIT already in flight when the deadline falls may still land, as it may when a connection is lost during a commit.
@@ -36,8 +36,22 @@ We chose this because a proxy cannot check a gnomon token, cannot know which ope
 - After a JWKS's cache time, a request whose `kid` the cached set holds is verified with the cached key at once, up to `MAX_STALE` past the cache time, and the refresh runs in a task of its own. An unknown `kid` and the first load still wait for a fetch, within the cooldown. The bindings never verify tokens, so ADR-0016's rule against background tasks does not reach this.
 - A worker loop that panics is logged at `error` with its Scope and, as for a handler, with the panic's location and not its message. ADR-0051 removes the Scope from this event, because a Scope can name a person. The server then shuts down as on SIGTERM, draining within its grace period, and exits non-zero, so the orchestrator restarts it. Readiness would not: a worker-only replica takes no traffic to stop.
 
+## The bounds of `add_episode` and the Erasures
+
+#533 decided these. The server does not yet apply the two `add_episode` deadlines: until it does, `add_episode` has no request deadline in either form.
+
+- `erase_episode`, `erase_node`, `erase_edge` and `erase_scope` have no time bound by default. An Erasure is one transaction (ADR-0003), so one that is rolled back keeps no progress, and any default limit would make some Scope too large to erase. An operator who wants a limit sets `[pool] long_statement_timeout` (ADR-0050), which bounds the statement and not the COMMIT.
+- A client or proxy that disconnects over HTTP still ends an Erasure, and what it had not committed rolls back. So the proxy's timeout bounds an Erasure over HTTP, and the README is to say so. An operator with a Scope too large for that timeout raises it, or erases through a binding.
+- An `add_episode` that waits ends after `server.add_episode_deadline_seconds`, 900 by default and at least 1. That is the three stages at the default `pipeline.stage_deadline` of 300 seconds each, so the deadline fires mainly on a stuck call, such as one polling for another holder's lease. A shorter default would cut healthy slow calls, and the model tokens of the interrupted stage would be spent for nothing. Startup does not compare the two settings, so a value below the stage deadline cuts stages off, and the README is to say so.
+- A call the deadline ends answers `unavailable` (HTTP 503), as any other deadline does. Committed stages stay. The interrupted stage stays leased, for up to 360 seconds at the default settings, before a worker or a retry can take it. A caller that sent no `episode_id` does not learn the Episode's ID, so its retry stores a second Episode. The docs are to tell a caller that waits to send an `episode_id`, and that a proxy timeout shorter than the deadline cuts the call first.
+- An `add_episode` that does not wait makes no model call and ends after `server.request_deadline_seconds`. One Operation therefore has two deadlines, chosen by whether the call waits.
+- MCP and stdio follow the same rules. Over MCP the deployment decides whether the call waits (ADR-0019), and so which deadline applies.
+
 ## Considered options
 
+- One default time limit for the Erasures, or a chunked and resumable `erase_scope`. A limit would make some Scope impossible to erase. ADR-0052 rejected chunking.
+- An Erasure that runs in a task of its own and finishes without its client. It would need its own accounting for the request cap and for shutdown.
+- A waiting `add_episode` that stops at its deadline and returns the `episode_id` with its unfinished stages. The Pipeline would have to stop a stage cleanly and release its lease without counting a failed attempt, for a deadline that should rarely fire. A disconnect and a shutdown already leave the stage leased.
 - No change in the server, and a proxy documented as mandatory for everything. A proxy cannot make the server check a token before it reads a 2 MiB body, cannot see a dead worker, and cannot tell an Erasure from a Search.
 - Everything in the server, so it is safe on an open port. It would duplicate the proxy's TLS and per-client limits, and the server would still need the proxy for TLS.
 - A true cap on connections, counted at accept and not on requests. It needs the listener to count open connections and a rule for one over the cap, such as closing it at accept. The listener's own accept loop exists to give hyper a timer, and it counts nothing. Idle connections are bounded by the header timer, and the rest is the proxy's.
@@ -47,7 +61,7 @@ We chose this because a proxy cannot check a gnomon token, cannot know which ope
 ## Consequences
 
 - An operator who exposes the server's port directly gets no TLS and no per-client limit. SECURITY.md counts a way past the gate as a vulnerability, and a volume attack a proxy should stop as not one.
-- A long `add_episode` or Erasure can still hold a slot in the cap and a pool connection until it ends. The Store's statement timeouts now bound the statement behind it (ADR-0050). A bounded Erasure is separate work.
+- A long Erasure can still hold a slot in the cap and a pool connection until it ends, and a waiting `add_episode` can hold a slot until its deadline. The Store's statement timeouts bound each ordinary statement behind a call (ADR-0050), and an Erasure's statement has no limit by default.
 - A request that holds a slot of the cap while it sends its body slowly can use slots up. A slow client spread over many connections is the proxy's to stop. A per-Tenant cap is separate work.
 - The server depends on `tower-http` for its catch-panic layer only.
 - No `tower-http` layer refuses at once over a cap, because tower's concurrency limit queues a request. So the cap is a small middleware.
