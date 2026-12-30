@@ -3,7 +3,8 @@
 //! shape of prototype 5 (`prototype/exact-search` tag), and the patch
 //! write limits of ADR-0007 (#84), on a small Store and on a large one. It
 //! also times Search and Resolution on the same shape with realistic word
-//! frequencies, and writes of long texts (#85). ADR-0020 gives it no
+//! frequencies, and writes of long texts (#85). It times Search over a data set
+//! with Episodes and a non-waiting `add_episode` (#684). ADR-0020 gives it no
 //! `criterion`: it asserts budgets within one run, and `scripts/perf-compare.py`
 //! compares the records of two runs (#139).
 //!
@@ -22,11 +23,15 @@
 
 mod support;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gnomon::embed::{EmbedFuture, Embedder, InputKind};
+use gnomon::model::{ModelClient, ModelFuture, ModelRequest, Models};
+use gnomon::pipeline::{AddEpisode, Ontology, Pipeline, StageReport};
 use gnomon::{
-    AsOf, KindOf, Mention, NewEpisode, NewKind, NewNode, Patch, ROOT_NODE_KIND, Scope,
-    SearchRequest, Store, TenantId, ValidTime,
+    AsOf, Conversation, ConversationFilter, KindOf, Mention, NewEpisode, NewKind, NewNode, Patch,
+    ROOT_NODE_KIND, Scope, SearchRequest, Store, TenantId, ValidTime,
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
@@ -57,6 +62,16 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
 /// Saves the plans of one fused Search of `class` in the record.
 async fn take_search_plans(
+    written: &mut perf::Written,
+    data: &Dataset,
+    class: &str,
+    request: &SearchRequest<'_>,
+) {
+    take_search_plans_as(written, data, class, request).await;
+}
+
+/// [`take_search_plans`] under a class name built at run time.
+async fn take_search_plans_as(
     written: &mut perf::Written,
     data: &Dataset,
     class: &str,
@@ -674,6 +689,449 @@ async fn search_with_word_frequencies_at_200k_meets_the_budget_for_rare_and_mid_
         WORD_BUDGETED_200K,
     )
     .await;
+}
+
+// ---- Episodes and Passages (#684) ----
+
+/// The visible rows of the small runs of the cases with Episodes, which show
+/// that they work and assert no budget.
+const SMALL_VISIBLE: usize = 4_000;
+
+/// The data set whose visible rows, about `visible_target` of them, are half
+/// Node Versions and half Passages.
+async fn episode_data(visible_target: usize) -> Dataset {
+    let texts = perf::texts_for_visible(visible_target / 2);
+    let data = Dataset::get(texts, Vocabulary::Episodes).await;
+    let rows = data.visible + data.passages;
+    println!(
+        "{} visible Node Versions and {} visible Passages",
+        data.visible, data.passages
+    );
+    assert!(
+        (rows as f64) >= visible_target as f64 * 0.95
+            && (rows as f64) <= visible_target as f64 * 1.05,
+        "{rows} visible rows is not about {visible_target}"
+    );
+    data
+}
+
+/// The Episodes a Search of the cases asks for, as many as its other results.
+const EPISODE_LIMIT: i32 = 10;
+
+/// The query classes of the Search case with Episodes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EpisodeClass {
+    /// A class of [`QueryClass`], over the words of the data set.
+    Words(QueryClass),
+    /// The word that one Episode in ten says and nothing else, so they all
+    /// tie and each is looked up.
+    Tied,
+}
+
+impl EpisodeClass {
+    const ALL: [EpisodeClass; 5] = [
+        EpisodeClass::Words(QueryClass::Rare),
+        EpisodeClass::Words(QueryClass::Mid),
+        EpisodeClass::Words(QueryClass::Common),
+        EpisodeClass::Words(QueryClass::Question),
+        EpisodeClass::Tied,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            EpisodeClass::Words(class) => class.name(),
+            EpisodeClass::Tied => "word of many short Episodes that tie",
+        }
+    }
+
+    fn query(self, words: &QueryWords, rng: &mut Rng) -> String {
+        match self {
+            EpisodeClass::Words(class) => class.query(words, rng),
+            EpisodeClass::Tied => perf::TIED_WORD.to_owned(),
+        }
+    }
+}
+
+/// Which Episodes a Search of the case with Episodes reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EpisodeRead {
+    Current,
+    /// What gnomon believed half way through the data set's recording.
+    KnownAt,
+    /// Those of the small Conversation alone, so few scored Episodes are
+    /// visible and each is looked up.
+    SmallConversation,
+}
+
+impl EpisodeRead {
+    fn name(self) -> &'static str {
+        match self {
+            EpisodeRead::Current => "current",
+            EpisodeRead::KnownAt => "known-at",
+            EpisodeRead::SmallConversation => "small Conversation",
+        }
+    }
+
+    /// The classes timed for this read. Few rare and mid words are in the ten
+    /// Episodes of the small Conversation, so it times the other two.
+    fn classes(self) -> &'static [EpisodeClass] {
+        match self {
+            EpisodeRead::Current | EpisodeRead::KnownAt => &EpisodeClass::ALL,
+            EpisodeRead::SmallConversation => &[
+                EpisodeClass::Words(QueryClass::Common),
+                EpisodeClass::Words(QueryClass::Question),
+            ],
+        }
+    }
+
+    fn request<'a>(
+        self,
+        text: &'a str,
+        embedding: &'a [f32],
+        small: &'a Conversation,
+    ) -> SearchRequest<'a> {
+        let as_of = match self {
+            EpisodeRead::KnownAt => AsOf::at(perf::valid_at(), perf::known_at()),
+            EpisodeRead::Current | EpisodeRead::SmallConversation => {
+                AsOf::current(perf::valid_at())
+            }
+        };
+        let mut request = SearchRequest::text(text, as_of).with_embedding(embedding);
+        request.episode_limit = EPISODE_LIMIT;
+        if self == EpisodeRead::SmallConversation {
+            request.conversation = Some(ConversationFilter::Only(small));
+        }
+        request
+    }
+}
+
+/// The fused Search over a data set with Episodes, about `visible_target`
+/// visible rows of which half are Passages (#684). A rare word, a mid word and
+/// a question have the budget of their size on every read. A query of one
+/// common word is recorded only, as in [`WORD_BUDGETED_50K`]. Episode Search
+/// alone is timed beside it, for the record.
+async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, assert: bool) {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let data = episode_data(visible_target).await;
+    let mut words = data.query_words().await;
+    data.keep_words_of_passages(&mut words).await;
+    let store = data.store().await;
+    let caller = data.worker(&store);
+    let branches = data.branches().await;
+    let centres = data.centres().await;
+    let tenant = data.tenant();
+    let small = Conversation::new(perf::SMALL_CONVERSATION);
+    let record = Record::start(case, &data.db).await;
+
+    let mut classes = vec![];
+    let mut searched = vec![];
+    let mut failures = vec![];
+    for read in [
+        EpisodeRead::Current,
+        EpisodeRead::KnownAt,
+        EpisodeRead::SmallConversation,
+    ] {
+        for &class in read.classes() {
+            let name = format!("{}, {}", read.name(), class.name());
+            let mut rng = Rng::new(WORD_SEED);
+            let queries: Vec<(String, Vec<f32>)> = (0..WORD_WARM_UP + WORD_SAMPLES)
+                .map(|_| {
+                    let text = class.query(&words, &mut rng);
+                    let (_, q) = data.query_for(&mut rng, &centres);
+                    (text, q)
+                })
+                .collect();
+            // A rare word may be in no Episode recorded by the known-at.
+            let finds_episodes =
+                !(read == EpisodeRead::KnownAt && class == EpisodeClass::Words(QueryClass::Rare));
+            let fused = Stats::of(
+                &time_calls(|i| {
+                    let (caller, small, (text, q)) = (&caller, &small, &queries[i]);
+                    async move {
+                        let request = read.request(text, q, small);
+                        let found = caller.search(tenant, &request, 10).await.unwrap();
+                        assert!(
+                            !found.results.is_empty(),
+                            "a search found nothing for {text:?}"
+                        );
+                        assert!(
+                            !finds_episodes || !found.episodes.is_empty(),
+                            "a search found no Episode for {text:?}"
+                        );
+                        if class == EpisodeClass::Tied {
+                            assert_eq!(found.episodes.len(), EPISODE_LIMIT as usize);
+                            assert!(
+                                found
+                                    .episodes
+                                    .iter()
+                                    .all(|e| e.passage.content == perf::TIED_WORD),
+                                "the Episodes that tie are not the best"
+                            );
+                        }
+                    }
+                })
+                .await,
+            );
+            let alone = Stats::of(
+                &time_calls(|i| {
+                    let (branches, (text, _)) = (&branches, &queries[i]);
+                    async move {
+                        let known_at = (read == EpisodeRead::KnownAt).then(perf::known_at);
+                        let conversation = (read == EpisodeRead::SmallConversation)
+                            .then_some(perf::SMALL_CONVERSATION);
+                        let found = branches
+                            .episodes(text, known_at, conversation, EPISODE_LIMIT)
+                            .await;
+                        assert!(
+                            !finds_episodes || found > 0,
+                            "Episode Search found nothing for {text:?}"
+                        );
+                    }
+                })
+                .await,
+            );
+            let asserted = matches!(
+                class,
+                EpisodeClass::Words(c) if c != QueryClass::Common
+            ) && read != EpisodeRead::SmallConversation
+                || (read == EpisodeRead::SmallConversation
+                    && class == EpisodeClass::Words(QueryClass::Question));
+            println!(
+                "{case}: {name}: fused Search p50 {:.1} ms, p95 {:.1} ms; Episode Search alone \
+                 p50 {:.1} ms, p95 {:.1} ms (budget {budget_ms} ms at p95, {})",
+                fused.p50,
+                fused.p95,
+                alone.p50,
+                alone.p95,
+                if asserted {
+                    "asserted"
+                } else {
+                    "recorded only"
+                }
+            );
+            if asserted && fused.p95 >= budget_ms {
+                failures.push(format!(
+                    "fused Search p95 {:.1} ms for {name} is over the {budget_ms} ms budget",
+                    fused.p95
+                ));
+            }
+            classes.push(json!({
+                "class": name,
+                "example_query": queries[0].0,
+                "fused_search": fused.to_json(),
+                "episode_search_alone": alone.to_json(),
+                "budget_p95_ms": budget_ms,
+                "budget_asserted": asserted,
+            }));
+            searched.push((read, name, queries[0].clone()));
+        }
+    }
+    let mut written = record.finish(json!({
+        "visible_rows": data.visible + data.passages,
+        "visible_node_versions": data.visible,
+        "visible_passages": data.passages,
+        "texts": data.texts,
+        "episode_limit": EPISODE_LIMIT,
+        "warm_up_discarded": WORD_WARM_UP,
+        "search": classes,
+    }));
+    // The plans of one call of each class, after the last timed call.
+    for (read, name, (text, q)) in &searched {
+        let request = read.request(text, q, &small);
+        take_search_plans_as(&mut written, &data, name, &request).await;
+    }
+    let loaded = written.load_flag;
+    assert!(
+        !assert || failures.is_empty(),
+        "{}{}",
+        failures.join("; "),
+        if loaded {
+            " (the machine was loaded: rerun when it is quieter)"
+        } else {
+            ""
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_with_episodes_at_50k_stays_under_100_ms_at_p95() {
+    episode_search_case("episodes_50k", 50_000, SEARCH_BUDGET_50K, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_with_episodes_at_200k_stays_under_250_ms_at_p95() {
+    episode_search_case("episodes_200k", 200_000, SEARCH_BUDGET_200K, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a small run of the Episode cases: run it with --ignored"]
+async fn small_run_of_search_with_episodes() {
+    episode_search_case("episodes_small", SMALL_VISIBLE, SEARCH_BUDGET_50K, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a small run of the Episode cases: run it with --ignored"]
+async fn small_run_the_data_set_with_episodes_holds_the_passages_the_store_writes() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let data = episode_data(SMALL_VISIBLE).await;
+    assert_eq!(data.passage_mismatches().await, perf::Mismatches::default());
+}
+
+// ---- a non-waiting add_episode (#684) ----
+
+/// The target of ADR-0036: `add_episode` with `wait: false` at p95 with
+/// 200,000 visible rows.
+const ADD_EPISODE_BUDGET: f64 = 100.0;
+
+/// Calls discarded before the timed ones, and timed, for each length of
+/// message.
+const ADD_WARM_UP: usize = 5;
+const ADD_SAMPLES: usize = 100;
+
+/// A model and an embedder that no call may reach.
+struct NoModel;
+
+impl ModelClient for NoModel {
+    fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
+        panic!("add_episode with wait: false called the model");
+    }
+}
+
+impl Embedder for NoModel {
+    fn max_batch(&self) -> usize {
+        100
+    }
+
+    fn embed<'a>(&'a self, _: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+        panic!("add_episode with wait: false called the embedder");
+    }
+}
+
+/// The lengths of message the case records: its name, and the fewest and
+/// most words. A message of 400 words is two Passages.
+const MESSAGES: [(&str, usize, usize); 2] = [("message", 5, 79), ("long message", 400, 400)];
+
+/// Times `add_episode` with `wait: false` as an adapter calls it, on a copy of
+/// the data set with Episodes of about `visible_target` visible rows.
+async fn add_episode_case(case: &str, visible_target: usize, assert: bool) {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let data = episode_data(visible_target).await;
+    let copy = data.copy().await;
+    let store = Store::connect(&copy.login_url(), &support::connect_options())
+        .await
+        .unwrap();
+    let caller = data.worker(&store);
+    let no_model = Arc::new(NoModel);
+    let pipeline = Pipeline::new(
+        Models::new(no_model.clone(), no_model.clone()),
+        Ontology {
+            node_kinds: vec![],
+            edge_kinds: vec![],
+        },
+    )
+    .with_embedder(no_model);
+    let record = Record::start(case, &data.db).await;
+
+    let mut rng = Rng::new(WORD_SEED);
+    let mut classes = vec![];
+    let mut failures = vec![];
+    for (class, fewest, most) in MESSAGES {
+        let requests: Vec<AddEpisode> = (0..ADD_WARM_UP + ADD_SAMPLES)
+            .map(|i| {
+                let words = fewest + rng.below(most - fewest + 1);
+                let content: Vec<String> = (0..words).map(|_| perf::zipf_word(&mut rng)).collect();
+                let mut request =
+                    AddEpisode::new(Scope::new(perf::SCOPE), content.join(" "), Timestamp::now());
+                request.tenant = Some(data.tenant());
+                request.speaker = Some(format!("s{}", i % 7));
+                request.conversation = Some(Conversation::new("perf added"));
+                request.wait = false;
+                request
+            })
+            .collect();
+        let mut times = vec![];
+        for (i, request) in requests.into_iter().enumerate() {
+            let started = Instant::now();
+            let added = pipeline.add_episode(&caller, request).await.unwrap();
+            let took = started.elapsed();
+            assert!(
+                !added.stages.is_empty()
+                    && added
+                        .stages
+                        .iter()
+                        .all(|s| s.report == StageReport::Pending),
+                "a call that does not wait queues its stages: {:?}",
+                added.stages
+            );
+            if i >= ADD_WARM_UP {
+                times.push(took);
+            }
+        }
+        let stats = Stats::of(&times);
+        println!(
+            "{case}: add_episode with wait: false, {class}: p50 {:.1} ms, p95 {:.1} ms, p99 \
+             {:.1} ms (budget {ADD_EPISODE_BUDGET} ms at p95)",
+            stats.p50, stats.p95, stats.p99
+        );
+        if stats.p95 >= ADD_EPISODE_BUDGET {
+            failures.push(format!(
+                "add_episode p95 {:.1} ms for a {class} is over the {ADD_EPISODE_BUDGET} ms budget",
+                stats.p95
+            ));
+        }
+        classes.push(json!({
+            "class": class,
+            "add_episode": stats.to_json(),
+            "budget_p95_ms": ADD_EPISODE_BUDGET,
+        }));
+    }
+    let written = record.finish(json!({
+        "visible_rows": data.visible + data.passages,
+        "warm_up_discarded": ADD_WARM_UP,
+        "add": classes,
+    }));
+
+    // Its words are searchable when the call returns (ADR-0036).
+    let marker = "addedlast";
+    let mut last = AddEpisode::new(Scope::new(perf::SCOPE), marker, Timestamp::now());
+    last.tenant = Some(data.tenant());
+    last.wait = false;
+    let added = pipeline.add_episode(&caller, last).await.unwrap();
+    let found = caller
+        .search(
+            data.tenant(),
+            &SearchRequest::text(marker, AsOf::current(perf::valid_at())),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        found.episodes.iter().map(|e| e.episode).collect::<Vec<_>>(),
+        [added.episode]
+    );
+
+    let loaded = written.load_flag;
+    assert!(
+        !assert || failures.is_empty(),
+        "{}{}",
+        failures.join("; "),
+        if loaded {
+            " (the machine was loaded: rerun when it is quieter)"
+        } else {
+            ""
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_episode_without_waiting_stays_under_100_ms_at_p95_with_episodes_at_200k() {
+    add_episode_case("add_episode_200k", 200_000, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a small run of the Episode cases: run it with --ignored"]
+async fn small_run_of_add_episode_without_waiting() {
+    add_episode_case("add_episode_small", SMALL_VISIBLE, false).await;
 }
 
 // ---- long texts (#85) ----

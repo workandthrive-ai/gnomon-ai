@@ -45,6 +45,10 @@ def words(rare_p95, budget=250.0, asserted=True):
             "resolution_full_text": [{"class": "rare name word", "resolve": stats(7, 9)}]}
 
 
+def added(p95, budget=100.0):
+    return {"add": [{"class": "message", "add_episode": stats(p95 / 2, p95), "budget_p95_ms": budget}]}
+
+
 def patch(small_p50=1.0, large_p50=1.2, small_limit=2.0, large_limit=3.0, ratio=1.2):
     return {"cells": [{"case": "bounded, 10", "small_store": {"patch": stats(small_p50, 5), "p50_limit_ms": small_limit},
                        "large_store": {"patch": stats(large_p50, 6), "p50_limit_ms": large_limit}, "p50_ratio": ratio}],
@@ -147,6 +151,17 @@ class Rules(unittest.TestCase):
         rows, _, notes = run([old], [record("fused_search_50k", fused(100, 500))])
         self.assertTrue(rows)
         self.assertTrue(any("predates the dataset_content" in n for n in notes))
+
+
+class Episodes(unittest.TestCase):
+    def test_an_add_episode_p95_at_its_budget_is_reported_and_20_percent_more_is_not_a_regression(self):
+        _, findings, _ = run([record("add_episode_200k", added(50))], [record("add_episode_200k", added(100))])
+        self.assertEqual([(f[0], f[4]) for f in findings], [("budget", "add.message")])
+
+    def test_each_case_with_episodes_reruns_its_stage(self):
+        findings = [("budget", case, "pgvector", "none", "x", "")
+                    for case in ("episodes_50k", "episodes_200k", "add_episode_200k")]
+        self.assertEqual(pc.stages_for(findings), [("episodes200k", "pgvector"), ("episodes50k", "pgvector")])
 
 
 class Coverage(unittest.TestCase):

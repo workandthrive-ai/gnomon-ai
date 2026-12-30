@@ -4,8 +4,8 @@
 # each image. See docs/testing/performance.md. Compare two runs' records with
 # scripts/perf-compare.py.
 #
-#   scripts/perf.sh [search|search50k|search200k|patch|capped|words|words50k|words200k|writes|all]
-#                                                                       (default: all)
+#   scripts/perf.sh [search|search50k|search200k|patch|capped|words|words50k|words200k|writes|
+#                    episodes|episodes50k|episodes200k|all]             (default: all)
 #
 # Containers are named gnomon-t21-<image> and gnomon-t21-4g-<image>, publish on
 # loopback with a port Docker picks, keep their data on disk in an anonymous
@@ -47,6 +47,10 @@ stage_limit_patch="${PERF_LIMIT_PATCH:-25m}"
 stage_limit_words_50k="${PERF_LIMIT_WORDS_50K:-30m}"
 stage_limit_words_200k="${PERF_LIMIT_WORDS_200K:-75m}"
 stage_limit_writes="${PERF_LIMIT_WRITES:-15m}"
+# The data sets with Episodes (#684) hold half the Node Versions of the others
+# at each size, and Episodes. The 200,000 stage also times add_episode on a copy.
+stage_limit_episodes_50k="${PERF_LIMIT_EPISODES_50K:-30m}"
+stage_limit_episodes_200k="${PERF_LIMIT_EPISODES_200K:-75m}"
 
 stage() { # <image> <prefix> <memory or ""> <postgres args> <time limit> <cargo test filters...>
   local image="$1" prefix="$2" memory="$3" args="$4" limit="$5"; shift 5
@@ -84,6 +88,14 @@ for image in $images; do
   esac
   case "$what" in
     words|writes|all) stage "$image" gnomon-t21 "" "$patch_args" "$stage_limit_writes" long_text_writes || status=1 ;;
+  esac
+  case "$what" in
+    episodes|episodes50k|all) stage "$image" gnomon-t21 "" "$uncapped_args" "$stage_limit_episodes_50k" with_episodes_at_50k || status=1 ;;
+  esac
+  # add_episode runs here too, after the data set is built, with autovacuum off:
+  # the plans its commit takes are then those of the statistics the build left.
+  case "$what" in
+    episodes|episodes200k|all) stage "$image" gnomon-t21 "" "$uncapped_args" "$stage_limit_episodes_200k" with_episodes_at_200k || status=1 ;;
   esac
 done
 docker ps -a --filter name=gnomon-t21 --format 'left over: {{.Names}} {{.Status}}'

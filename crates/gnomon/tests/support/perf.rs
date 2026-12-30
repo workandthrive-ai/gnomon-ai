@@ -538,6 +538,35 @@ impl Branches {
         found
     }
 
+    /// How many Episodes Episode Search finds, at the current belief or at
+    /// `known_at`, of every Conversation or of `conversation` alone.
+    pub async fn episodes(
+        &self,
+        text: &str,
+        known_at: Option<jiff::Timestamp>,
+        conversation: Option<&str>,
+        limit: i32,
+    ) -> i64 {
+        self.begin().await;
+        let found = self
+            .client
+            .query_typed(
+                "select count(*) from gnomon.search_episodes($1, $2, $3, $4, null, 1, $5)",
+                &[
+                    (&self.tenant.0, Type::UUID),
+                    (&text, Type::TEXT),
+                    (&known_at, Type::TIMESTAMPTZ),
+                    (&conversation, Type::TEXT),
+                    (&limit, Type::INT4),
+                ],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        self.client.batch_execute("commit").await.unwrap();
+        found
+    }
+
     /// The IDs `function`, the full-text branch or the unpruned BM25 of
     /// `super::bm25`, returns for `text`, best first.
     pub async fn full_text_ids(&self, function: &str, text: &str, limit: i32) -> Vec<uuid::Uuid> {
@@ -623,6 +652,11 @@ pub enum Vocabulary {
     /// embedding on each Edge the data set holds, one from each Node, so
     /// Search has Edge texts to check (ADR-0057).
     Sentences,
+    /// The data of [`Vocabulary::Words`], and Episodes of the same words,
+    /// with their Passages (#684). Some are short and say the same, some are
+    /// long enough for two Passages, a few are retracted, and ten are in one
+    /// small Conversation.
+    Episodes,
 }
 
 /// A loaded data set, ready to search.
@@ -634,6 +668,38 @@ pub struct Dataset {
     /// Search over the Scope can reach.
     pub visible: i64,
     pub versions: i64,
+    /// Passages of the Episodes that are not retracted. With `visible`, the
+    /// visible rows of a data set of [`Vocabulary::Episodes`].
+    pub passages: i64,
+}
+
+/// The word of the short Episodes of [`Vocabulary::Episodes`] that all say
+/// the same: no other text holds it, so a Search for it ties all of them.
+pub const TIED_WORD: &str = "noted";
+
+/// The Conversation of [`Vocabulary::Episodes`] that ten Episodes are in.
+pub const SMALL_CONVERSATION: &str = "perf small";
+
+/// The Episodes of a data set of `texts` texts: about as many visible
+/// Passages as visible Node Versions, so a case's visible rows are half each.
+fn episodes_for(texts: usize) -> usize {
+    (texts as f64 * 0.54).round() as usize
+}
+
+/// How the Passages of a data set differ from what the Store writes for its
+/// Episodes. All zero in a data set that is right.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Mismatches {
+    /// Episodes whose Passages, joined in order, are not their content.
+    pub episodes: i64,
+    /// Passages whose length is not the sum of their token rows' counts.
+    pub passage_words: i64,
+    /// Words whose count of Passages is not that of the token rows.
+    pub token_frequencies: i64,
+    /// Scopes whose count of Passages or of their words is wrong.
+    pub scope_lengths: i64,
+    /// Count changes no commit applied.
+    pub unapplied: i64,
 }
 
 /// Visible rows are counted at this instant.
@@ -652,6 +718,12 @@ pub fn texts_for_visible(visible: usize) -> usize {
 /// too.
 pub fn texts_for_visible_with_sentences(visible: usize) -> usize {
     (visible as f64 / 1.207).round() as usize
+}
+
+/// The known-at instant of the cases with Episodes: half way through the 600
+/// days the data set's rows were recorded over.
+pub fn known_at() -> jiff::Timestamp {
+    super::erasure::at(2024, 10, 27)
 }
 
 /// A word of the Zipf vocabulary of [`Vocabulary::Words`], drawn as
@@ -691,6 +763,7 @@ fn dataset_name(texts: usize, vocabulary: Vocabulary) -> String {
         Vocabulary::Numbers => "",
         Vocabulary::Words => "words_",
         Vocabulary::Sentences => "sentences_",
+        Vocabulary::Episodes => "episodes_",
     };
     format!("gnomon_perf_{words}{texts}_{:016x}", h.finish())
 }
@@ -716,7 +789,9 @@ impl Dataset {
         }
         let db = server.admin(&name).await;
         let sources = match vocabulary {
-            Vocabulary::Numbers | Vocabulary::Words => "where node_id is not null",
+            Vocabulary::Numbers | Vocabulary::Words | Vocabulary::Episodes => {
+                "where node_id is not null"
+            }
             // Every Edge Version has a Sentence, so it is a text to find.
             Vocabulary::Sentences => "",
         };
@@ -732,7 +807,19 @@ impl Dataset {
             )
             .await
             .unwrap();
+        let passages = db
+            .query_typed(
+                "select count(*) from gnomon.passage p
+                 where not exists (select from gnomon.episode_retraction r
+                                   where r.tenant_id = p.tenant_id
+                                     and r.episode_id = p.episode_id)",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
         Dataset {
+            passages,
             db: name,
             texts,
             vocabulary,
@@ -758,6 +845,59 @@ impl Dataset {
     /// The caller the cases search as: a worker of the data set's Scope.
     pub fn worker<'s>(&self, store: &'s gnomon::Store) -> gnomon::Caller<'s> {
         store.as_worker(self.tenant(), gnomon::Scope::new(SCOPE), None)
+    }
+
+    /// Recounts the Passages from the Episodes and their token rows.
+    pub async fn passage_mismatches(&self) -> Mismatches {
+        let admin = Server::get().await.admin(&self.db).await;
+        let count = |sql: &'static str| {
+            let admin = &admin;
+            async move { admin.query_typed(sql, &[]).await.unwrap()[0].get::<_, i64>(0) }
+        };
+        Mismatches {
+            episodes: count(
+                "select count(*) from gnomon.episode e
+                 left join (select episode_id, string_agg(content, '' order by ordinal) as content
+                            from gnomon.passage group by episode_id) p on p.episode_id = e.id
+                 where p.content is distinct from e.content",
+            )
+            .await,
+            passage_words: count(
+                "select count(*) from gnomon.passage p
+                 left join (select episode_id, ordinal, sum(tf) as words
+                            from gnomon.passage_token group by episode_id, ordinal) t
+                   using (episode_id, ordinal)
+                 where p.words <> coalesce(t.words, 0)",
+            )
+            .await,
+            token_frequencies: count(
+                "select count(*)
+                 from (select tenant_id, scope, token, count(*) as versions
+                       from gnomon.passage_token group by tenant_id, scope, token) w
+                 full join (select tenant_id, scope, token, versions
+                            from gnomon.search_token_frequency where passage) g
+                   using (tenant_id, scope, token)
+                 where w.versions is distinct from g.versions",
+            )
+            .await,
+            scope_lengths: count(
+                "select count(*)
+                 from (select tenant_id, scope, count(*) as versions, sum(words) as words
+                       from gnomon.passage group by tenant_id, scope) w
+                 full join (select tenant_id, scope, versions, words
+                            from gnomon.search_scope_length where passage) g
+                   using (tenant_id, scope)
+                 where w.versions is distinct from g.versions or w.words is distinct from g.words",
+            )
+            .await,
+            unapplied: count("select count(*) from gnomon.search_count_delta").await,
+        }
+    }
+
+    /// A copy of the data set, for a case that writes to it, so the data set
+    /// stays as it was built. It is dropped with the value.
+    pub async fn copy(&self) -> TestDb {
+        TestDb::create(Server::get().await, Some(&self.db)).await
     }
 
     /// Creates unpruned BM25 (`super::bm25`) in the data set's database.
@@ -800,10 +940,31 @@ impl Dataset {
         (rng.below(self.texts).to_string(), q)
     }
 
-    /// The query words of a [`Vocabulary::Words`] data set, by how many
-    /// visible texts and current names hold them.
+    /// Leaves out of `words` the rare and mid words that no visible Passage
+    /// of a [`Vocabulary::Episodes`] data set holds, so a Search for one of
+    /// them finds Episodes.
+    pub async fn keep_words_of_passages(&self, words: &mut QueryWords) {
+        let admin = Server::get().await.admin(&self.db).await;
+        let held: std::collections::HashSet<String> = admin
+            .query_typed("select token from perf.passage_word_df", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        words.rare.retain(|w| held.contains(w));
+        words.mid.retain(|w| held.contains(w));
+        assert!(!words.rare.is_empty(), "no Passage holds a rare word");
+        assert!(!words.mid.is_empty(), "no Passage holds a mid word");
+    }
+
+    /// The query words of a data set with realistic word frequencies, by how
+    /// many visible texts and current names hold them.
     pub async fn query_words(&self) -> QueryWords {
-        assert_eq!(self.vocabulary, Vocabulary::Words);
+        assert!(matches!(
+            self.vocabulary,
+            Vocabulary::Words | Vocabulary::Episodes
+        ));
         let admin = Server::get().await.admin(&self.db).await;
         let words = |sql: String| {
             let admin = &admin;
@@ -916,12 +1077,12 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
                     Vocabulary::Numbers | Vocabulary::Sentences => {
                         json!({ "type": "object", "properties": {} })
                     }
-                    Vocabulary::Words => json!({ "type": "object",
+                    Vocabulary::Words | Vocabulary::Episodes => json!({ "type": "object",
                         "properties": { "text": { "type": "string" } } }),
                 },
                 search: match vocabulary {
                     Vocabulary::Numbers | Vocabulary::Sentences => vec![],
-                    Vocabulary::Words => vec!["text".into()],
+                    Vocabulary::Words | Vocabulary::Episodes => vec!["text".into()],
                 },
             })
             .await
@@ -955,14 +1116,18 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
             "jsonb_build_object('name', '{{scope}} text ' || v.text_id)",
             "",
         ),
-        Vocabulary::Words => (
+        Vocabulary::Words | Vocabulary::Episodes => (
             "jsonb_build_object('name', w.name, 'text', w.body)",
             " join perf.words w on w.id = v.text_id",
         ),
     };
     let sections: Vec<&str> = BUILDER_SQL
         .split("-- @@\n")
-        .filter(|s| vocabulary == Vocabulary::Words || !s.starts_with("-- words only\n"))
+        .filter(|s| {
+            matches!(vocabulary, Vocabulary::Words | Vocabulary::Episodes)
+                || !s.starts_with("-- words only\n")
+        })
+        .filter(|s| vocabulary == Vocabulary::Episodes || !s.starts_with("-- episodes only\n"))
         .filter(|s| vocabulary == Vocabulary::Sentences || !s.starts_with("-- sentences only\n"))
         .collect();
     let mut step = 0;
@@ -972,6 +1137,7 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
             .replace("{{words_join}}", words_join)
             .replace("{{ext}}", &super::quote_ident(&ext))
             .replace("{{texts}}", &texts.to_string())
+            .replace("{{episodes}}", &episodes_for(texts).to_string())
             .replace("{{tenant}}", &tenant.0.to_string())
             .replace("{{scope}}", SCOPE)
             .replace("{{valid_at}}", &valid_at().to_string())
@@ -982,6 +1148,8 @@ async fn build(texts: usize, vocabulary: Vocabulary, name: &str) {
             embeddings(&db, &sql, tenant).await;
         } else if sql.contains("@@sentences@@") {
             sentences(&db, &sql, tenant).await;
+        } else if sql.contains("@@episodes@@") {
+            episodes(&db, &sql, tenant, episodes_for(texts)).await;
         } else if sql.contains("@@index-search-text@@") {
             index_search_text(&db, tenant).await;
         } else {
@@ -1046,6 +1214,40 @@ async fn sentences(db: &TestDb, sql: &str, tenant: gnomon::TenantId) {
         tx.commit().await.unwrap();
     }
 }
+
+/// The Episodes, inserted with triggers on, so the Store's own trigger writes
+/// their Passages, words and counts. Each batch is one transaction under the
+/// claims of the Scope's worker, which the trigger's function and its policies
+/// need, and its commit applies the counts.
+async fn episodes(db: &TestDb, sql: &str, tenant: gnomon::TenantId, episodes: usize) {
+    let (_, insert) = sql.split_once("-- per batch\n").unwrap();
+    let claims = json!({ "role": "gnomon_worker",
+        "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": [SCOPE] } })
+    .to_string();
+    let mut admin = db.admin().await;
+    for after in (0..episodes).step_by(EPISODE_BATCH) {
+        let tx = admin.transaction().await.unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        tx.execute_typed(
+            insert,
+            &[
+                (&i32::try_from(after).unwrap(), Type::INT4),
+                (&i32::try_from(EPISODE_BATCH).unwrap(), Type::INT4),
+            ],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("insert Episodes after {after}: {e:?}"));
+        tx.commit().await.unwrap();
+    }
+}
+
+/// The Episodes one transaction of [`episodes`] inserts.
+const EPISODE_BATCH: usize = 10_000;
 
 /// The search texts and token rows, which the inserts with triggers off did
 /// not write, through the function the search index trigger calls, in chunks:
