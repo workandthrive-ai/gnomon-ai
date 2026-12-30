@@ -67,10 +67,11 @@
 
 ## Full-text Search's counts and the Sentences tests store
 
-Four trigger functions maintain the search tables, each a definer that no role may execute
+Five trigger functions maintain the search tables, each a definer that no role may execute
 (ADR-0009). `gnomon.index_changed_search_texts` writes the search texts and token rows. It reads
 each source under the caller's claims, so it refuses one those claims do not show rather than index
-nothing. `gnomon.record_search_count_delta` records what a change to the token rows does to the BM25
+nothing. `gnomon.index_episode_passages` writes an Episode's Passages and their words (ADR-0061).
+`gnomon.record_search_count_delta` records what a change to either token table does to the BM25
 counts, `gnomon.apply_search_count_delta` applies those records to the counts, and
 `gnomon.delete_unused_vector` deletes a full vector that nothing uses. Where a test inserts sources
 with triggers off, `support::vectors::index` then writes their search texts through

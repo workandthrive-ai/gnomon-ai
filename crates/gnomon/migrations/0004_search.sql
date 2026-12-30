@@ -115,8 +115,9 @@
 -- counts of their own, in the same three count tables, told apart by their
 -- `passage` column, so no Episode changes the ranking of another source.
 --
--- Who writes. Four trigger functions keep the search index, one for each job:
+-- Who writes. Five trigger functions keep the search index, one for each job:
 -- `gnomon.index_changed_search_texts` writes the search text and token rows,
+-- `gnomon.index_episode_passages` writes the Passages and their token rows,
 -- `gnomon.record_search_count_delta` records the count changes,
 -- `gnomon.apply_search_count_delta` applies them to the counts at commit, and
 -- `gnomon.delete_unused_vector` deletes the full vectors nothing uses. Each is
@@ -130,6 +131,7 @@
 --   A Version, Summary     its search text, token rows and, for a Version,
 --   or Community inserted  name rows, in its Tenant and Scope. One statement
 --                          indexes a whole batch.
+--   An Episode inserted    its Passages and their token rows.
 --   A Sentence stored      its Version's search text and token rows again,
 --                          with the Sentence. Those of a Sentence it replaces
 --                          are deleted first, with a full vector that only

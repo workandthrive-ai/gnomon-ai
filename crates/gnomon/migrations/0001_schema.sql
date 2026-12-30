@@ -1133,7 +1133,8 @@ alter table gnomon.stage_usage enable row level security;
 
 -- The BM25 counts of a Scope: how many search texts hold each word, and how
 -- many search texts with at least one word, and how many words, the Scope
--- holds. The `versions` columns count search texts of every source.
+-- holds. The `versions` columns count search texts of every source, or, in a
+-- row whose `passage` is true, Passages.
 create table gnomon.search_token_frequency (
   tenant_id uuid not null,
   scope text not null,

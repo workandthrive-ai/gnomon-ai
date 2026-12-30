@@ -12,7 +12,7 @@
   `gnomon.require_writable_scope`, as the four Erasures do, and the gap reads ask
   `gnomon.require_visible_scope`. Both refuse a Scope that is not known to be among the caller's,
   as with a JSON `null` in the claim, as they refuse an absent one (ADR-0024). The write functions
-  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the four
+  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the five
   search index trigger functions are owned by `gnomon_definer`. The four Erasures are definers owned by
   `gnomon_eraser` (#83). The function that finds due work is owned by `gnomon_scheduler`
   (ADR-0060). The four roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
@@ -108,11 +108,11 @@
   Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).
   `gnomon.delete_unused_vector`, `gnomon.apply_search_count_delta`,
-  `gnomon.record_search_count_delta` and `gnomon.index_changed_search_texts`, the four search index
-  trigger functions, one for each job, are definers owned by `gnomon_definer` that no role may
-  execute, so no caller attaches one to a table. The same test lists each trigger that calls a
-  function of `gnomon_definer`, with its table and the function of its job, and the caller roles
-  hold SELECT on the five tables and nothing else. The catalog test names the definer's two policies
+  `gnomon.record_search_count_delta`, `gnomon.index_changed_search_texts` and
+  `gnomon.index_episode_passages`, the five search index trigger functions, one for each job, are
+  definers owned by `gnomon_definer` that no role may execute, so no caller attaches one to a table.
+  The same test lists each trigger that calls a function of `gnomon_definer`, with its table and the
+  function of its job, and the caller roles hold SELECT on the seven tables and nothing else. The catalog test names the definer's two policies
   on the counts: it changes the counts only of a Scope whose changes its own transaction recorded,
   and records only its own transaction's changes, and every writer policy needs the Scope in both
   the allowed and the writable Scopes. The three commit-time cleanups that read their rows under the
