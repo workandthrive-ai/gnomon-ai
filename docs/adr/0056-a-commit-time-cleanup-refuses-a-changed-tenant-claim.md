@@ -16,6 +16,6 @@ A change of the Scope claim alone does not refuse. The policies these three func
 
 ## Consequences
 
-- The two invoker checks at commit, `write_of_retracted_episode_check` and `community_member_exclusive`, are unchanged. They guard against a concurrent write, not against a caller, and ADR-0024 already says that a commit check read under the caller's claims can be passed by changing them.
+- The two invoker checks at commit, `write_of_retracted_episode_check` and `community_member_exclusive`, are unchanged. They guard against a concurrent write, not against a caller. So is `retraction_of_written_episode_check` (ADR-0028, #695), which guards against a caller that runs the first of the two early, and not against one that changes its claims. ADR-0024 already says that a commit check read under the caller's claims can be passed by changing them.
 - A test lists the deferred triggers from the catalog. For each cleanup it changes the Tenant claim before commit and expects the refusal. A new commit-time cleanup that lacks the check fails that test.
 - ADR-0024 is unchanged: someone who holds the login role can still choose any Tenant.
