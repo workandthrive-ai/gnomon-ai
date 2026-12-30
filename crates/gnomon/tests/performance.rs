@@ -841,9 +841,17 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                     (text, q)
                 })
                 .collect();
-            // A rare word may be in no Episode recorded by the known-at.
-            let finds_episodes =
-                !(read == EpisodeRead::KnownAt && class == EpisodeClass::Words(QueryClass::Rare));
+            // A rare word may be in no Episode recorded by the known-at. At
+            // full size the cutoff drops a question's common words, and the
+            // small Conversation's ten Episodes may hold no other of its words.
+            let finds_episodes = !matches!(
+                (read, class),
+                (EpisodeRead::KnownAt, EpisodeClass::Words(QueryClass::Rare))
+                    | (
+                        EpisodeRead::SmallConversation,
+                        EpisodeClass::Words(QueryClass::Question)
+                    )
+            );
             let fused = Stats::of(
                 &time_calls(|i| {
                     let (caller, small, (text, q)) = (&caller, &small, &queries[i]);
