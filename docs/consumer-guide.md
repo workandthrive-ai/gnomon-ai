@@ -16,7 +16,7 @@ gnomon is one Rust library with five ways in.
 
 The bindings and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
 
-- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`.
+- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`. The bindings add [`run_due`](#running-the-queue-with-no-server), which is no operation.
 - The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`), Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
 
 Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the bindings or HTTP, where your application sets them:
@@ -247,9 +247,11 @@ An earlier release's worker claimed nothing without `scopes`. To keep a process 
 
 An application with no server needs no list of its Scopes. `client.run_due()` in Python, or `client.runDue()` in Node, finds the Tenant and Scope pairs with due work and runs their stages and `maintain` requests one at a time, in the same turns as the server's worker. It acts on each pair as a worker of that pair alone. It is a call on the client, not on a caller, and neither the HTTP API nor MCP offers it. The database login it uses can find work in every Tenant, so call it from a job of your own and not on behalf of a user.
 
-One call ends when no pair is left, after `max_stages` stages and `maintain` runs (100 by default, at most 1000), or once `deadline_ms` passes (25000 by default, at most 120000). `tenant` restricts it to one Tenant. It returns what it ran, and `stopped` says which of the three ended it. `work_left` is true when a pair still has due work, or when the call gave up on a stage at its deadline, so call again, then or on your next schedule. A stage waiting for a retry is not due and does not count. The call reads the pairs once, when it starts. `errors` counts the pairs whose claim or stage ended in an error: each is logged, and the other pairs still run.
+One call ends when no pair is left, after `max_stages` stages and `maintain` runs (100 by default, at most 1000), or once `deadline_ms` passes (25000 by default, at most 120000). `tenant` restricts it to one Tenant. It returns what it ran, and `stopped` says which of the three ended it. `work_left` is true when a pair still has due work, when the call gave up on a stage at its deadline, when `errors` is not 0, or when the call could not find out, as when its deadline passed. Call again then, or on your next schedule. A stage waiting for a retry is not due and does not count. The call reads the pairs once, when it starts. `errors` counts the pairs whose claim or stage ended in an error: each is logged, and the other pairs still run.
 
-The client remembers where the turn stopped, so the next call on it goes on from there. A new process starts the turn again.
+`queue_grace` applies to a stage still running at the deadline, as it does for [`run_queue`](#one-scope-at-a-time). It is 0 in a binding, so `run_due` returns by its deadline, also when the database does not answer.
+
+The client remembers where the turn stopped, so the next call on it goes on from there. A call with `tenant` does not move the turn between Tenants. A new process starts the turn again.
 
 With the Rust crate, `Pipeline::run_due` is the same call, and `Store::due_pairs` lists the pairs. A Scope key can name a person, so do not log one.
 
