@@ -50,7 +50,7 @@ The merge applies the rows of a Node or Edge in the order they were recorded. Wh
 - Let a taken bound hold again when its instant is stated again. It needs no record of when the bound lapsed. But a write to one Edge would then change another, and Retract Episode would read differently from an Erasure at later writes, which ADR-0007 rules out.
 - Have Retract Episode mark each bound that lapses. It reads the same as working it out, and it updates other Episodes' rows on every Retract Episode.
 - Work out every lapse from the log, with no record at all. An Erasure cannot then be told apart from a history with fewer sources. Episodes A and B state a date, another Edge takes it, A is retracted, C states it and B is erased. This must read as it does where A was erased, so the bound holds. A history with no B leaves the same rows and Retraction times, and there the bound has lapsed.
-- Keep taken bounds in a table of their own, so that no Contribution row is ever updated. This is the alternative to storing them on the row. Timing both on Postgres decides it.
+- Keep taken bounds in a table of their own, so that no Contribution row is ever updated. This is the alternative to storing them on the row. A prototype on Postgres timed writes the same either way (FINDINGS.md), so speed does not decide it.
 - Let a Kind's rule change, and recompute every Node and Edge of the Kind. It can be added later without a change to the rows.
 
 ## Consequences

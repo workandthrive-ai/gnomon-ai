@@ -1,6 +1,6 @@
 # Prototype: the merge as one pass over a log
 
-This is a throwaway branch. It asks whether the merge and Erasure rules (ADR-0007, ADR-0008, ADR-0055, ADR-0058) can be stated without suppliers, held groups and a rule recorded on each row. The code is `crates/gnomon-model/src/one_pass.rs`, compared with the reference model in `crates/gnomon-model/tests/one_pass.rs`. `tests/one_pass_edges.rs` covers what that model does not: precision, Corrections and Edges that take bounds from each other. `tests/one_pass_agreed.rs` asserts each agreed change of behaviour as a worked case. It has no database, and nothing here measures speed. `docs/adr/0061-the-merge-applies-stored-rows-in-order.md` is a draft of the decision.
+This is a throwaway branch. It asks whether the merge and Erasure rules (ADR-0007, ADR-0008, ADR-0055, ADR-0058) can be stated without suppliers, held groups and a rule recorded on each row. The code is `crates/gnomon-model/src/one_pass.rs`, compared with the reference model in `crates/gnomon-model/tests/one_pass.rs`. `tests/one_pass_edges.rs` covers what that model does not: precision, Corrections and Edges that take bounds from each other. `tests/one_pass_agreed.rs` asserts each agreed change of behaviour as a worked case. It has no database. "Timing on Postgres" below is the one part that does. `docs/adr/0061-the-merge-applies-stored-rows-in-order.md` is a draft of the decision.
 
 ## The design
 
@@ -62,12 +62,49 @@ Faults were planted in the code to test the tests. Two got past the random histo
 
 Two choices are not pinned by any test. Where several lower statements stand in the way, the lowest gives way first. The rule that a start and an end of one transaction do not displace each other cannot be reached here, because a repeat of the prototype states one start and one end of a Valid time that is not empty. The Store's repeat can state several, so a real version needs a test.
 
+## Timing on Postgres
+
+`crates/gnomon/tests/proto_one_pass` replaces only the merge. A scratch copy of a test database runs the real write, Retract Episode and Erasure with `merge_versions` and the replay doing nothing but locking. A Rust client then reads the rows, computes the Versions and writes the difference through two prototype functions, in the same transaction. Row-level security, Scopes and locks stay. After each case the whole history (Versions, precisions, values, order of Recorded times, Citations) was the same under both merges.
+
+The pass mark, agreed before measuring: a small write, a long-history write or Retract Episode fails over 1.5 times the current p50 and more than 2 ms slower. A large Erasure fails over 1.25 times. Every case passed with taken bounds in a separate table. p50 in ms, commit included:
+
+| Case | SQL | Rust | Ratio |
+|---|---|---|---|
+| Write, Node of 10 Contributions | 9.7 | 9.4 | 0.97 |
+| Write, Node of 500 | 19.9 | 10.4 | 0.52 |
+| Open-ended write, Node of 500 | 66.7 | 18.3 | 0.28 |
+| Write rewriting 200 Versions | 129 | 131 | 1.01 |
+| Write, Edge of 500, a fifth of writes borrowing | 50.4 | 33.5 | 0.67 |
+| Retract Episode, 500 Nodes | 6184 | 1103 | 0.18 |
+| Erase Episode, 500 Nodes | 23940 | 5127 | 0.21 |
+| Retract an early Episode, Node of 500 | 136 | 36 | 0.26 |
+| Erase an early Episode, Node of 500 | 2404 | 241 | 0.10 |
+
+Writes are from the second run (load 8 to 12, 22 cores), the other rows from the first (load 12 to 18). In the first run the write ratios were 0.97, 0.78, 0.23, 0.81 and 0.56, though the SQL times themselves moved by up to 2.2 times between runs.
+
+Taken bounds on the row and in a table of their own took the same time (ratios within 0.11 of each other on writes, except 0.81 and 1.40 on the 200 Version rewrite in the first run, 1.01 and 1.03 in the second). Retract Episode and Erasure were not timed with them on the row. A first version of the on-row query looked up supporters for rows that took nothing and cost 2.2 s on a Node of 500, so that lookup must be guarded.
+
+A shared advisory lock on the Episode costs 0.002 ms inside a write function, and about 0.1 ms as its own round trip on this machine.
+
+A write makes 6 round trips against 4, Retract Episode 7 against 4 and Erasure 6 against 4.
+
+Not measured:
+
+- Network latency. The server was on loopback.
+- Writes that run at the same time. The Node's lock is now held over three more round trips and the computation.
+- Stated Refinements, Corrections and Retractions of Versions in the data, latest-wins Kinds, and batches of writes. The Rust merge has no rule for a Retraction with nothing left to retract.
+- Erasure or Retract Episode of an Episode that supplied a taken bound.
+- Sentences, embeddings, Summaries and Communities.
+- A real disk. `fsync` was off.
+
+The prototype's apply function is granted to a caller role, so that role can write any Version and Citation. ADR-0009 rules that out. A real version needs an answer to it.
+
 ## What a real version still has to answer
 
 - An Erasure and Retract Episode must find and recompute each place that took a bound from a place they change. That needs an index on the places a bound may come from.
 - An Erasure updates taken bounds on other Episodes' rows, which are otherwise never updated. A table of their own is the alternative.
 - A write and a Retract Episode can miss each other (ADR-0028, and F2 of the audit). Taken bounds widen this. The lock that closes it has no design yet.
-- The prototype recomputes everything from the start of the log. What the pass costs in SQL or Rust on a long history is not known.
+- The merge runs in SQL inside definer functions today. Where it runs, if it is Rust, and who may write its result (ADR-0009) is open.
 - Writes that run at the same time, locks, Scopes and row-level security are not covered. Nor are Aliases.
 - A vaguer date still replaces an exact one it agrees with, as today.
 - The hand-written cases were written from the Store's tests by reading. The Store's own suite has not run against this design.
@@ -78,3 +115,4 @@ Two choices are not pinned by any test. Where several lower statements stand in 
     GNOMON_MODEL_CASES=1000000 cargo test --release -p gnomon-model --test one_pass_edges -- --nocapture
     GNOMON_MODEL_CASES=60000 cargo test -p gnomon-model --test one_pass classify -- --ignored --nocapture
     GNOMON_MODEL_CASES=24000 cargo test -p gnomon-model --test one_pass measure_usual -- --ignored --nocapture
+    GNOMON_TEST_POSTGRES_ARGS="-c fsync=off" cargo test --release -p gnomon --test proto_one_pass -- --ignored --nocapture

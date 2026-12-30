@@ -520,6 +520,23 @@ impl TestDb {
         Self::create(server, Some(&template)).await
     }
 
+    /// PROTOTYPE (one-pass merge timing): a copy of this database, rows, IDs
+    /// and Recorded times included. Every other connection to it must be
+    /// closed first.
+    pub async fn proto_clone(&self) -> TestDb {
+        self.server
+            .admin("postgres")
+            .await
+            .batch_execute(&format!(
+                "select pg_terminate_backend(pid) from pg_stat_activity
+                 where datname = '{}'",
+                self.name
+            ))
+            .await
+            .expect("close the connections to the database to copy");
+        Self::create(self.server, Some(&self.name)).await
+    }
+
     /// A database with no gnomon schema, on a server whose caller roles and
     /// login role exist, as if a deployment had set up its roles and not
     /// applied the migrations.
