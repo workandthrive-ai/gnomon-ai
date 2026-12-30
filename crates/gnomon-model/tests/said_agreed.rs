@@ -285,10 +285,9 @@ fn a_fact_shown_as_march_stays_march_when_repeated() {
     ];
     let both = [(day(1), day(8)), (march, None)];
     assert_eq!(spans(&c, &ops, NODE, &[]), both);
-    // CHANGED: the month was Episode 1's. Once it is gone, the day Episode 0
-    // stated is all there is.
-    let day_only = [(day(1), day(8)), (day(8), None)];
-    assert_eq!(without(&c, &ops, NODE, 1), day_only);
+    // #706: with Episode 1 gone, nothing says "y" but the Episode that stated
+    // no date. It is an ordinary write, open on both sides.
+    assert_eq!(without(&c, &ops, NODE, 1), [(None, None)]);
 }
 
 /// A vaguer date still replaces an exact one, as it does today.

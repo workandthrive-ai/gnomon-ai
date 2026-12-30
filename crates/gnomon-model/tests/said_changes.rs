@@ -85,7 +85,9 @@ fn a_repeat_dated_outside_what_it_repeats_covers_that_time_too() {
     );
     let (today, new) = reads(&c, &[], &[10, 22, 27]);
     assert_eq!(today, ["-", "Acme", "-"]);
-    assert_eq!(new, ["Acme", "Acme", "-"]);
+    // #706: day 10 does not read Acme without this message, so it is no
+    // repeat, and its sides are open.
+    assert_eq!(new, ["Acme", "Acme", "Acme"]);
 }
 
 /// Acme from 16, then Initech from 22 to 24. The Retraction of Initech.

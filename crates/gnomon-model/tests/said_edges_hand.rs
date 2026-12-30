@@ -307,8 +307,9 @@ fn a_repeat_takes_the_precision_the_version_shows() {
         repeat(A, 3, 9),
     ];
     assert_eq!(spans(&ops, A, &[]), [(day(1), day(8)), (month(8), None)]);
-    // CHANGED: the month was Episode 2's, and goes with it.
-    assert_eq!(spans(&ops, A, &[2]), [(day(1), day(8)), (day(8), None)]);
+    // #706: with Episode 2 gone, nothing says "y" but Episode 3, which stated
+    // no date. It is an ordinary write, open on both sides.
+    assert_eq!(spans(&ops, A, &[2]), [(None, None)]);
 }
 
 /// A taken bound that lapsed stays so, whether its Episode was retracted or

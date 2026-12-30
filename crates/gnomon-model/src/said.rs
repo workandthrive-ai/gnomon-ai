@@ -39,6 +39,8 @@ pub enum Body {
         targets: Vec<usize>,
         from: Option<At>,
         to: Option<At>,
+        /// The properties rejected, or all of them (#706).
+        props: Option<Vec<Property>>,
     },
     /// The Edge of the row was replaced by Edge `newer`.
     Link { newer: usize },
@@ -63,6 +65,15 @@ pub struct Log {
     /// For comparison: a repeat or an ending takes its dates from every
     /// standing statement, not only from those recorded before it.
     pub from_later_too: bool,
+    /// The #703 rules: the Store marks a repeat, and dates are filled in three
+    /// steps. Off, the rules of #706.
+    pub marked: bool,
+    /// #706 without rule 3: a row's values take dates together.
+    pub together: bool,
+    /// #706 without rule 2: a Correction rejects whole statements.
+    pub whole_correction: bool,
+    /// A statement takes dates only from those that took none themselves.
+    pub from_originals: bool,
 }
 
 type Rank = (i64, i64, usize, usize);
@@ -95,13 +106,16 @@ enum Kind {
 #[derive(Clone, Debug, Default)]
 pub struct Belief {
     pub held: Vec<Held>,
-    rejects: Vec<(usize, (i64, i64, usize), Span)>,
+    rejects: Vec<(usize, (i64, i64, usize), Span, Option<Vec<Property>>)>,
 }
 
 impl Belief {
     fn rejected(&self, h: &Held, d: Day) -> bool {
-        self.rejects.iter().any(|&(row, by, span)| {
-            row == h.row && by >= (h.rank.0, h.rank.1, h.rank.2) && span.covers(d)
+        self.rejects.iter().any(|(row, by, span, props)| {
+            *row == h.row
+                && *by >= (h.rank.0, h.rank.1, h.rank.2)
+                && span.covers(d)
+                && props.as_ref().is_none_or(|p| p.contains(&h.property))
         })
     }
 
@@ -189,6 +203,34 @@ impl Belief {
                 .min()
                 .map(|b| self.bound_at(place, false, b)),
         }
+    }
+
+    /// What one property reads, an Edge's only while the Edge holds.
+    fn one(&self, c: &Case, place: usize, p: Property, d: Day) -> Value {
+        let is_edge = place >= c.node_scopes.len();
+        if is_edge && p != Property::Holds && self.value(place, Property::Holds, d).is_none() {
+            return None;
+        }
+        self.value(place, p, d)
+    }
+
+    /// The stretch around `d` over which the property reads `v`, or `None`
+    /// where it does not read `v` at `d`.
+    fn stretch(&self, c: &Case, place: usize, p: Property, v: Value, d: Day) -> Option<Span> {
+        if self.at(place, p, d).next().is_none() || self.one(c, place, p, d) != v {
+            return None;
+        }
+        let days = || self.bounds(place).map(|(_, at)| at.day);
+        let from = days()
+            .filter(|&b| b <= d && self.one(c, place, p, b - 1) != v)
+            .max();
+        let to = days()
+            .filter(|&b| d < b && self.one(c, place, p, b) != v)
+            .min();
+        Some(Span {
+            from: from.map(|b| self.bound_at(place, true, b)),
+            to: to.map(|b| self.bound_at(place, false, b)),
+        })
     }
 
     pub fn versions(&self, c: &Case, place: usize) -> Vec<Version> {
@@ -318,14 +360,21 @@ impl Log {
             }
         }
         for (_, row) in live() {
-            if let Body::Reject { targets, from, to } = &row.body {
+            if let Body::Reject {
+                targets,
+                from,
+                to,
+                props,
+            } = &row.body
+            {
                 let span = Span {
                     from: *from,
                     to: *to,
                 };
                 let ep = c.ep(row.episode);
                 let by = (ep.authority, ep.reference, row.tx);
-                out.rejects.extend(targets.iter().map(|&t| (t, by, span)));
+                out.rejects
+                    .extend(targets.iter().map(|&t| (t, by, span, props.clone())));
             }
         }
 
@@ -373,6 +422,11 @@ impl Log {
             }
         }
 
+        if !self.marked {
+            self.in_order(c, &mut out);
+            return out;
+        }
+
         // 3. Work out what nobody stated, in three steps that each read only
         //    the step before, so there is no order to solve. A statement's
         //    stretch is the time around its instant over which the statements
@@ -398,39 +452,146 @@ impl Log {
         // A Correction applies where what it names applies. Those are earlier
         // rows, so they are filled already.
         for n in 0..out.held.len() {
-            let mine = out.held[n];
-            let Body::Claim { corrects, .. } = &self.rows[mine.row].body else {
-                continue;
-            };
-            let hull = out.held[..n]
-                .iter()
-                .filter(|h| h.property == mine.property && corrects.contains(&h.row))
-                .map(|h| h.span)
-                .reduce(|a, b| Span {
-                    from: a
-                        .from
-                        .zip(b.from)
-                        .map(|(x, y)| if x.day <= y.day { x } else { y }),
-                    to: a
-                        .to
-                        .zip(b.to)
-                        .map(|(x, y)| if x.day >= y.day { x } else { y }),
-                });
-            if let Some(hull) = hull {
-                let span = &mut out.held[n].span;
-                if let Some(at) = hull.from
-                    && span.from.is_none_or(|own| own.day < at.day)
-                {
-                    span.from = Some(at);
-                }
-                if let Some(at) = hull.to
-                    && span.to.is_none_or(|own| at.day < own.day)
-                {
-                    span.to = Some(at);
-                }
-            }
+            self.clip(&mut out, n);
         }
         out
+    }
+
+    /// Cuts a Correction's statement to where what it names applies.
+    fn clip(&self, out: &mut Belief, n: usize) {
+        let mine = out.held[n];
+        let Body::Claim { corrects, .. } = &self.rows[mine.row].body else {
+            return;
+        };
+        // Under #706, a property none of the named statements had is cut to
+        // where they applied at all.
+        let named = |h: &&Held| h.row < mine.row && corrects.contains(&h.row);
+        let any_property = !self.marked
+            && !out
+                .held
+                .iter()
+                .filter(named)
+                .any(|h| h.property == mine.property);
+        let hull = out
+            .held
+            .iter()
+            .filter(named)
+            .filter(|h| any_property || h.property == mine.property)
+            .map(|h| h.span)
+            .reduce(|a, b| Span {
+                from: a
+                    .from
+                    .zip(b.from)
+                    .map(|(x, y)| if x.day <= y.day { x } else { y }),
+                to: a
+                    .to
+                    .zip(b.to)
+                    .map(|(x, y)| if x.day >= y.day { x } else { y }),
+            });
+        if let Some(hull) = hull {
+            let span = &mut out.held[n].span;
+            if let Some(at) = hull.from
+                && span.from.is_none_or(|own| own.day < at.day)
+            {
+                span.from = Some(at);
+            }
+            if let Some(at) = hull.to
+                && span.to.is_none_or(|own| at.day < own.day)
+            {
+                span.to = Some(at);
+            }
+        }
+    }
+
+    /// The rules of #706: no statement is marked as a repeat. Statements are
+    /// filled in the order recorded, each from those before it.
+    fn in_order(&self, c: &Case, out: &mut Belief) {
+        let mut order: Vec<usize> = (0..out.held.len()).collect();
+        order.sort_by_key(|&n| out.held[n].row);
+        // Whether the statement took a date from an earlier one.
+        let mut repeated = vec![false; out.held.len()];
+        let mut at = 0;
+        while at < order.len() {
+            let row = out.held[order[at]].row;
+            let len = order[at..]
+                .iter()
+                .take_while(|&&n| out.held[n].row == row)
+                .count();
+            let mine: Vec<usize> = order[at..at + len].to_vec();
+            at += len;
+            let ending = matches!(self.rows[row].body, Body::End { .. } | Body::Link { .. });
+            if let Body::Claim { corrects, .. } = &self.rows[row].body
+                && !corrects.is_empty()
+            {
+                for &n in &mine {
+                    self.clip(out, n);
+                }
+                continue;
+            }
+            let rank = out.held[mine[0]].rank;
+            let base = Belief {
+                held: out
+                    .held
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, h)| h.row < row && !(self.from_originals && repeated[i]))
+                    // An ending of lower Authority never cuts a statement short.
+                    .filter(|(_, h)| {
+                        ending
+                            || h.rank.0 >= rank.0
+                            || !matches!(
+                                self.rows[h.row].body,
+                                Body::End { .. } | Body::Link { .. }
+                            )
+                    })
+                    .map(|(_, h)| *h)
+                    .collect(),
+                rejects: out.rejects.clone(),
+            };
+            let seen = match &self.rows[row].body {
+                Body::Claim { seen, .. } => *seen,
+                _ => None,
+            };
+            let reference = seen.unwrap_or(c.ep(self.rows[row].episode).reference);
+            let inside = |stated: Span| {
+                let mut anchor = reference;
+                if let Some(from) = stated.from
+                    && (anchor < from.day || ending)
+                {
+                    anchor = from.day;
+                }
+                if let Some(to) = stated.to
+                    && anchor >= to.day
+                {
+                    anchor = to.day - 1;
+                }
+                anchor
+            };
+            // Under `together`, every value must hold, and all take the dates
+            // of the place's Version.
+            let all_hold = mine.iter().all(|&n| {
+                let h = out.held[n];
+                base.stretch(c, h.place, h.property, h.value, inside(h.stated))
+                    .is_some()
+            });
+            for &n in &mine {
+                let h = out.held[n];
+                let anchor = inside(h.stated);
+                let around = if ending {
+                    Some(base.around(c, h.place, anchor))
+                } else if self.together {
+                    all_hold.then(|| base.around(c, h.place, anchor))
+                } else {
+                    base.stretch(c, h.place, h.property, h.value, anchor)
+                };
+                let Some(around) = around else { continue };
+                let span = &mut out.held[n].span;
+                let before = *span;
+                span.from = span.from.or(around.from);
+                span.to = span.to.or(around.to);
+                repeated[n] = !ending && *span != before;
+            }
+        }
     }
 
     /// Gives each statement of kind `which` its unstated sides, from the
@@ -678,6 +839,8 @@ impl Log {
                 }
                 let targets = self.cited(c, &b, place, day);
                 let Span { from, to } = statement.span;
+                let props = (!self.whole_correction)
+                    .then(|| statement.values.iter().map(|&(p, _)| p).collect());
                 self.push(
                     place,
                     statement.episode,
@@ -686,6 +849,7 @@ impl Log {
                         targets: targets.clone(),
                         from,
                         to,
+                        props,
                     },
                 );
                 self.claim(t, statement, nodes, targets);
@@ -726,6 +890,7 @@ impl Log {
                         targets,
                         from: None,
                         to: None,
+                        props: None,
                     },
                 );
                 true

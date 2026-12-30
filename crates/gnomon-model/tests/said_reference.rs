@@ -17,8 +17,10 @@ use generator::{LAST_DAY, extended_case};
 /// Reads of every Node at every day after `k` transactions.
 type Reads = Vec<Vec<Read>>;
 
-fn said(c: &Case, (aimed, later): (bool, bool)) -> (Vec<bool>, Log) {
+fn said(c: &Case, (aimed, later, marked): (bool, bool, bool)) -> (Vec<bool>, Log) {
     let mut log = Log::new();
+    log.marked = marked;
+    log.whole_correction = marked;
     log.seen_where_aimed = aimed;
     log.from_later_too = later;
     let accepted = c
@@ -122,7 +124,7 @@ impl Seen {
     }
 }
 
-fn check(c: &Case, aimed: (bool, bool), seen: &mut Seen) {
+fn check(c: &Case, aimed: (bool, bool, bool), seen: &mut Seen) {
     let len = c.sequence.len();
     let parent = run(c, &[], LAST_DAY);
     let (accepted, log) = said(c, aimed);
@@ -196,7 +198,12 @@ fn prepare_without(c: &Case, e: usize) -> Case {
 fn against_the_reference_model() {
     const THREADS: u32 = 16;
     let cases: u32 = std::env::var("GNOMON_MODEL_CASES").map_or(8_000, |v| v.parse().unwrap());
-    for aimed in [(false, false), (true, false), (false, true), (true, true)] {
+    for aimed in [
+        (false, false, true),
+        (false, false, false),
+        (true, false, true),
+        (true, false, false),
+    ] {
         let parts: Vec<_> = (0..THREADS)
             .map(|n| {
                 std::thread::spawn(move || {
@@ -232,13 +239,13 @@ fn against_the_reference_model() {
             }
         }
         println!(
-            "\n=== a repeat stands at {}; dates from {} statements ===",
+            "\n=== {}; a repeat stands at {} ===",
+            if aimed.2 { "#703" } else { "#706" },
             if aimed.0 {
                 "the day it is aimed at"
             } else {
                 "its Reference time"
             },
-            if aimed.1 { "all standing" } else { "earlier" },
         );
         for (name, n) in &total.counts {
             println!("{n:>9}  {name}");
