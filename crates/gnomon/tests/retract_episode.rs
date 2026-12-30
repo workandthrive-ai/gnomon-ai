@@ -920,7 +920,7 @@ async fn a_write_after_the_retraction_commits_is_refused_on_a_node_the_episode_h
 }
 
 #[tokio::test]
-#[ignore = "F2, a known race: Retract Episode misses a write that commits before it does, on a \
+#[ignore = "#700, a known race: Retract Episode misses a write that commits before it does, on a \
             Node the Episode had not touched (ADR-0028, #196)"]
 async fn a_write_beside_an_uncommitted_retraction_leaves_nothing_only_the_retracted_episode_supports()
  {
