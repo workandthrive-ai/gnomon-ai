@@ -20,8 +20,9 @@
 //! a schedule. A run counts as a stage toward the limit.
 //!
 //! Nothing here starts a task. [`Pipeline::work`] is a loop around
-//! `run_queue` that a server or a consumer runs on a task of its own, and
-//! stops claiming once its [`Stop`] is set.
+//! `run_queue` that a consumer runs on a task of its own for one caller, and
+//! stops claiming once its [`Stop`] is set. [`Pipeline::work_due`], which the
+//! server runs, finds the pairs with due work itself.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -199,7 +200,8 @@ impl Default for WorkerSettings {
     }
 }
 
-/// What [`Pipeline::work`] did in all, when its [`Stop`] was set.
+/// What [`Pipeline::work`] or [`Pipeline::work_due`] did in all, when its
+/// [`Stop`] was set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct WorkerReport {
@@ -215,8 +217,8 @@ pub struct WorkerReport {
     pub maintained: usize,
     /// The stages and `maintain` runs given up on when the grace ended.
     pub abandoned: usize,
-    /// The calls of `run_queue` that ended in an error, which the loop logged
-    /// and went on from.
+    /// The calls that ended in an error, which the loop logged and went on
+    /// from.
     pub errors: usize,
 }
 
@@ -270,29 +272,10 @@ impl Pipeline {
         max_stages: usize,
         stop: &Stop,
     ) -> Result<QueueReport, PipelineError> {
-        let tenant = tenant.into();
-        let (tenant, share) = untraced(async {
-            let mut probe = caller.transaction(tenant).await?;
-            let tenant = probe.tenant();
-            let share = probe.share_tenant().await;
-            probe.rollback().await?;
-            Ok::<_, Error>((tenant, share?))
-        })
-        .await?;
+        let (tenant, share) = self.bind(caller, tenant.into()).await?;
         let ends = Instant::now() + deadline;
-        let mut report = QueueReport {
-            stages: 0,
-            succeeded: 0,
-            retried: 0,
-            failed: 0,
-            maintained: 0,
-            abandoned: 0,
-            left_due: DueCount::default(),
-            stopped: QueueStop::Empty,
-        };
-        if let Some(every) = self.queue.maintain_every {
-            untraced(caller.schedule_maintain(tenant, every)).await?;
-        }
+        let mut report = QueueReport::new();
+        self.schedule(caller, tenant).await?;
         loop {
             if report.stages + report.maintained >= max_stages {
                 report.stopped = QueueStop::StageLimit;
@@ -302,57 +285,90 @@ impl Pipeline {
                 report.stopped = QueueStop::Deadline;
                 break;
             }
-            let claim = caller.claim_stage_within(
-                tenant,
-                None,
-                self.timing.lease(),
-                self.timing.retry_limit(),
-            );
-            if let Some(claim) = untraced(claim).await? {
-                let stage = self.queue_stage(caller, tenant, claim, ends, stop);
-                match for_tenant(share, stage).await? {
-                    Ran::Status(Some(StageStatus::Succeeded)) => {
-                        report.stages += 1;
-                        report.succeeded += 1;
-                    }
-                    Ran::Status(Some(StageStatus::Retry)) => {
-                        report.stages += 1;
-                        report.retried += 1;
-                    }
-                    Ran::Status(Some(_)) => {
-                        report.stages += 1;
-                        report.failed += 1;
-                    }
-                    // Another worker took the stage after our lease ended.
-                    Ran::Status(None) => {}
-                    Ran::Abandoned => {
-                        report.abandoned += 1;
-                        report.stopped = QueueStop::Deadline;
-                        break;
-                    }
+            let unit = self
+                .run_unit(caller, tenant, share, Some(ends), stop)
+                .await?;
+            report.record(&unit);
+            match unit {
+                Unit::Nothing => {
+                    report.stopped = QueueStop::Empty;
+                    break;
                 }
-                continue;
-            }
-            let claim = caller.claim_maintain(tenant, self.queue.maintain_lease);
-            if let Some(claim) = untraced(claim).await? {
-                match self
-                    .queue_maintain(caller, tenant, claim, ends, stop)
-                    .await?
-                {
-                    Ok(()) => report.maintained += 1,
-                    Err(Abandoned) => {
-                        report.abandoned += 1;
-                        report.stopped = QueueStop::Deadline;
-                        break;
-                    }
+                Unit::Stage(Ran::Abandoned) | Unit::Maintain(Err(Abandoned)) => {
+                    report.stopped = QueueStop::Deadline;
+                    break;
                 }
-                continue;
+                Unit::Stage(Ran::Status(_)) | Unit::Maintain(Ok(())) => {}
             }
-            report.stopped = QueueStop::Empty;
-            break;
         }
         report.left_due = untraced(caller.count_due(tenant)).await?;
         Ok(report)
+    }
+
+    /// One stage or one `maintain` run of the caller's Scope in `tenant`,
+    /// which has no deadline but its own and, once `stop` is set, the grace
+    /// period.
+    pub(super) async fn run_one(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        stop: &Stop,
+    ) -> Result<QueueReport, PipelineError> {
+        let (tenant, share) = self.bind(caller, Some(tenant)).await?;
+        self.schedule(caller, tenant).await?;
+        let mut report = QueueReport::new();
+        report.record(&self.run_unit(caller, tenant, share, None, stop).await?);
+        Ok(report)
+    }
+
+    /// The Tenant the caller's calls bind to, and the Tenant whose share its
+    /// model calls take.
+    async fn bind(
+        &self,
+        caller: &Caller<'_>,
+        tenant: Option<TenantId>,
+    ) -> Result<(TenantId, Option<TenantId>), PipelineError> {
+        let bound = untraced(async {
+            let mut probe = caller.transaction(tenant).await?;
+            let tenant = probe.tenant();
+            let share = probe.share_tenant().await;
+            probe.rollback().await?;
+            Ok::<_, Error>((tenant, share?))
+        });
+        Ok(bound.await?)
+    }
+
+    /// Makes the caller's Scopes due for `maintain` on the schedule, when
+    /// there is one.
+    async fn schedule(&self, caller: &Caller<'_>, tenant: TenantId) -> Result<(), PipelineError> {
+        if let Some(every) = self.queue.maintain_every {
+            untraced(caller.schedule_maintain(tenant, every)).await?;
+        }
+        Ok(())
+    }
+
+    /// Claims one stage and runs it, or, when none is due, one `maintain`
+    /// run.
+    async fn run_unit(
+        &self,
+        caller: &Caller<'_>,
+        tenant: TenantId,
+        share: Option<TenantId>,
+        ends: Option<Instant>,
+        stop: &Stop,
+    ) -> Result<Unit, PipelineError> {
+        let claim =
+            caller.claim_stage_within(tenant, None, self.timing.lease(), self.timing.retry_limit());
+        if let Some(claim) = untraced(claim).await? {
+            let stage = self.queue_stage(caller, tenant, claim, ends, stop);
+            return Ok(Unit::Stage(for_tenant(share, stage).await?));
+        }
+        let claim = caller.claim_maintain(tenant, self.queue.maintain_lease);
+        if let Some(claim) = untraced(claim).await? {
+            let run = self.queue_maintain(caller, tenant, claim, ends, stop);
+            return Ok(Unit::Maintain(run.await?));
+        }
+        Ok(Unit::Nothing)
     }
 
     /// Runs the claimed stage under the stage deadline and records its end.
@@ -361,7 +377,7 @@ impl Pipeline {
         caller: &Caller<'_>,
         tenant: TenantId,
         claim: crate::StageRecord,
-        ends: Instant,
+        ends: Option<Instant>,
         stop: &Stop,
     ) -> Result<Ran, PipelineError> {
         let metered = usage::Metered::new(&self.models);
@@ -397,7 +413,7 @@ impl Pipeline {
         caller: &Caller<'_>,
         tenant: TenantId,
         claim: MaintainClaim,
-        ends: Instant,
+        ends: Option<Instant>,
         stop: &Stop,
     ) -> Result<Result<(), Abandoned>, PipelineError> {
         let run = at_most(
@@ -438,17 +454,22 @@ impl Pipeline {
     }
 
     /// Waits for `run`, and gives up on it once the grace period after the
-    /// deadline, or after the [`Stop`] was set, has passed.
+    /// deadline, if there is one, or after the [`Stop`] was set, has passed.
     async fn within_grace<F: Future>(
         &self,
         run: F,
-        ends: Instant,
+        ends: Option<Instant>,
         stop: &Stop,
     ) -> Result<F::Output, Abandoned> {
         let grace = self.queue.deadline_grace;
         tokio::select! {
             out = run => Ok(out),
-            () = tokio::time::sleep_until(ends + grace) => Err(Abandoned),
+            () = async {
+                match ends {
+                    Some(ends) => tokio::time::sleep_until(ends + grace).await,
+                    None => std::future::pending().await,
+                }
+            } => Err(Abandoned),
             () = async { stop.stopped().await; tokio::time::sleep(grace).await } => Err(Abandoned),
         }
     }
@@ -481,30 +502,12 @@ impl Pipeline {
                 .await;
             let idle = match ran {
                 Ok(report) => {
-                    total.stages += report.stages;
-                    total.succeeded += report.succeeded;
-                    total.retried += report.retried;
-                    total.failed += report.failed;
-                    total.maintained += report.maintained;
-                    total.abandoned += report.abandoned;
+                    total.add(&report);
                     report.stopped == QueueStop::Empty
                 }
                 Err(e) => {
                     total.errors += 1;
-                    // The error's text can name a host, a table or a value
-                    // from a request, so the log gets the code and the
-                    // SQLSTATE only (ADR-0030, ADR-0051).
-                    let error = ApiError::from(e);
-                    let sqlstate = match &error {
-                        ApiError::Store(e) => e.sqlstate(),
-                        _ => None,
-                    };
-                    tracing::warn!(
-                        target: "gnomon::pipeline::queue",
-                        code = error.code().as_str(),
-                        sqlstate,
-                        "the queue call failed"
-                    );
+                    log_queue_error(e);
                     true
                 }
             };
@@ -517,6 +520,78 @@ impl Pipeline {
         }
         total
     }
+}
+
+impl QueueReport {
+    /// A report of a call that has run nothing.
+    fn new() -> QueueReport {
+        QueueReport {
+            stages: 0,
+            succeeded: 0,
+            retried: 0,
+            failed: 0,
+            maintained: 0,
+            abandoned: 0,
+            left_due: DueCount::default(),
+            stopped: QueueStop::Empty,
+        }
+    }
+
+    fn record(&mut self, unit: &Unit) {
+        match unit {
+            Unit::Stage(Ran::Status(Some(status))) => {
+                self.stages += 1;
+                match status {
+                    StageStatus::Succeeded => self.succeeded += 1,
+                    StageStatus::Retry => self.retried += 1,
+                    _ => self.failed += 1,
+                }
+            }
+            // Another worker took the stage after our lease ended.
+            Unit::Stage(Ran::Status(None)) | Unit::Nothing => {}
+            Unit::Maintain(Ok(())) => self.maintained += 1,
+            Unit::Stage(Ran::Abandoned) | Unit::Maintain(Err(Abandoned)) => self.abandoned += 1,
+        }
+    }
+}
+
+impl WorkerReport {
+    /// Adds what one call ran, and returns whether it ran anything.
+    pub(super) fn add(&mut self, report: &QueueReport) -> bool {
+        self.stages += report.stages;
+        self.succeeded += report.succeeded;
+        self.retried += report.retried;
+        self.failed += report.failed;
+        self.maintained += report.maintained;
+        self.abandoned += report.abandoned;
+        report.stages + report.maintained + report.abandoned > 0
+    }
+}
+
+/// Logs a queue call that failed. The error's text can name a host, a table
+/// or a value from a request, so the log gets the code and the SQLSTATE only
+/// (ADR-0030, ADR-0051).
+pub(super) fn log_queue_error(error: PipelineError) {
+    let error = ApiError::from(error);
+    let sqlstate = match &error {
+        ApiError::Store(e) => e.sqlstate(),
+        _ => None,
+    };
+    tracing::warn!(
+        target: "gnomon::pipeline::queue",
+        code = error.code().as_str(),
+        sqlstate,
+        "the queue call failed"
+    );
+}
+
+/// What one claim led to.
+enum Unit {
+    Stage(Ran),
+    /// The inner error means the grace ended first.
+    Maintain(Result<(), Abandoned>),
+    /// No claim took anything.
+    Nothing,
 }
 
 /// How a claimed stage ended.

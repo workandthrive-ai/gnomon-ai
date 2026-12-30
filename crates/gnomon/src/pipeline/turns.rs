@@ -1,0 +1,303 @@
+//! The worker that needs no list of Scopes (#421, ADR-0036, ADR-0060).
+//!
+//! [`Store::due_pairs`] says which Tenant and Scope pairs have due work, and
+//! [`Turns`] hands them out: to the Tenants in turn, and within a Tenant to
+//! its Scopes in turn. [`Pipeline::work_due`] is one slot. It takes a pair,
+//! runs one stage or one `maintain` run of it as
+//! [`Store::as_worker`] for that pair alone, and takes the next. Run as many
+//! slots on one `Turns` as stages may run at once.
+//!
+//! The pairs are read again when a slot is free and the last read is older
+//! than [`WorkerSettings::poll_interval`], so no more often than that,
+//! however many slots there are. A pair that gives a claim nothing, because
+//! another claim holds its Scope's queue lock or an Erasure holds the Scope,
+//! or because its work is done, is not handed out again until the next read.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::queue::log_queue_error;
+use super::{Pipeline, Stop, WorkerReport, WorkerSettings};
+use crate::child_span::untraced;
+use crate::config::WorkerConfig;
+use crate::{DuePair, Error, Scope, Store, TenantId};
+
+/// The turns of one process's worker slots, which share it. The position in
+/// the turn is held here, in memory (ADR-0060).
+#[derive(Debug)]
+pub struct Turns {
+    only: WorkerConfig,
+    state: tokio::sync::Mutex<State>,
+}
+
+/// The pairs of the last read, and where the turn has got to.
+#[derive(Debug, Default)]
+struct State {
+    due: BTreeMap<Uuid, BTreeSet<String>>,
+    last_tenant: Option<Uuid>,
+    last_scope: BTreeMap<Uuid, String>,
+    /// When the pairs were last read.
+    read: Option<Instant>,
+}
+
+/// What a free slot does next.
+enum Next {
+    Run(DuePair),
+    /// No pair is left of the last read, and another is not due until then.
+    Wait(Instant),
+}
+
+/// The Scope one slot is working, for whoever runs the slot: a server that
+/// finds it panicked says which Scope it was.
+#[derive(Debug, Default)]
+pub struct Slot {
+    scope: Mutex<Option<Scope>>,
+}
+
+impl Slot {
+    /// A slot that is working `scope`, for a test of what a panic reports.
+    #[doc(hidden)]
+    pub fn holding(scope: Scope) -> Slot {
+        Slot {
+            scope: Mutex::new(Some(scope)),
+        }
+    }
+
+    /// The Scope the slot is working now, or `None` between two pairs. A
+    /// Scope key can name a person, so do not log it (ADR-0051).
+    pub fn scope(&self) -> Option<Scope> {
+        self.scope
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, scope: Option<Scope>) {
+        *self.scope.lock().unwrap_or_else(PoisonError::into_inner) = scope;
+    }
+}
+
+impl Turns {
+    /// Turns over the pairs that `only` allows ([`WorkerConfig::claims`]).
+    /// The default configuration allows every pair.
+    pub fn new(only: WorkerConfig) -> Turns {
+        Turns {
+            only,
+            state: tokio::sync::Mutex::default(),
+        }
+    }
+
+    /// The next pair in turn, reading the pairs again first when the last
+    /// read is `every` old. A read that fails counts as a read, so the slots
+    /// do not retry it sooner.
+    async fn next(&self, store: &Store, every: Duration) -> Result<Next, Error> {
+        let mut state = self.state.lock().await;
+        if state.read.is_none_or(|read| read.elapsed() >= every) {
+            let pairs = untraced(store.due_pairs()).await;
+            state.read = Some(Instant::now());
+            state.replace(
+                pairs?
+                    .into_iter()
+                    .filter(|pair| self.only.claims(Some(pair.tenant.0), pair.scope.as_str())),
+            );
+        }
+        Ok(match state.take() {
+            Some(pair) => Next::Run(pair),
+            None => Next::Wait(state.read.map_or_else(Instant::now, |read| read + every)),
+        })
+    }
+
+    /// The pair's claim took something, so it may have more.
+    async fn ran(&self, pair: &DuePair) {
+        self.state.lock().await.insert(pair);
+    }
+
+    /// The pair's claim took nothing, or failed.
+    async fn gave_nothing(&self, pair: &DuePair) {
+        self.state.lock().await.remove(pair);
+    }
+}
+
+impl State {
+    fn replace(&mut self, pairs: impl IntoIterator<Item = DuePair>) {
+        self.due.clear();
+        for pair in pairs {
+            self.insert(&pair);
+        }
+    }
+
+    fn insert(&mut self, pair: &DuePair) {
+        self.due
+            .entry(pair.tenant.0)
+            .or_default()
+            .insert(pair.scope.as_str().to_owned());
+    }
+
+    fn remove(&mut self, pair: &DuePair) {
+        if let Some(scopes) = self.due.get_mut(&pair.tenant.0) {
+            scopes.remove(pair.scope.as_str());
+            if scopes.is_empty() {
+                self.due.remove(&pair.tenant.0);
+            }
+        }
+    }
+
+    /// Takes the next turn: the Tenant after the last one, and of its Scopes
+    /// the one after the last of that Tenant. The pair stays due.
+    fn take(&mut self) -> Option<DuePair> {
+        let tenant = match self.last_tenant {
+            Some(last) => self
+                .due
+                .range((Bound::Excluded(last), Bound::Unbounded))
+                .next()
+                .or_else(|| self.due.iter().next()),
+            None => self.due.iter().next(),
+        };
+        let (&tenant, scopes) = tenant?;
+        let scope = match self.last_scope.get(&tenant) {
+            Some(last) => scopes
+                .range::<str, _>((Bound::Excluded(last.as_str()), Bound::Unbounded))
+                .next()
+                .or_else(|| scopes.first()),
+            None => scopes.first(),
+        }?
+        .clone();
+        self.last_tenant = Some(tenant);
+        self.last_scope.insert(tenant, scope.clone());
+        Some(DuePair {
+            tenant: TenantId(tenant),
+            scope: Scope::new(scope),
+        })
+    }
+}
+
+impl Pipeline {
+    /// One slot of a worker that finds its own work: it takes pairs from
+    /// `turns` and runs one stage or one `maintain` run of each, until `stop`
+    /// is set. It acts on a pair as [`Store::as_worker`] for that pair alone.
+    /// A call that fails is logged, counted and tried again later.
+    ///
+    /// Of `settings` it uses [`poll_interval`](WorkerSettings::poll_interval):
+    /// a slot runs one stage at a time, so it has no batch. A stage runs for
+    /// as long as its own deadline allows, and one still running when `stop`
+    /// is set gets the grace period.
+    ///
+    /// With [`QueueSettings::maintain_every`](super::QueueSettings) set, a
+    /// Scope is scheduled when the slot works it, so one that never had due
+    /// work is not.
+    ///
+    /// It starts no task. The caller runs each slot on one (ADR-0017).
+    pub async fn work_due(
+        &self,
+        store: &Store,
+        turns: &Turns,
+        slot: &Slot,
+        settings: &WorkerSettings,
+        stop: &Stop,
+    ) -> WorkerReport {
+        let mut total = WorkerReport::default();
+        while !stop.is_stopped() {
+            let wait = match turns.next(store, settings.poll_interval).await {
+                Ok(Next::Run(pair)) => {
+                    slot.set(Some(pair.scope.clone()));
+                    let caller = store.as_worker(pair.tenant, pair.scope.clone(), None);
+                    let ran = self.run_one(&caller, pair.tenant, stop).await;
+                    slot.set(None);
+                    match ran {
+                        Ok(report) => {
+                            if total.add(&report) {
+                                turns.ran(&pair).await;
+                            } else {
+                                turns.gave_nothing(&pair).await;
+                            }
+                        }
+                        Err(e) => {
+                            total.errors += 1;
+                            log_queue_error(e);
+                            turns.gave_nothing(&pair).await;
+                        }
+                    }
+                    continue;
+                }
+                Ok(Next::Wait(until)) => until,
+                Err(e) => {
+                    total.errors += 1;
+                    log_queue_error(e.into());
+                    Instant::now() + settings.poll_interval
+                }
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(wait) => {}
+                () = stop.stopped() => {}
+            }
+        }
+        total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(tenant: u128, scope: &str) -> DuePair {
+        DuePair {
+            tenant: TenantId(Uuid::from_u128(tenant)),
+            scope: Scope::new(scope),
+        }
+    }
+
+    fn turns(state: &mut State, n: usize) -> Vec<(u128, String)> {
+        std::iter::from_fn(|| state.take())
+            .take(n)
+            .map(|p| (p.tenant.0.as_u128(), p.scope.as_str().to_owned()))
+            .collect()
+    }
+
+    fn named(expected: &[(u128, &str)]) -> Vec<(u128, String)> {
+        expected
+            .iter()
+            .map(|(t, s)| (*t, (*s).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_tenant_with_many_scopes_gets_no_more_turns_than_a_tenant_with_one() {
+        let mut state = State::default();
+        state.replace([pair(1, "a"), pair(1, "b"), pair(1, "c"), pair(2, "z")]);
+
+        assert_eq!(
+            turns(&mut state, 6),
+            named(&[(1, "a"), (2, "z"), (1, "b"), (2, "z"), (1, "c"), (2, "z")])
+        );
+        assert_eq!(turns(&mut state, 1), named(&[(1, "a")]));
+    }
+
+    #[test]
+    fn the_turn_goes_on_where_it_was_after_the_pairs_are_read_again() {
+        let mut state = State::default();
+        let all = [pair(1, "a"), pair(1, "b"), pair(2, "a")];
+        state.replace(all.clone());
+        assert_eq!(turns(&mut state, 1), named(&[(1, "a")]));
+
+        state.replace(all);
+
+        assert_eq!(turns(&mut state, 2), named(&[(2, "a"), (1, "b")]));
+    }
+
+    #[test]
+    fn a_pair_that_gave_nothing_is_not_handed_out_until_it_is_read_again() {
+        let mut state = State::default();
+        state.replace([pair(1, "a"), pair(2, "a")]);
+
+        state.remove(&pair(1, "a"));
+
+        assert_eq!(turns(&mut state, 2), named(&[(2, "a"), (2, "a")]));
+        state.remove(&pair(2, "a"));
+        assert!(state.take().is_none());
+    }
+}

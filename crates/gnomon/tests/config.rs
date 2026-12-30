@@ -474,6 +474,7 @@ fn the_server_section_has_defaults_and_takes_the_overlay() {
     assert_eq!(config.server.database_tls, DatabaseTls::Verify);
     assert!(config.server.worker.scopes.is_empty());
     assert_eq!(config.server.worker.tenant, None);
+    assert_eq!(config.server.worker.concurrent_stages.get(), 4);
 
     let config = Config::from_toml(
         &format!(
@@ -485,6 +486,18 @@ fn the_server_section_has_defaults_and_takes_the_overlay() {
     assert_eq!(config.server.listen.to_string(), "0.0.0.0:9000");
     assert_eq!(config.server.database_tls, DatabaseTls::Plaintext);
     assert_eq!(config.server.worker.scopes, ["support"]);
+
+    let stages = |n: &'static str| {
+        Config::from_value(
+            dict(),
+            env([("GNOMON_SERVER__WORKER__CONCURRENT_STAGES", n)]),
+        )
+    };
+    assert_eq!(
+        stages("16").unwrap().server.worker.concurrent_stages.get(),
+        16
+    );
+    stages("0").expect_err("a worker that runs no stage is refused");
 }
 
 /// The connection string holds a password, and the worker's signing key and

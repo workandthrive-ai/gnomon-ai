@@ -1015,6 +1015,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "deadpool-postgres",
+ "futures-util",
  "gnomon-conformance",
  "gnomon-model",
  "httpdate",

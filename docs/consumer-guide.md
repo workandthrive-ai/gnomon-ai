@@ -230,9 +230,20 @@ A stage that fails in a way that can pass with time, such as a network error, a 
 
 The retry limit ends a stage once it has had 34 attempts and was queued 24 hours ago or longer. An `add_episode` that waits, repeated with the same `episode_id`, takes attempts without a wait between them, so it can use up the 34 early. The stage is then still retried until the 24 hours have passed, and a retry set before then runs even when it falls due later. A stage whose worker stops on every attempt, for example because the process runs out of memory, reaches the limit too. The claim after that marks it failed, with `stage.abandoned` as its error code, and goes on to the next one. No attempt ran, so the `failed` count of `run_queue` does not include it. The Episode's stage record shows it.
 
-The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker (`[server.worker]`). `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
+The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker. `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
 
-With the Rust crate, `Store::due_pairs` lists the Tenant and Scope pairs with due work across all Tenants, so your job need not be given them. Run the queue for each pair on a worker caller of that pair. A Scope key can name a person, so do not log one. The server's worker and the bindings do not use it yet.
+The server's worker needs no list of Scopes. It finds the Tenant and Scope pairs with due work and runs each as a worker of that pair alone. It runs `server.worker.concurrent_stages` stages at once, 4 by default, and hands each free place to the Tenants in turn, and within a Tenant to its Scopes in turn, so a busy Tenant does not hold back another. It looks for new pairs at most once a second. `server.worker.tenant` and `server.worker.scopes` restrict it, each on its own:
+
+| Set | The worker claims |
+|---|---|
+| neither | every Scope of every Tenant |
+| `scopes` | those Scope keys in every Tenant, which in a single-tenant deployment is those Scopes of the default Tenant |
+| `tenant` | every Scope of that Tenant |
+| both | those Scopes of that Tenant |
+
+An earlier release's worker claimed nothing without `scopes`. To keep a process from claiming work, start it with `--no-worker`. MCP's `add_episode` returns without waiting when the server's own worker claims the Episode's Scope, which with no list is every Scope.
+
+With the Rust crate, `Store::due_pairs` lists the Tenant and Scope pairs with due work across all Tenants, so your job need not be given them. Run the queue for each pair on a worker caller of that pair. A Scope key can name a person, so do not log one. The bindings do not offer it yet.
 
 `run_queue` claims due stages and runs them one after another until the queue is empty, `max_stages` have run, or `deadline_ms` passes. A stage still running at the deadline gets `[pipeline] queue_grace` seconds to finish. After that it is abandoned: its lease must end before another worker retries it, and the model calls it made are spent again.
 

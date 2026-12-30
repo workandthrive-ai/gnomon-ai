@@ -41,6 +41,7 @@ mod resolve;
 mod roles;
 mod sentences;
 mod summaries;
+mod turns;
 mod usage;
 pub mod valid_time;
 
@@ -61,6 +62,7 @@ pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, Worke
 pub use resolve::ResolutionSettings;
 pub use roles::{Callbacks, Roles};
 pub use summaries::{SummaryOutcome, SummaryRefresh};
+pub use turns::{Slot, Turns};
 
 use std::sync::Arc;
 use std::time::Duration;

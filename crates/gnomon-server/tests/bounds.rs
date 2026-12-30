@@ -129,9 +129,15 @@ fn hold_add_episode(server: &Running, token: &str) -> tokio::task::JoinHandle<u1
 /// A server on `db` whose model is `model`, with the API and MCP on, and at
 /// most `cap` requests in flight.
 async fn capped(db: &TestDb, model: Arc<HoldingModel>, cap: usize) -> Running {
+    // With no worker, every `add_episode` runs its own stages, so the model
+    // holds it.
+    let components = Components {
+        worker: false,
+        ..Components::all()
+    };
     Running::start_custom(
         &db.login_url(),
-        Components::all(),
+        components,
         model,
         move |app| app.with_max_requests_in_flight(cap.try_into().unwrap()),
         std::future::pending(),

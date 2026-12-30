@@ -1509,6 +1509,32 @@ async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
     assert_eq!(added["complete"], true, "{added}");
 }
 
+/// With no configured list the worker finds every Scope's work, so
+/// `add_episode` returns at once in any Scope (#421).
+#[tokio::test]
+async fn add_episode_returns_at_once_when_the_worker_has_no_list() {
+    Capture::install();
+    let db = support::TestDb::migrated().await;
+    let tenant = db.default_tenant().await.to_string();
+    let server = Running::start_configured(
+        &db.login_url(),
+        Components::all(),
+        WorkerConfig::default(),
+        McpConfig::default(),
+    )
+    .await;
+    let token = server.mcp_token(&tenant, &["support", "hr"]);
+    let client = connect(&server.mcp_url(), Some(&token), None)
+        .await
+        .unwrap();
+
+    for scope in ["support", "hr"] {
+        let added = call(&client, "add_episode", new_episode(scope)).await;
+        let added = added.structured_content.unwrap();
+        assert_eq!(added["complete"], false, "{scope}: {added}");
+    }
+}
+
 /// A worker that names a Tenant claims only that Tenant's stages, so
 /// `add_episode` returns at once for a caller in that Tenant and waits for
 /// a caller in another, whose stages no worker will run (ADR-0019).

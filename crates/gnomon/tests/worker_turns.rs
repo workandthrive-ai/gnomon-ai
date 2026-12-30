@@ -1,0 +1,293 @@
+//! The worker that finds its own work (#421, ADR-0036, ADR-0060):
+//! `Pipeline::work_due` slots on one `Turns`, against Postgres in
+//! multi-tenant mode, with a scripted model.
+
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use gnomon::config::WorkerConfig;
+use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
+use gnomon::pipeline::{
+    AddEpisode, Ontology, Pipeline, Slot, Stop, Turns, WorkerReport, WorkerSettings,
+};
+use gnomon::{Scope, Store, TenantId};
+use gnomon_conformance::script::scripted_reply;
+use jiff::Timestamp;
+use support::TestDb;
+
+/// Finds no Node, so each Episode has a graph stage and a Sentence stage with
+/// nothing to write, and keeps the Episode
+/// named in each call: the word after `#`.
+#[derive(Default)]
+struct Model {
+    seen: Mutex<Vec<String>>,
+}
+
+impl ModelClient for Model {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        let text = &request.messages[0].text;
+        if let Some((_, after)) = text.split_once('#') {
+            let name = after.split(|c: char| !c.is_ascii_alphanumeric()).next();
+            self.seen.lock().unwrap().extend(name.map(str::to_owned));
+        }
+        let reply = scripted_reply(&request.schema, text);
+        Box::pin(async move { Ok(ModelReply::new(reply.to_string())) })
+    }
+}
+
+impl Model {
+    /// The Episodes in the order the model first read each.
+    fn order(&self) -> Vec<String> {
+        let mut order = Vec::new();
+        for name in self.seen.lock().unwrap().iter() {
+            if !order.contains(name) {
+                order.push(name.clone());
+            }
+        }
+        order
+    }
+}
+
+struct Queue {
+    db: TestDb,
+    store: Store,
+    model: Arc<Model>,
+    pipeline: Pipeline,
+}
+
+impl Queue {
+    async fn new() -> Queue {
+        let db = TestDb::migrated().await;
+        db.switch_to_multi_tenant().await;
+        // Records the claims under which each stage record was written.
+        db.admin()
+            .await
+            .batch_execute(
+                "create table public.written (tenant_id uuid, scope text, claims jsonb);
+                 grant insert on public.written to public;
+                 create function public.note_claims() returns trigger language plpgsql as $$
+                 begin
+                   insert into public.written values
+                     (new.tenant_id, new.scope,
+                      current_setting('request.jwt.claims')::jsonb);
+                   return new;
+                 end $$;
+                 create trigger note_claims after update on gnomon.stage_record
+                   for each row execute function public.note_claims()",
+            )
+            .await
+            .unwrap();
+        let store = db.store().await;
+        let model = Arc::new(Model::default());
+        let pipeline = Pipeline::new(
+            Models::new(model.clone(), model.clone()),
+            Ontology::default(),
+        );
+        Queue {
+            db,
+            store,
+            model,
+            pipeline,
+        }
+    }
+
+    /// Stores an Episode of `scope` in `tenant` with a pending stage.
+    async fn add(&self, tenant: TenantId, scope: &str, name: &str) {
+        let caller = self.store.as_worker(tenant, Scope::new(scope), None);
+        let at: Timestamp = "2026-03-01T09:00:00Z".parse().unwrap();
+        let mut request = AddEpisode::new(Scope::new(scope), format!("{name} happened."), at);
+        request.tenant = Some(tenant);
+        request.wait = false;
+        self.pipeline.add_episode(&caller, request).await.unwrap();
+    }
+
+    /// One entry for each succeeded stage, and one for each other stage.
+    async fn stages(&self) -> (Vec<(TenantId, String)>, Vec<(TenantId, String)>) {
+        let rows = self
+            .db
+            .admin()
+            .await
+            .query(
+                "select tenant_id::text, scope, status = 'succeeded' from gnomon.stage_record
+                 order by 1, 2",
+                &[],
+            )
+            .await
+            .unwrap();
+        let mut done = Vec::new();
+        let mut left = Vec::new();
+        for row in rows {
+            let tenant = TenantId(row.get::<_, String>(0).parse().unwrap());
+            let pair = (tenant, row.get::<_, String>(1));
+            if row.get(2) { &mut done } else { &mut left }.push(pair);
+        }
+        (done, left)
+    }
+
+    /// Runs `slots` slots of a worker restricted by `only` until the stages
+    /// of `episodes` Episodes have succeeded.
+    async fn work(&self, only: WorkerConfig, slots: usize, episodes: usize) -> Vec<WorkerReport> {
+        let expected = 2 * episodes;
+        let turns = Turns::new(only);
+        let stop = Stop::new();
+        let settings = WorkerSettings {
+            poll_interval: Duration::from_millis(50),
+            ..WorkerSettings::default()
+        };
+        let held: Vec<Slot> = (0..slots).map(|_| Slot::default()).collect();
+        let working = join_all(held.iter().map(|slot| {
+            self.pipeline
+                .work_due(&self.store, &turns, slot, &settings, &stop)
+        }));
+        let until = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            while self.stages().await.0.len() < expected {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the worker did not run {expected} stages: {:?}",
+                    self.stages().await
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // Long enough for another read of the pairs, so a stage the
+            // worker should leave alone would have been claimed.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop.stop();
+        };
+        let (reports, ()) = tokio::join!(working, until);
+        assert!(held.iter().all(|slot| slot.scope().is_none()));
+        reports
+    }
+}
+
+#[tokio::test]
+async fn with_no_list_the_worker_runs_every_pairs_work_under_claims_for_that_pair_alone() {
+    let q = Queue::new().await;
+    let (a, b) = (support::tenant(), support::tenant());
+    for (tenant, scope) in [(a, "support"), (a, "sales"), (b, "support")] {
+        q.add(tenant, scope, "#e").await;
+    }
+
+    let reports = q.work(WorkerConfig::default(), 2, 3).await;
+
+    let (done, left) = q.stages().await;
+    assert_eq!(done.len(), 6, "{done:?}");
+    assert_eq!(left, []);
+    assert_eq!(reports.iter().map(|r| r.succeeded).sum::<usize>(), 6);
+    assert_eq!(reports.iter().map(|r| r.errors).sum::<usize>(), 0);
+    // Every write of a stage record was made as a worker whose claims name
+    // the record's Tenant and Scope and nothing else.
+    let rows =
+        q.db.admin()
+            .await
+            .query(
+                "select claims = jsonb_build_object(
+                 'role', 'gnomon_worker',
+                 'app_metadata', jsonb_build_object(
+                     'tenant_id', tenant_id, 'scopes', jsonb_build_array(scope))),
+               claims::text from public.written",
+                &[],
+            )
+            .await
+            .unwrap();
+    assert!(rows.len() >= 6, "a claim and an end for each stage");
+    for row in rows {
+        assert!(row.get::<_, bool>(0), "{}", row.get::<_, String>(1));
+    }
+}
+
+/// The configured Tenant and Scopes, and the pairs the worker then claims.
+type Restriction = (
+    Option<TenantId>,
+    &'static [&'static str],
+    Vec<(TenantId, &'static str)>,
+);
+
+#[tokio::test]
+async fn a_configured_tenant_and_list_of_scopes_each_restrict_the_worker() {
+    let (a, b) = (support::tenant(), support::tenant());
+    let all = [(a, "support"), (a, "sales"), (b, "support"), (b, "sales")];
+    let cases: [Restriction; 3] = [
+        (Some(a), &[], vec![(a, "support"), (a, "sales")]),
+        (None, &["support"], vec![(a, "support"), (b, "support")]),
+        (Some(b), &["sales"], vec![(b, "sales")]),
+    ];
+    for (tenant, scopes, claimed) in cases {
+        let q = Queue::new().await;
+        for (tenant, scope) in all {
+            q.add(tenant, scope, "#e").await;
+        }
+        let only = WorkerConfig {
+            tenant: tenant.map(|t| t.0),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            ..WorkerConfig::default()
+        };
+
+        q.work(only, 2, claimed.len()).await;
+
+        let mut expected: Vec<_> = claimed.iter().map(|(t, s)| (*t, (*s).to_owned())).collect();
+        expected.sort_by_key(|(t, s)| (t.0, s.clone()));
+        let (mut done, left) = q.stages().await;
+        done.dedup();
+        assert_eq!(done, expected);
+        assert_eq!(left.len(), all.len() - claimed.len());
+    }
+}
+
+/// One Tenant with work in many Scopes, queued first, does not keep another's
+/// waiting until it is done.
+#[tokio::test]
+async fn a_busy_tenant_does_not_starve_another() {
+    let q = Queue::new().await;
+    // The busy Tenant sorts first, so it has the first turn.
+    let (busy, quiet) = (
+        TenantId(uuid::Uuid::from_u128(1)),
+        TenantId(uuid::Uuid::from_u128(2)),
+    );
+    for i in 0..6 {
+        q.add(busy, &format!("scope-{i}"), &format!("#busy{i}"))
+            .await;
+    }
+    q.add(quiet, "scope", "#quiet").await;
+
+    q.work(WorkerConfig::default(), 1, 7).await;
+
+    let order = q.model.order();
+    assert_eq!(order.len(), 7, "{order:?}");
+    let turn = order.iter().position(|name| name == "quiet").unwrap();
+    assert_eq!(turn, 1, "the quiet Tenant waited its turn out: {order:?}");
+}
+
+/// A Scope whose queue lock another claim holds gives a claim nothing. The
+/// worker goes on to the other pairs, and takes it once the lock is free.
+#[tokio::test]
+async fn a_scope_another_claim_holds_is_passed_over_and_taken_later() {
+    let q = Queue::new().await;
+    let tenant = support::tenant();
+    q.add(tenant, "held", "#held").await;
+    q.add(tenant, "free", "#free").await;
+    let holder = q.db.admin().await;
+    holder
+        .execute(
+            "select pg_advisory_lock(gnomon.queue_lock_key($1::text::uuid, 'held'))",
+            &[&tenant.0.to_string()],
+        )
+        .await
+        .unwrap();
+
+    let reports = q.work(WorkerConfig::default(), 1, 1).await;
+
+    let free = (tenant, "free".to_owned());
+    assert_eq!(q.stages().await.0, [free.clone(), free]);
+    assert_eq!(reports[0].errors, 0);
+    holder
+        .execute("select pg_advisory_unlock_all()", &[])
+        .await
+        .unwrap();
+    q.work(WorkerConfig::default(), 1, 2).await;
+}

@@ -496,15 +496,11 @@ impl Tools {
     /// Whether a worker will run the stages of an Episode in `scope` and
     /// `tenant`, so `add_episode` need not wait: one runs in another
     /// process (`server.worker.elsewhere`), or this process runs its worker
-    /// and the worker claims the Scope. A worker that names no Tenant works
-    /// in the default Tenant, which in a single-tenant deployment is every
-    /// caller's; one that names a Tenant claims only that Tenant's stages.
+    /// and the worker claims the Scope
+    /// ([`WorkerConfig::claims`](gnomon::config::WorkerConfig::claims)).
     fn worker_claims(&self, tenant: Option<Uuid>, scope: &str) -> bool {
         let worker = &self.app.worker;
-        worker.elsewhere
-            || (self.worker
-                && worker.scopes.iter().any(|s| s == scope)
-                && worker.tenant.is_none_or(|t| Some(t) == tenant))
+        worker.elsewhere || (self.worker && worker.claims(tenant, scope))
     }
 
     /// Whether the `add_episode` of this body runs its stages before it

@@ -29,6 +29,13 @@ impl ModelClient for Scripted {
     }
 }
 
+/// Every component but the worker.
+const NO_WORKER: Components = Components {
+    api: true,
+    mcp: true,
+    worker: false,
+};
+
 /// A running server and the issuer whose tokens it accepts.
 pub struct Running {
     pub base: String,
@@ -53,9 +60,13 @@ pub struct Reply {
 }
 
 impl Running {
-    /// A server on the database at `url`, with `components` on and a worker
-    /// that claims nothing.
+    /// A server on the database at `url`, with `components` on and no
+    /// worker.
     pub async fn start(url: &str, components: Components) -> Running {
+        let components = Components {
+            worker: false,
+            ..components
+        };
         Running::start_with(url, components, WorkerConfig::default()).await
     }
 
@@ -64,15 +75,15 @@ impl Running {
         Running::launch(url, components, worker, McpConfig::default(), None).await
     }
 
-    /// A server with every component on that asks `limiter` before each call.
+    /// A server with no worker that asks `limiter` before each call.
     pub async fn start_with_limiter(url: &str, limiter: Arc<dyn RateLimiter>) -> Running {
         let (worker, mcp) = (WorkerConfig::default(), McpConfig::default());
-        Running::launch(url, Components::all(), worker, mcp, Some(limiter)).await
+        Running::launch(url, NO_WORKER, worker, mcp, Some(limiter)).await
     }
 
-    /// A server with every component on and these MCP settings.
+    /// A server with no worker and these MCP settings.
     pub async fn start_with_mcp(url: &str, mcp: McpConfig) -> Running {
-        Running::launch(url, Components::all(), WorkerConfig::default(), mcp, None).await
+        Running::launch(url, NO_WORKER, WorkerConfig::default(), mcp, None).await
     }
 
     /// A server with `components` on, whose worker settings are `worker`

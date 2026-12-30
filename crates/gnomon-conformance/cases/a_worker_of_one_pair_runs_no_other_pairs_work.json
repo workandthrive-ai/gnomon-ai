@@ -1,0 +1,154 @@
+{
+  "name": "a worker of one Tenant and Scope pair runs that pair's work and no other's",
+  "caller": {
+    "scopes": [
+      "support",
+      "sales"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "sales",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000201",
+        "content": "[Cid] reported a problem to [Dee].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "count_due",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 0,
+          "maintains": 0
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 0,
+          "succeeded": 0,
+          "stopped": "empty",
+          "left_due": {
+            "stages": 0,
+            "maintains": 0
+          }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Cid",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000202",
+        "content": "[Ann] reported a problem to [Bea].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "count_due",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 1,
+          "maintains": 0
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 2,
+          "succeeded": 2,
+          "stopped": "empty",
+          "left_due": {
+            "stages": 0,
+            "maintains": 0
+          }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Ann",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Cid",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    }
+  ]
+}
