@@ -333,3 +333,19 @@ fn erasing_a_second_source_after_a_retraction_reads_as_erasing_both() {
         assert_eq!(spans(&c, &ops, SAM, &[]), [(day(16), day(24))]);
     }
 }
+
+/// A repeat that states the end is its own source of it, so the end stays.
+#[test]
+fn a_repeat_that_states_the_end_keeps_it() {
+    let (c, mut ops) = sam_and_jo(None);
+    ops.push(Op::Repeat {
+        place: SAM,
+        episode: 2,
+        day: 20,
+        span: Span {
+            from: None,
+            to: day(24),
+        },
+    });
+    assert_eq!(without(&c, &ops, SAM, 0), [(day(16), day(24))]);
+}

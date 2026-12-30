@@ -1,31 +1,37 @@
 # Prototype: the merge as one pass over a log
 
-This is a throwaway branch. It asks whether the merge and Erasure rules (ADR-0007, ADR-0008, ADR-0055, ADR-0058) can be stated without suppliers, held groups and a rule recorded on each row. The code is `crates/gnomon-model/src/one_pass.rs`, compared with the reference model in `crates/gnomon-model/tests/one_pass.rs`. `tests/one_pass_edges.rs` covers what that model does not: precision, Corrections and Edges that take bounds from each other. It has no database, and nothing here measures speed. `docs/adr/0061-the-merge-is-one-pass-over-the-stored-rows.md` is a draft of the decision.
+This is a throwaway branch. It asks whether the merge and Erasure rules (ADR-0007, ADR-0008, ADR-0055, ADR-0058) can be stated without suppliers, held groups and a rule recorded on each row. The code is `crates/gnomon-model/src/one_pass.rs`, compared with the reference model in `crates/gnomon-model/tests/one_pass.rs`. `tests/one_pass_edges.rs` covers what that model does not: precision, Corrections and Edges that take bounds from each other. `tests/one_pass_agreed.rs` asserts each agreed change of behaviour as a worked case. It has no database, and nothing here measures speed. `docs/adr/0061-the-merge-applies-stored-rows-in-order.md` is a draft of the decision.
 
 ## The design
 
 - A write that takes a bound from another Episode stores the instant and the places it may come from. The bound holds while a standing Episode states that instant for one of those places, and otherwise falls back to what the write's own Episode stated. Once it stops holding it does not return. The merge reads no supplier. The prototype records them only so that the tests can compare with ADR-0058.
 - A statement of a bound is one row that names every bound it moves. Rows apply in the order they were recorded. One applies whole, or not at all when it is outranked or would leave an empty Valid time. A start refused beside an end of the same repeat is tried once more after it.
-- A Kind's rule cannot change once anything is stored. The comparison leaves rule changes out of both sides.
+- Where two statements cannot both be true, the lower-ranked one gives way and the pass runs again without it. It gives way only if that makes room, so never where the Contribution's own bound is in the way too. Each run holds one more row, so the loop ends.
+- A repeat stores a statement for each bound it states, a confirmation too.
+- A Kind's rule cannot change while anything is stored. The comparison leaves rule changes out of both sides.
 
 The first idea was a link to the rows a bound came from (commit `3a0e7a1` has it). It differs from today about ten times as often in ordinary histories, because a link misses an Episode that states the same instant later.
+
+## The "lapsed" mark
+
+The mark can be worked out from the log, so Retract Episode updates no other Episode's row. A bound lapsed at the first Retract Episode after it was taken that left no standing Episode stating it, counting the rows recorded by then.
+
+An Erasure still has to store the answer before it deletes rows. Episodes A and B state a date, another Edge takes it, A is retracted, C states it and B is erased. Retracting A must read as erasing it, and where A was erased the bound holds. A history with no B leaves the same rows and Retraction times, and there it has lapsed. So the log alone cannot tell them apart. The row holds the Recorded time of the lapse, if any, and the time up to which the Erasure judged.
+
+Both versions read the same in 600,000 histories with Erasures in the middle, for every set of erased Episodes and every earlier Recorded time. 43,724 of them had both a Retract Episode and an Erasure in the sequence. That comparison was a temporary test and is not in the tree.
 
 ## Results
 
 | Histories | Count | Differ from the reference model |
 |---|---|---|
-| The reference model's own generator | 24,000 | 6 (0.03%) |
-| Dense: one Node, many statements of bounds | 60,000 | 182 (0.30%) |
+| The reference model's own generator | 24,000 | 25 (0.10%) |
+| Dense: one Node, many statements of bounds | 60,000 | 181 (0.30%) |
 
-Of the 60,000 dense histories, 1,006 hold a group for a lost bound and 179 hold one for an empty Valid time, so the logic this removes was exercised, the second kind thinly.
+Before repeats stored their confirmations the counts were 6 and 166. The added differences are of two kinds. A confirmation now blocks a change from a lower or an older source. And a confirmed bound stays once its first source is retracted or erased, on either merge rule, which the user agreed on 29 December. They were sorted by rule and by whether anything was erased or retracted, and the smallest case of each sort was read. Not every difference was read.
 
-In every generated history checked, no date that only erased Episodes stated remained in a read. "Erased" still differs from "never existed" about as often as today: 7,075 against 7,077 of 96,304 Episodes.
+Of the 60,000 dense histories, 1,006 hold a group for a lost bound in the reference model and 179 hold one for an empty Valid time, so the logic this removes was exercised, the second kind thinly.
 
-The breakdown below is of the first version, commit `3a0e7a1`, which had 186 differences. The final one has 104 and 78 in place of 103 and 83:
-
-- 103 are in histories where the reference model holds a group to avoid an empty Valid time. Statements contradict each other there and the two designs keep different ones. Not each was read.
-- 83 are in other histories. Leaving out one deliberate change, storing a statement that confirms the bound a Version already has, brought the same count to 17. Storing it keeps the bound once the Episode that first stated it is gone, which ADR-0058 lists as a gap. It also lets a high-Authority confirmation block a later low-Authority change, with nothing erased. The switch used for that run is not in the code.
-- The 17 were not all read. One lost a start that a standing Episode stated, which led to the retry above.
+In every generated history checked, no date that only erased Episodes stated remained in a read. "Erased" still differs from "never existed" about as often as today: 7,054 against 7,077 of 96,304 Episodes.
 
 ## Two Edges, Corrections and precision
 
@@ -35,10 +41,10 @@ There is no reference model for these. The random histories of `tests/one_pass_e
 - A taken bound holds while any Episode that ADR-0058 would record as its supplier stands.
 - No bound shown is one that only erased Episodes stated.
 - Retracting an Episode at any point reads as erasing it there, at every later write too.
-- Erasing two Episodes one by one reads as erasing them at once.
+- Erasing two Episodes one by one, in either order, reads as erasing them at once.
 - A read as of an earlier Recorded time never changes unless an Episode is erased.
 
-All of them held in 1,000,000 histories on the final code. In 734,749 of those a bound was taken, in 589,380 a taken bound stopped holding, in 49,258 one could come from both Edges, and 358,387 had a Correction.
+All of them held in 1,000,000 histories on the final code. In 734,936 of those a bound was taken, in 589,396 a taken bound stopped holding, in 49,679 one could come from both Edges, and 358,209 had a Correction.
 
 The larger runs mattered. The default of 16,000 histories passed while two faults were left, which runs of 400,000 and 600,000 found:
 
@@ -47,19 +53,23 @@ The larger runs mattered. The default of 16,000 histories passed while two fault
 
 Hand-written cases state what `precision.rs` and `borrowed_bound.rs` pin. These results differ from the Store:
 
-- A repeat of a held older Edge loses the end with the Episode that stated it. The Store keeps it, a gap ADR-0058 records.
+- A repeat of a held older Edge that states no end loses the end with the Episode that stated it. The Store keeps it, a gap ADR-0058 records.
 - The older Edge falls back to a later end its own Episode stated. ADR-0058 leaves this open.
 - A later Episode that states the other Edge's start again, while the end still holds, keeps the older Edge's end. ADR-0058 says today that it does not.
 - A repeat reads at the precision its Version shows. The Store can read finer. ADR-0058 leaves this open.
 
-Faults were planted in the code to test the tests, and each was caught in the end. One, which dated a lapse by the first of two Retractions, was caught only after a case by hand was added for it. The random histories still miss it.
+Faults were planted in the code to test the tests. Two got past the random histories and are caught only by cases written by hand: letting a higher-ranked statement give way to a lower one, and giving way where that makes no room.
+
+Two choices are not pinned by any test. Where several lower statements stand in the way, the lowest gives way first. The rule that a start and an end of one transaction do not displace each other cannot be reached here, because a repeat of the prototype states one start and one end of a Valid time that is not empty. The Store's repeat can state several, so a real version needs a test.
 
 ## What a real version still has to answer
 
 - An Erasure and Retract Episode must find and recompute each place that took a bound from a place they change. That needs an index on the places a bound may come from.
-- Both update taken bounds on other Episodes' rows, which are otherwise never updated.
+- An Erasure updates taken bounds on other Episodes' rows, which are otherwise never updated. A table of their own is the alternative.
+- A write and a Retract Episode can miss each other (ADR-0028, and F2 of the audit). Taken bounds widen this. The lock that closes it has no design yet.
 - The prototype recomputes everything from the start of the log. What the pass costs in SQL or Rust on a long history is not known.
 - Writes that run at the same time, locks, Scopes and row-level security are not covered. Nor are Aliases.
+- A vaguer date still replaces an exact one it agrees with, as today.
 - The hand-written cases were written from the Store's tests by reading. The Store's own suite has not run against this design.
 
 ## Running it
