@@ -3293,7 +3293,10 @@ create trigger episode_retraction_check_insert before insert on gnomon.episode_r
 -- either. It takes no lock, and asks no more than that look-up by primary
 -- key. Erasure's replay is let past, as it is past the other checks of a
 -- write (ADR-0009). It is inline because it runs at commit as whoever
--- commits, and callers execute only the Store's functions.
+-- commits, and callers execute only the Store's functions. A caller can run
+-- it at the insert instead, with `set constraints`, before a later Retract
+-- Episode of the same transaction:
+-- `gnomon.retraction_of_written_episode_check` refuses that one.
 create function gnomon.write_of_retracted_episode_check() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
@@ -3345,6 +3348,62 @@ create constraint trigger community_citation_of_retracted_episode
   deferrable initially deferred
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
+
+-- The other half of the check above, from the Episode Retraction's side
+-- (ADR-0028, #695): a transaction is refused if it retracts an Episode and
+-- holds a row it wrote that names it. `set constraints` can bring the check
+-- of the row forward to its insert, where no retraction exists yet. It can
+-- only bring this one forward to the retraction's insert, which every such
+-- row precedes, and a row written after it finds the retraction. A row is
+-- this transaction's by its Recorded time, its transaction mark, or both, as
+-- ADR-0009's delete policies tell it, so a row Erasure replayed, which keeps
+-- neither, is not one.
+create function gnomon.retraction_of_written_episode_check() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    t constant timestamptz := transaction_timestamp();
+    me constant xid8 := pg_current_xact_id();
+  begin
+    if exists (
+      select from gnomon.contribution x
+      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
+        and x.recorded_at = t
+    ) or exists (
+      select from gnomon.statement x
+      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
+        and x.recorded_at = t
+    ) or exists (
+      select from gnomon.bound_statement x
+      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
+        and x.recorded_at = t
+    ) or exists (
+      select from gnomon.citation x
+      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
+        and x.recorded_at = t and x.written_in = me
+    ) or exists (
+      select from gnomon.summary_citation x
+      join gnomon.summary s on s.tenant_id = x.tenant_id and s.id = x.summary_id
+      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
+        and x.written_in = me and s.recorded_from = t
+    ) or exists (
+      select from gnomon.community_citation x
+      join gnomon.community c on c.tenant_id = x.tenant_id and c.id = x.community_id
+      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
+        and x.written_in = me and c.recorded_from = t
+    ) then
+      raise exception using errcode = '9GW01',
+        message = format('Episode %s is retracted, and a retracted Episode takes no new '
+          'Contribution, statement, bound statement or Citation', new.episode_id);
+    end if;
+    return null;
+  end
+  $$;
+
+create constraint trigger retraction_of_written_episode
+  after insert on gnomon.episode_retraction
+  deferrable initially deferred
+  for each row execute function gnomon.retraction_of_written_episode_check();
 
 -- A Citation the merge gives a candidate Version: the property, the Episode
 -- and the place, whether the step recorded the Contribution, and the
