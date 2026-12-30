@@ -473,6 +473,76 @@ async fn a_call_returns_at_its_deadline_and_says_the_abandoned_stage_remains() {
     assert!(report.work_left);
 }
 
+/// A claim that waits on the database is given up on at the deadline too. The
+/// lock lets the pairs be read and holds every write of a stage record.
+#[tokio::test]
+async fn a_claim_that_does_not_answer_does_not_hold_the_call_past_its_deadline() {
+    let mut q = Queue::new().await;
+    q.pipeline = q.pipeline.with_queue(QueueSettings {
+        deadline_grace: Duration::ZERO,
+        ..QueueSettings::default()
+    });
+    q.add(support::tenant(), "support", "#a").await;
+    let holder = q.db.admin().await;
+    holder
+        .batch_execute("begin; lock table gnomon.stage_record in share mode")
+        .await
+        .unwrap();
+    let turns = Turns::new(WorkerConfig::default());
+
+    // Sooner than the statement timeout, which would end the claim.
+    let report = tokio::time::timeout(
+        Duration::from_secs(20),
+        q.run_due(&turns, None, Duration::from_secs(2), 100),
+    )
+    .await
+    .expect("the call returned by its deadline");
+
+    assert_eq!(report.stopped, QueueStop::Deadline);
+    assert_eq!((report.stages, report.abandoned), (0, 1));
+    assert!(report.work_left);
+}
+
+/// Past its deadline the call does not read the pairs again, since that read
+/// could hang.
+#[tokio::test]
+async fn a_call_past_its_deadline_does_not_wait_for_another_read() {
+    let mut q = Queue::new().await;
+    let silent = Arc::new(Silent);
+    q.pipeline = Pipeline::new(Models::new(silent.clone(), silent), Ontology::default())
+        .with_queue(QueueSettings {
+            deadline_grace: Duration::ZERO,
+            ..QueueSettings::default()
+        });
+    q.add(support::tenant(), "support", "#a").await;
+    let turns = Turns::new(WorkerConfig::default());
+    let admin = q.db.admin().await;
+
+    let call = q.run_due(&turns, None, Duration::from_secs(5), 100);
+    let watch = async {
+        // Once the stage is claimed the call waits for the model.
+        let claimed = "select count(*) from gnomon.stage_record where status = 'running'";
+        while admin
+            .query_one(claimed, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _holder = hold_the_read_of_the_pairs(&q).await;
+        until_the_read_waits(&q).await;
+    };
+    let report = tokio::select! {
+        report = call => report,
+        () = watch => panic!("the call read the pairs again after its deadline"),
+    };
+
+    assert_eq!((report.stopped, report.abandoned), (QueueStop::Deadline, 1));
+    assert!(report.work_left);
+}
+
 /// A call for one Tenant leaves the turn between the Tenants where it was.
 #[tokio::test]
 async fn a_call_for_one_tenant_does_not_move_the_turn_of_the_others() {

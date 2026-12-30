@@ -39,10 +39,6 @@ use crate::{DuePair, Error, Scope, Store, TenantId, UnavailableReason};
 /// end a read whose connection went silent.
 const READ_LIMIT: Duration = Duration::from_secs(60);
 
-/// The least time [`Pipeline::run_due`] gives the read that says whether work
-/// remains, which it makes when its deadline may have passed.
-const LEFT_READ_LIMIT: Duration = Duration::from_secs(1);
-
 /// The turns of one process's worker slots, or of the
 /// [`run_due`](Pipeline::run_due) calls of one client, which share it. The
 /// position in the turn is held here, in memory (ADR-0060).
@@ -267,14 +263,16 @@ pub struct DueReport {
     pub failed: usize,
     /// The `maintain` runs made.
     pub maintained: usize,
-    /// The stages and `maintain` runs given up on at the deadline.
+    /// The stages and `maintain` runs given up on at the deadline, and a
+    /// claim that had not answered by then.
     pub abandoned: usize,
     /// The pairs whose claim or stage ended in an error, which was logged.
     pub errors: usize,
     /// Whether work remains: a pair still had due work when the call
     /// returned, or the call abandoned a stage, which is due again when its
-    /// lease ends. It is true too when the call could not find out. A stage
-    /// waiting for a retry is not due, and is not counted.
+    /// lease ends. It is true too when the call could not find out, as when
+    /// its deadline passed. A stage waiting for a retry is not due, and is not
+    /// counted.
     pub work_left: bool,
     /// Why the call returned.
     pub stopped: QueueStop,
@@ -307,7 +305,12 @@ impl Pipeline {
     /// an error is logged, counted and left for the next call, and the others
     /// still run. A stage still running when the deadline passes gets
     /// [`QueueSettings::deadline_grace`](super::QueueSettings) and is then
-    /// abandoned to its lease.
+    /// abandoned to its lease. The call returns by then, also when the
+    /// database does not answer.
+    ///
+    /// With [`QueueSettings::maintain_every`](super::QueueSettings) set, a
+    /// Scope is scheduled when the call works it, so one that never had due
+    /// work is not.
     ///
     /// The call fails only when the pairs cannot be read at its start.
     ///
@@ -354,7 +357,18 @@ impl Pipeline {
                 break;
             };
             let caller = store.as_worker(pair.tenant, pair.scope.clone(), None);
-            match self.run_one(&caller, pair.tenant, Some(ends), &stop).await {
+            // A stage has a limit of its own. This one also bounds the claim
+            // before it and the write of its end.
+            let limit = ends
+                .saturating_duration_since(Instant::now())
+                .saturating_add(self.queue.deadline_grace);
+            let one = self.run_one(&caller, pair.tenant, Some(ends), &stop);
+            let Some(ran) = at_most(limit, one).await else {
+                report.abandoned += 1;
+                report.stopped = QueueStop::Deadline;
+                break;
+            };
+            match ran {
                 Ok(ran) => {
                     if !report.add(&ran) {
                         due.remove(&pair);
@@ -371,20 +385,20 @@ impl Pipeline {
                 }
             }
         }
-        // The work is done whether or not this read answers, so a failure
-        // does not lose the report.
         let left = ends.saturating_duration_since(Instant::now());
-        let due = turns
-            .read(store, left.clamp(LEFT_READ_LIMIT, READ_LIMIT))
-            .await;
-        report.work_left = match due {
-            // An abandoned stage is leased, so no read names it yet.
-            Ok(pairs) => report.abandoned > 0 || pairs.iter().any(wanted),
-            Err(e) => {
-                log_queue_error(e.into());
-                true
-            }
-        };
+        // An abandoned stage is leased, so no read names it yet. Past the
+        // deadline there is no time to read.
+        report.work_left = report.abandoned > 0
+            || left.is_zero()
+            || match turns.read(store, left.min(READ_LIMIT)).await {
+                Ok(pairs) => pairs.iter().any(wanted),
+                // The work is done whether or not this read answers, so a
+                // failure does not lose the report.
+                Err(e) => {
+                    log_queue_error(e.into());
+                    true
+                }
+            };
         Ok(report)
     }
 
