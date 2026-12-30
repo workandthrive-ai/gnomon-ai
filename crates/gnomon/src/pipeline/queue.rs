@@ -109,8 +109,11 @@ pub struct QueueReport {
     pub succeeded: usize,
     /// Of those, how many failed and are due again after a backoff.
     pub retried: usize,
-    /// Of those, how many failed for the last time: a refusal, or the last
-    /// attempt. Their records stay visible as failed.
+    /// Of those, how many failed for the last time: the failure cannot
+    /// succeed, or the attempt was the last one of the retry limit. Their
+    /// records stay visible as failed. A stage whose last worker never
+    /// finished it, and which the claim marked failed, ran no attempt here and
+    /// is not counted.
     pub failed: usize,
     /// The `maintain` runs it made, whether or not they finished every gap.
     pub maintained: usize,

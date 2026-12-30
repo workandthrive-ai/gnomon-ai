@@ -3343,9 +3343,9 @@ reason = "Equivalent under row-level security: the writer's policies on stage_re
 [[accepted]]
 function = "gnomon.claim_stage"
 operator = "<="
-original = "v_taken.created_at <= pg_catalog.now() - coalesce(p_retry_for, interval '0')"
-replacement = "v_taken.created_at < pg_catalog.now() - coalesce(p_retry_for, interval '0')"
-reason = "Differs only at an exact clock instant (ADR-0027): a record queued the whole retry span before the claim's transaction started, to the microsecond."
+original = "v_taken.created_at <= (case v_taken.status when 'retry' then v_taken.updated_at else pg_catalog.now() end) - coalesce(p_retry_for, interval '0')"
+replacement = "v_taken.created_at < (case v_taken.status when 'retry' then v_taken.updated_at else pg_catalog.now() end) - coalesce(p_retry_for, interval '0')"
+reason = "Differs only at an exact clock instant (ADR-0027): a record queued the whole retry span before the claim's transaction started, or before its last attempt ended, to the microsecond."
 
 [[accepted]]
 function = "gnomon.claimable_stages"

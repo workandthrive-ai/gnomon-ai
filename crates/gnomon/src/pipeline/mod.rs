@@ -177,7 +177,8 @@ pub struct Timing {
     pub max_attempts: i32,
     /// How long after it was queued a stage is still retried, however many
     /// attempts it has had. Its record stays failed once both this has passed
-    /// and it has had [`max_attempts`](Self::max_attempts). An attempt of a
+    /// and it has had [`max_attempts`](Self::max_attempts). A retry set before
+    /// it passed still runs, even when it falls due later. An attempt of a
     /// waiting call leaves no wait before the next, so the count alone could
     /// be used up in minutes.
     pub retry_for: Duration,
@@ -868,8 +869,8 @@ impl Pipeline {
     }
 
     /// Records a failed attempt on its claim: retry after `retry_after`, or
-    /// failed for good when the failure is permanent or the attempts are
-    /// used up. The attempt's usage is recorded with it.
+    /// failed for good when the failure is permanent or the attempt was the
+    /// last one of the retry limit. The attempt's usage is recorded with it.
     async fn record_failure(
         &self,
         caller: &Caller<'_>,

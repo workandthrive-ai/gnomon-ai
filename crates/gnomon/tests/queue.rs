@@ -8,7 +8,7 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -151,14 +151,15 @@ async fn count(w: &World, table: &str) -> i64 {
 const LONG: Duration = Duration::from_secs(60);
 
 /// Makes `time` pass for the queue without waiting for it: by the database's
-/// clock every stage record was queued that much earlier, and every lease,
-/// retry and `maintain` request is due that much earlier.
+/// clock every stage record was queued and last written that much earlier, and
+/// every lease, retry and `maintain` request is due that much earlier.
 async fn pass(w: &World, time: Duration) {
     w.db.admin()
         .await
         .batch_execute(&format!(
             "update gnomon.stage_record
                set created_at = created_at - interval '{0} milliseconds',
+                   updated_at = updated_at - interval '{0} milliseconds',
                    retry_at = retry_at - interval '{0} milliseconds',
                    lease_until = lease_until - interval '{0} milliseconds';
              update gnomon.maintain_request
@@ -1558,6 +1559,49 @@ async fn a_stage_short_of_its_attempts_or_of_its_time_is_claimed_again() {
     assert_eq!(
         (record.status, record.attempts),
         (StageStatus::Succeeded, 3)
+    );
+}
+
+/// Waiting calls used up the attempts, so only the 24 hours still hold the
+/// stage. Its last failure came before they passed and its retry falls due
+/// after them. The retry runs, so an outage that ended in between loses
+/// nothing.
+#[tokio::test]
+async fn a_retry_set_before_the_24_hours_passed_runs_when_it_falls_due_after_them() {
+    let w = World::new().await;
+    let down = Arc::new(AtomicBool::new(true));
+    let model = Script::new({
+        let down = Arc::clone(&down);
+        move |r| {
+            let reply = if down.load(Ordering::SeqCst) {
+                Err(rate_limited())
+            } else {
+                Ok(canned(r))
+            };
+            Box::pin(async move { reply })
+        }
+    });
+    let queue = QueueSettings {
+        retry_backoff: HOUR,
+        retry_backoff_max: HOUR,
+        ..settings()
+    };
+    let p = pipeline(&model, two_attempts(), queue);
+    let episode = queue_episode(&w, &p, MORNING).await;
+    die_on(&w, 2).await;
+    pass(&w, DAY - HOUR / 2).await;
+    p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+    let record = w.stage_records_of(SCOPE, episode).await.remove(0);
+    assert_eq!((record.status, record.attempts), (StageStatus::Retry, 3));
+
+    down.store(false, Ordering::SeqCst);
+    pass(&w, HOUR).await;
+    p.run_queue(&w.caller(), w.tenant, LONG, 1).await.unwrap();
+
+    let record = w.stage_records_of(SCOPE, episode).await.remove(0);
+    assert_eq!(
+        (record.status, record.attempts),
+        (StageStatus::Succeeded, 4)
     );
 }
 

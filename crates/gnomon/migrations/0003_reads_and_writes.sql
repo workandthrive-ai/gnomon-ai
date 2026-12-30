@@ -4515,10 +4515,12 @@ create function gnomon.claimable_stages(p_tenant_id uuid, p_scopes text[], p_epi
 --
 -- With `p_max_attempts`, a record that has had that many attempts, and at
 -- least one, and was queued `p_retry_for` ago or longer, has passed the retry
--- limit (ADR-0060). The claim does not take it. It marks it failed and goes
--- on to the next record. A record that was running keeps no finish to tell
--- why, so its error is `stage.abandoned`, and one waiting for a retry keeps
--- the error of its last attempt.
+-- limit (ADR-0060). For a record waiting for a retry, that time is counted to
+-- the end of its last attempt, so a retry set before it passed still runs.
+-- The claim does not take a record past the limit. It marks it failed and
+-- goes on to the next record. A record that was running keeps no finish to
+-- tell why, so its error is `stage.abandoned`, and one waiting for a retry
+-- keeps the error of its last attempt.
 -- A claim is a write, so a record of a read-only Scope is never claimed, and
 -- naming an Episode of one is refused.
 --
@@ -4590,7 +4592,10 @@ create function gnomon.claim_stage(
         -- `greatest` passes over a null, so the limit is asked for first.
         if p_max_attempts is not null
            and v_taken.attempts >= greatest(p_max_attempts, 1)
-           and v_taken.created_at <= pg_catalog.now() - coalesce(p_retry_for, interval '0') then
+           and v_taken.created_at
+             <= (case v_taken.status when 'retry' then v_taken.updated_at
+                                     else pg_catalog.now() end)
+                - coalesce(p_retry_for, interval '0') then
           update gnomon.stage_record r
             set status = 'failed',
                 lease_until = null,
