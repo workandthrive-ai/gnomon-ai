@@ -19,7 +19,10 @@ use gnomon::pipeline::{
     AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, Stop, Timing,
     WorkerSettings,
 };
-use gnomon::{EpisodeId, Error, MaintainOutcome, Patch, Scope, StageStatus, StageWrite, ValidTime};
+use gnomon::{
+    EpisodeId, Error, MaintainClaim, MaintainOutcome, Patch, Scope, StageStatus, StageWrite,
+    ValidTime,
+};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at, values};
 use support::wrong_shape::replace_column;
@@ -689,6 +692,154 @@ async fn an_erasure_during_a_run_leaves_the_scope_due() {
         .await
         .unwrap_err();
     assert!(matches!(err, gnomon::Error::StageClaimLost(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_stale_worker_cannot_finish_a_claim_made_after_a_success() {
+    let w = World::new().await;
+    let caller = w.caller();
+    caller
+        .schedule_maintain(w.tenant, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let claim = async |lease| {
+        caller
+            .claim_maintain(w.tenant, lease)
+            .await
+            .unwrap()
+            .expect("the Scope is due")
+    };
+    // Due again a microsecond after it succeeds.
+    let succeeded = MaintainOutcome::Succeeded {
+        next: Some(Duration::from_micros(1)),
+    };
+
+    // A's lease lapses at once. B takes the run over and succeeds, and C
+    // claims the next one.
+    let a = claim(Duration::ZERO).await;
+    let b = claim(LONG).await;
+    caller
+        .finish_maintain(w.tenant, &b, &succeeded)
+        .await
+        .unwrap();
+    let c = claim(LONG).await;
+
+    let err = caller
+        .finish_maintain(w.tenant, &a, &succeeded)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::StageClaimLost(_)), "{err:?}");
+    caller
+        .finish_maintain(w.tenant, &c, &succeeded)
+        .await
+        .expect("C still holds its claim");
+}
+
+#[tokio::test]
+async fn a_maintain_request_accepts_and_refuses_a_finish_in_each_state() {
+    let w = World::new().await;
+    let caller = w.caller();
+    let claim = async |lease| caller.claim_maintain(w.tenant, lease).await.unwrap();
+    let finish = async |claim: &MaintainClaim, outcome: &MaintainOutcome| {
+        caller.finish_maintain(w.tenant, claim, outcome).await
+    };
+    let lost = |result: Result<(), Error>| {
+        assert!(
+            matches!(result, Err(Error::StageClaimLost(_))),
+            "{result:?}"
+        );
+    };
+    let succeeded = MaintainOutcome::Succeeded { next: None };
+    let failed = |retry_after| MaintainOutcome::Failed {
+        error_code: "store_error".into(),
+        retry_after,
+    };
+    // An Episode that stays, so that an Erasure leaves something to rebuild.
+    w.episode(at(2024, 1, 1), None).await;
+    let spare = [
+        w.episode(at(2024, 1, 2), None).await,
+        w.episode(at(2024, 1, 3), None).await,
+    ];
+
+    // No request.
+    assert!(claim(LONG).await.is_none());
+
+    // Due, then leased.
+    caller
+        .schedule_maintain(w.tenant, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let first = claim(Duration::ZERO).await.expect("due");
+    assert_eq!(first.attempt, 1);
+
+    // The lease expired. A second claim takes the run over, and only it
+    // finishes.
+    let second = claim(LONG).await.expect("the lease expired");
+    assert_eq!(second.attempt, 2);
+    assert!(claim(LONG).await.is_none(), "leased");
+    lost(finish(&first, &succeeded).await);
+    lost(finish(&first, &failed(Duration::ZERO)).await);
+
+    // Waiting after a failure: not due, and no longer claimed.
+    finish(&second, &failed(Duration::from_secs(3600)))
+        .await
+        .unwrap();
+    assert!(claim(LONG).await.is_none());
+    lost(finish(&second, &succeeded).await);
+
+    // Asked for again while waiting, so due at once. Then asked for again
+    // while leased: still leased, and due at once after the success.
+    w.erase(spare[0]).await;
+    lost(finish(&second, &succeeded).await);
+    let third = claim(LONG).await.expect("an Erasure asked");
+    assert_eq!(third.attempt, 3);
+    w.erase(spare[1]).await;
+    assert!(claim(LONG).await.is_none(), "leased");
+    finish(&third, &succeeded).await.unwrap();
+
+    // A lease that expired, which no one replaced, still finishes.
+    let fourth = claim(Duration::ZERO).await.expect("asked while leased");
+    assert_eq!(fourth.attempt, 1);
+    finish(&fourth, &succeeded).await.unwrap();
+
+    // Idle.
+    assert!(claim(LONG).await.is_none());
+    lost(finish(&fourth, &succeeded).await);
+}
+
+#[tokio::test]
+async fn a_claim_from_before_an_erasure_of_its_scope_cannot_finish_a_later_one() {
+    let w = World::new().await;
+    let caller = w.caller();
+    let claim = async || {
+        caller
+            .schedule_maintain(w.tenant, Duration::from_secs(3600))
+            .await
+            .unwrap();
+        caller
+            .claim_maintain(w.tenant, LONG)
+            .await
+            .unwrap()
+            .expect("a never-run Scope is due")
+    };
+    let succeeded = MaintainOutcome::Succeeded { next: None };
+    w.episode(at(2024, 1, 1), None).await;
+    let old = claim().await;
+
+    // The Erasure deletes the request, so the next one counts from 1 again.
+    w.erase_scope(SCOPE).await;
+    let new = claim().await;
+    assert_eq!(new.attempt, old.attempt);
+
+    let err = caller
+        .finish_maintain(w.tenant, &old, &succeeded)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::StageClaimLost(_)), "{err:?}");
+    caller
+        .finish_maintain(w.tenant, &new, &succeeded)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

@@ -1070,3 +1070,78 @@ async fn no_column_of_the_stage_tables_can_hold_model_output_or_episode_text() {
     );
     tx.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_claim_of_an_erased_episodes_stage_cannot_finish_the_stage_of_one_recorded_again() {
+    let w = World::new().await;
+    let id = gnomon::EpisodeId(uuid::Uuid::new_v4());
+    let new = gnomon::NewEpisode {
+        tenant: Some(w.tenant),
+        scope: Scope::new(SCOPE),
+        content: "an Episode under the client's own ID".into(),
+        reference_time: at(2024, 1, 1),
+        authority: None,
+    };
+    let claim_of_a_recording = async || {
+        w.caller().record_episode_with_id(id, &new).await.unwrap();
+        w.pending(id, "graph").await;
+        w.claim(Some(id), HOUR).await.expect("the stage is due")
+    };
+    let old = claim_of_a_recording().await;
+    w.erase(id).await;
+    let current = claim_of_a_recording().await;
+    assert_eq!(current.attempts, old.attempts);
+
+    let stale = w
+        .caller()
+        .write_stages(
+            w.tenant,
+            &[StageWrite::finish(&old, StageOutcome::Succeeded, vec![])],
+        )
+        .await;
+
+    assert!(matches!(stale, Err(Error::StageClaimLost(_))), "{stale:?}");
+    w.caller()
+        .write_stages(
+            w.tenant,
+            &[StageWrite::finish(
+                &current,
+                StageOutcome::Succeeded,
+                vec![],
+            )],
+        )
+        .await
+        .expect("the new claim still holds");
+}
+
+#[tokio::test]
+async fn a_claim_finishes_only_the_stage_and_episode_it_claimed() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    let other = w.episode(at(2024, 1, 1), None).await;
+    w.pending(e, "graph").await;
+    let claim = w.claim(Some(e), HOUR).await.expect("the stage is due");
+    w.pending(e, "sentences").await;
+    w.pending(other, "graph").await;
+    let finish = async |named: &StageRecord| {
+        w.caller()
+            .write_stages(
+                w.tenant,
+                &[StageWrite::finish(named, StageOutcome::Succeeded, vec![])],
+            )
+            .await
+    };
+
+    let mut another_stage = claim.clone();
+    another_stage.stage = "sentences".into();
+    let mut another_episode = claim.clone();
+    another_episode.episode = other;
+    for named in [another_stage, another_episode] {
+        let refused = finish(&named).await;
+        assert!(
+            matches!(refused, Err(Error::StageClaimLost(_))),
+            "{refused:?}"
+        );
+    }
+    finish(&claim).await.expect("the claim still holds");
+}

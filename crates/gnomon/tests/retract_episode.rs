@@ -874,6 +874,71 @@ async fn a_write_that_cites_an_already_retracted_episode_beside_a_standing_one_i
     );
 }
 
+/// An account another Episode names, with no plan, and an Episode `e` that
+/// has not touched it and states a plan on another account.
+async fn untouched_node_and_an_episode(w: &World) -> (NodeId, EpisodeId) {
+    let standing = w.episode(at(2024, 1, 1), None).await;
+    let node = w
+        .caller()
+        .create_node(
+            &NewNode {
+                tenant: Some(w.tenant),
+                scope: Scope::new(SCOPE),
+                kind: "account".into(),
+            },
+            &Patch::new(
+                standing,
+                ValidTime::UNKNOWN,
+                values(json!({ "name": "Jo" })),
+            ),
+        )
+        .await
+        .unwrap()
+        .0;
+    let e = w.episode(at(2024, 2, 1), None).await;
+    w.account(e, ValidTime::UNKNOWN, "basic").await;
+    (node, e)
+}
+
+#[tokio::test]
+async fn a_write_after_the_retraction_commits_is_refused_on_a_node_the_episode_had_not_touched() {
+    let w = World::new().await;
+    let (node, e) = untouched_node_and_an_episode(&w).await;
+    w.retract_episode(e).await;
+
+    let refused = w
+        .caller()
+        .write_node(
+            w.tenant,
+            node,
+            &Patch::new(e, ValidTime::UNKNOWN, values(json!({ "plan": "gold" }))),
+        )
+        .await;
+
+    assert_retracted(refused);
+    assert_eq!(w.plan(node, at(2024, 3, 1)).await, None);
+}
+
+#[tokio::test]
+#[ignore = "#700, a known race: Retract Episode misses a write that commits before it does, on a \
+            Node the Episode had not touched (ADR-0028, #196)"]
+async fn a_write_beside_an_uncommitted_retraction_leaves_nothing_only_the_retracted_episode_supports()
+ {
+    let w = World::new().await;
+    let (node, e) = untouched_node_and_an_episode(&w).await;
+    let caller = w.caller();
+    let mut retraction = caller.transaction(w.tenant).await.unwrap();
+    retraction.retract_episode(e).await.unwrap();
+
+    // Nothing makes this write wait, and the retraction is not visible to its
+    // check at commit.
+    w.write(node, e, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
+        .await;
+    retraction.commit().await.unwrap();
+
+    assert_eq!(w.plan(node, at(2024, 3, 1)).await, None);
+}
+
 // A Version another Episode also cites (#251). Retract Episode withdraws the
 // Episode's Contributions from it, so it leaves what Erase Episode leaves.
 

@@ -126,7 +126,7 @@ async fn a_caller_cannot_write_another_tenants_or_scopes_stage_records() {
                 "9GW01",
             ),
             (
-                "select gnomon.finish_stage($1, $2, 'graph', 1, 'succeeded', null, null, null)",
+                "select gnomon.finish_stage($1, $2, 'graph', gen_random_uuid(), 'succeeded', null, null, null)",
                 "9GS01",
             ),
         ] {
@@ -231,7 +231,7 @@ async fn a_finish_gives_one_of_the_three_outcomes_and_an_error_only_for_a_failur
         let refused = tx
             .query_typed(
                 &format!(
-                    "select gnomon.finish_stage($1, $2, 'graph', 1, {status}, {code}, null, {after})"
+                    "select gnomon.finish_stage($1, $2, 'graph', gen_random_uuid(), {status}, {code}, null, {after})"
                 ),
                 &[(&w.t1, Type::UUID), (&w.t1_support, Type::UUID)],
             )
@@ -294,12 +294,12 @@ async fn a_maintain_call_names_the_callers_own_tenant_and_intervals_it_can_keep(
             None,
         ),
         (
-            "select gnomon.finish_maintain($1, 'support', 1, null, interval '1 hour', null)",
+            "select gnomon.finish_maintain($1, 'support', gen_random_uuid(), null, interval '1 hour', null)",
             w.t1,
             Some((SqlState::from_code(gnomon::INVALID_WRITE), failed)),
         ),
         (
-            "select gnomon.finish_maintain($1, 'support', 1, null, null, interval '0')",
+            "select gnomon.finish_maintain($1, 'support', gen_random_uuid(), null, null, interval '0')",
             w.t1,
             Some((SqlState::from_code(gnomon::INVALID_WRITE), failed)),
         ),
@@ -350,7 +350,7 @@ async fn a_count_of_due_work_naming_another_tenant_counts_nothing() {
 }
 
 #[tokio::test]
-async fn a_maintain_finish_ends_only_the_claim_it_names_at_the_attempt_it_names() {
+async fn a_maintain_finish_ends_only_the_claim_it_names() {
     let w = staged_world().await;
     let mut client = w.db.login().await;
     let both = claims(w.t1, &["support", "billing"]);
@@ -362,8 +362,10 @@ async fn a_maintain_finish_ends_only_the_claim_it_names_at_the_attempt_it_names(
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let claim = "select scope, attempts from gnomon.claim_maintain($1, interval '1 hour')";
-    let claim_lapsing = "select scope, attempts from gnomon.claim_maintain($1, interval '0')";
+    let claim =
+        "select scope, attempts, claim_id from gnomon.claim_maintain($1, interval '1 hour')";
+    let claim_lapsing =
+        "select scope, attempts, claim_id from gnomon.claim_maintain($1, interval '0')";
     let succeed = "select gnomon.finish_maintain($1, $2, $3, null, null, interval '1 hour')";
     let fail = "select gnomon.finish_maintain($1, $2, $3, 'store_error', interval '0', null)";
     let lost = |result: Result<_, tokio_postgres::Error>| {
@@ -378,11 +380,8 @@ async fn a_maintain_finish_ends_only_the_claim_it_names_at_the_attempt_it_names(
     let t = w.t1;
 
     // Both Scopes are due at the same instant, so the claims go in Scope order.
-    let billing_1 = Some(("billing".to_string(), 1));
-    assert_eq!(
-        maintain_call(c, &both, t, claim, None).await.unwrap(),
-        billing_1
-    );
+    let billing_1 = claimed(c, &both, t, claim).await;
+    assert_eq!((billing_1.0.as_str(), billing_1.1), ("billing", 1));
     // A held claim is not counted as due.
     let tx = as_caller(c, WORKER, &both).await;
     let due: i64 = tx
@@ -395,60 +394,63 @@ async fn a_maintain_finish_ends_only_the_claim_it_names_at_the_attempt_it_names(
         .get(0);
     assert_eq!(due, 1);
     tx.rollback().await.unwrap();
-    let support_1 = Some(("support".to_string(), 1));
-    assert_eq!(
-        maintain_call(c, &both, t, claim, None).await.unwrap(),
-        support_1
-    );
-    // A finish of one Scope leaves the other's claim at the same attempt held.
-    maintain_call(c, &both, t, fail, Some(("billing", 1)))
+    let support_1 = claimed(c, &both, t, claim).await;
+    assert_eq!((support_1.0.as_str(), support_1.1), ("support", 1));
+    // A claim's id finishes only the Scope it claimed.
+    lost(maintain_call(c, &both, t, succeed, Some(("billing", support_1.2))).await);
+    // A finish of one Scope leaves the other's claim held.
+    maintain_call(c, &both, t, fail, Some(("billing", billing_1.2)))
         .await
         .unwrap();
-    maintain_call(c, &both, t, succeed, Some(("support", 1)))
+    maintain_call(c, &both, t, succeed, Some(("support", support_1.2)))
         .await
         .unwrap();
     // A failed run is no longer claimed, though its attempt count stays.
-    lost(maintain_call(c, &both, t, fail, Some(("billing", 1))).await);
+    lost(maintain_call(c, &both, t, fail, Some(("billing", billing_1.2))).await);
     // A claim whose lease ran out is taken again, and its finish is refused.
-    let billing_2 = Some(("billing".to_string(), 2));
-    assert_eq!(
-        maintain_call(c, &both, t, claim_lapsing, None)
-            .await
-            .unwrap(),
-        billing_2
-    );
-    let billing_3 = Some(("billing".to_string(), 3));
-    assert_eq!(
-        maintain_call(c, &both, t, claim, None).await.unwrap(),
-        billing_3
-    );
-    lost(maintain_call(c, &both, t, succeed, Some(("billing", 2))).await);
-    maintain_call(c, &both, t, succeed, Some(("billing", 3)))
+    let billing_2 = claimed(c, &both, t, claim_lapsing).await;
+    assert_eq!((billing_2.0.as_str(), billing_2.1), ("billing", 2));
+    let billing_3 = claimed(c, &both, t, claim).await;
+    assert_eq!((billing_3.0.as_str(), billing_3.1), ("billing", 3));
+    lost(maintain_call(c, &both, t, succeed, Some(("billing", billing_2.2))).await);
+    maintain_call(c, &both, t, succeed, Some(("billing", billing_3.2)))
         .await
         .unwrap();
 }
 
+/// The (Scope, attempt, claim id) of a claim that takes a run.
+async fn claimed(
+    client: &mut Client,
+    claims: &str,
+    tenant: Uuid,
+    sql: &str,
+) -> (String, i32, Uuid) {
+    maintain_call(client, claims, tenant, sql, None)
+        .await
+        .unwrap()
+        .expect("a Scope is due")
+}
+
 /// Runs a `maintain` call as the worker in a transaction of its own, which
 /// commits when the call succeeds: a claim with the Tenant alone, a finish
-/// with a Scope and an attempt too. It returns the (Scope, attempt) a claim
-/// gives.
+/// with a Scope and a claim id too. It returns what a claim gives.
 async fn maintain_call(
     client: &mut Client,
     claims: &str,
     tenant: Uuid,
     sql: &str,
-    run: Option<(&str, i32)>,
-) -> Result<Option<(String, i32)>, tokio_postgres::Error> {
+    run: Option<(&str, Uuid)>,
+) -> Result<Option<(String, i32, Uuid)>, tokio_postgres::Error> {
     let tx = as_caller(client, WORKER, claims).await;
     let result = match run {
         None => tx.query_typed(sql, &[(&tenant, Type::UUID)]).await,
-        Some((scope, attempt)) => {
+        Some((scope, id)) => {
             tx.query_typed(
                 sql,
                 &[
                     (&tenant, Type::UUID),
                     (&scope, Type::TEXT),
-                    (&attempt, Type::INT4),
+                    (&id, Type::UUID),
                 ],
             )
             .await
@@ -459,8 +461,8 @@ async fn maintain_call(
             tx.commit().await.unwrap();
             Ok(rows
                 .first()
-                .filter(|r| r.columns().len() == 2)
-                .map(|r| (r.get(0), r.get(1))))
+                .filter(|r| r.columns().len() == 3)
+                .map(|r| (r.get(0), r.get(1), r.get(2))))
         }
         Err(e) => {
             tx.rollback().await.unwrap();

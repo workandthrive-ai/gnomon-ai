@@ -122,6 +122,9 @@ pub struct StageRecord {
     pub status: StageStatus,
     /// How many times the record has been claimed.
     pub attempts: i32,
+    /// The id of the latest claim, which no other claim gets and a finish
+    /// names, or `None` for a record never claimed.
+    pub claim_id: Option<uuid::Uuid>,
     /// The error of the latest failed attempt, if one failed. A later success
     /// keeps it.
     pub last_error: Option<StageError>,
@@ -172,8 +175,8 @@ pub enum StageWrite {
         /// The stage's name.
         stage: String,
     },
-    /// Finishes a record this caller claimed, at the attempt its claim
-    /// returned, and adds the usage of the attempt. It fails with
+    /// Finishes a record this caller claimed, by the id its claim returned,
+    /// and adds the usage of the attempt. It fails with
     /// [`Error::StageClaimLost`](crate::Error::StageClaimLost), and the
     /// transaction rolls back, once another claim has taken the record.
     Finish {
@@ -181,8 +184,8 @@ pub enum StageWrite {
         episode: EpisodeId,
         /// The stage's name.
         stage: String,
-        /// The attempt the claim returned, [`StageRecord::attempts`].
-        attempt: i32,
+        /// The id the claim returned, [`StageRecord::claim_id`].
+        claim_id: Option<uuid::Uuid>,
         /// How the attempt ended.
         outcome: StageOutcome,
         /// What the attempt used, by model.
@@ -208,22 +211,25 @@ impl StageWrite {
         StageWrite::Finish {
             episode: claim.episode,
             stage: claim.stage.clone(),
-            attempt: claim.attempts,
+            claim_id: claim.claim_id,
             outcome,
             usage,
         }
     }
 }
 
-/// A claimed `maintain` request: the Scope to run it on, and the attempt
-/// the claim counted, which the finish names (#43).
+/// A claimed `maintain` request: the Scope to run it on, the attempt the
+/// claim counted and the claim's own id, which the finish names (#43).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MaintainClaim {
     /// The Scope to run `maintain` on.
     pub scope: Scope,
-    /// The attempt the claim counted, which the finish names.
+    /// The attempt the claim counted, which sets the backoff of a failed run.
+    /// A success starts the count again, so it does not name the claim.
     pub attempt: i32,
+    /// The claim's id, which no other claim gets and the finish names.
+    pub id: uuid::Uuid,
 }
 
 /// How a claimed `maintain` run ended.
