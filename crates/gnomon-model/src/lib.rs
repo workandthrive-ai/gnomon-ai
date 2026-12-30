@@ -35,6 +35,8 @@
 //! the Versions its merge computes. The rest is public for the property tests
 //! of the model, `tests/properties.rs`.
 
+pub mod one_pass;
+
 use std::collections::BTreeSet;
 use std::ops::Range;
 
