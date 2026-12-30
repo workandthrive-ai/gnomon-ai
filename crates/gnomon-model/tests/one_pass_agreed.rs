@@ -316,3 +316,20 @@ fn a_vaguer_date_replaces_an_exact_one() {
     ];
     assert_eq!(spans(&c, &ops, NODE, &[]), [(Some(march), None)]);
 }
+
+/// Episodes 0 and 2 state the date for Jo. 0 is retracted, 3 states it, and
+/// then 2 is erased. Sam keeps the end, as where 0 was erased instead: some
+/// remaining Episode stated it at every step of that history (ADR-0007).
+#[test]
+fn erasing_a_second_source_after_a_retraction_reads_as_erasing_both() {
+    for first in [Op::RetractEpisode(0), Op::EraseEpisode(0)] {
+        let (c, mut ops) = sam_and_jo(None);
+        ops.extend([
+            write(JO, 2, day(24), None),
+            first,
+            write(JO, 3, day(24), None),
+            Op::EraseEpisode(2),
+        ]);
+        assert_eq!(spans(&c, &ops, SAM, &[]), [(day(16), day(24))]);
+    }
+}

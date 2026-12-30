@@ -98,10 +98,13 @@ impl Span {
 pub struct Taken {
     pub at: At,
     pub places: BTreeSet<usize>,
-    /// The Retract Episode that left no standing Episode stating it, as its
-    /// Recorded time. It does not hold again after that, whoever states the
-    /// instant later, so a write to one place never changes another.
+    /// What an Erasure found, which the log no longer shows once the rows are
+    /// gone: the Retract Episode that left no standing Episode stating it, as
+    /// its Recorded time. Only an Erasure sets it.
     pub lapsed: Option<usize>,
+    /// The Retract Episodes before this Recorded time are answered for by
+    /// `lapsed`: the write that took the bound, or the last Erasure.
+    pub judged: usize,
     /// The Episodes ADR-0058 would record as suppliers when the bound was
     /// taken. The merge does not read it. The tests compare with it.
     pub suppliers: BTreeSet<usize>,
@@ -380,7 +383,7 @@ impl Log {
     /// Episode states it, no finer than that Episode does or than it was when
     /// it was taken.
     pub fn holds(&self, standing: &[bool], k: usize, taken: &Taken) -> Option<At> {
-        if taken.lapsed.is_some_and(|t| t < k) {
+        if self.lapsed(taken).is_some_and(|t| t < k) {
             return None;
         }
         let precision = self.stated(standing, &taken.places, taken.at.day)?;
@@ -390,20 +393,56 @@ impl Log {
         })
     }
 
-    /// Settles each taken bound once Episodes were retracted or erased: one
-    /// that no row states any more is cleared, and one that only rows of
-    /// retracted Episodes state lapsed with the last of those Retractions.
-    fn settle(&mut self, c: &Case, now: usize) {
-        let none = Erased::default();
-        let standing = self.standing(c, &none, now);
+    /// The Recorded time at which a taken bound stopped holding, if it did:
+    /// what an Erasure recorded, and else the first Retract Episode since that
+    /// left no standing Episode stating it. It does not hold again after that,
+    /// whoever states the instant later, so a write to one place never changes
+    /// another.
+    fn lapsed(&self, taken: &Taken) -> Option<usize> {
+        let stated_at = |r: usize| {
+            self.rows.iter().any(|row| {
+                row.tx <= r
+                    && !self.erased.contains(&row.episode)
+                    && !self.retracted(row.episode, r + 1)
+                    && taken.places.contains(&row.place)
+                    && row
+                        .bounds()
+                        .any(|b| b.own.is_some_and(|at| at.day == taken.at.day))
+            })
+        };
+        taken.lapsed.or_else(|| {
+            let since = self.retractions.iter().map(|&(_, r)| r);
+            since.filter(|&r| r >= taken.judged && !stated_at(r)).min()
+        })
+    }
+
+    /// Erases Episode `e` as transaction `now`. An Erasure is the one thing
+    /// that updates the taken bounds of other Episodes' rows. Each is judged
+    /// while the rows are still there. Then one that no row states any more is
+    /// cleared, and one that only rows of retracted Episodes state lapsed with
+    /// the last of those Retractions.
+    fn erase(&mut self, c: &Case, now: usize, e: usize) {
+        let judged: Vec<Vec<Option<usize>>> = self
+            .rows
+            .iter()
+            .map(|row| {
+                row.bounds()
+                    .map(|b| b.taken.as_ref().and_then(|t| self.lapsed(t)))
+                    .collect()
+            })
+            .collect();
+        self.erased.push(e);
+        let standing = self.standing(c, &Erased::default(), now + 1);
         let left: Vec<bool> = self
             .rows
             .iter()
             .map(|row| !self.erased.contains(&row.episode))
             .collect();
-        let after = |t: &Taken| -> Option<Taken> {
+        let after = |(t, lapsed): (&Taken, Option<usize>)| -> Option<Taken> {
             self.stated(&left, &t.places, t.at.day)?;
             let mut t = t.clone();
+            t.judged = now;
+            t.lapsed = lapsed;
             if t.lapsed.is_none() && self.stated(&standing, &t.places, t.at.day).is_none() {
                 t.lapsed = self
                     .rows
@@ -425,9 +464,11 @@ impl Log {
         let settled: Vec<Vec<Option<Taken>>> = self
             .rows
             .iter()
-            .map(|row| {
+            .zip(judged)
+            .map(|(row, judged)| {
                 row.bounds()
-                    .map(|b| b.taken.as_ref().and_then(after))
+                    .zip(judged)
+                    .map(|(b, lapsed)| b.taken.as_ref().and_then(|t| after((t, lapsed))))
                     .collect()
             })
             .collect();
@@ -757,6 +798,7 @@ impl Log {
                 at: At { day, precision },
                 places,
                 lapsed: None,
+                judged: k,
                 suppliers,
             }),
         }
@@ -999,12 +1041,10 @@ impl Log {
             }
             Op::RetractEpisode(e) => {
                 self.retractions.push((e, t));
-                self.settle(c, t + 1);
                 true
             }
             Op::EraseEpisode(e) => {
-                self.erased.push(e);
-                self.settle(c, t + 1);
+                self.erase(c, t, e);
                 true
             }
             Op::SetRule(rule) => {
