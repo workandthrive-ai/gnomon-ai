@@ -146,3 +146,44 @@ fn a_higher_statement_never_gives_way_to_a_lower_one() {
     ];
     assert_eq!(without(&c, &ops, NODE, 3), [(day(22), day(28))]);
 }
+
+/// A repeat of the Node's one Version that states `from`.
+fn confirm(episode: usize, on: Day, from: Day) -> Op {
+    Op::Repeat {
+        place: NODE,
+        episode,
+        day: on,
+        span: Span {
+            from: day(from),
+            to: None,
+        },
+    }
+}
+
+/// An Episode of June (6) repeats the fact and confirms its January (5) start.
+/// An April (4) document, recorded afterwards, says February (10).
+#[test]
+fn a_confirmed_start_is_not_moved_by_an_older_source() {
+    let c = case(Rule::Ranked, &[(1, 0), (6, 0), (4, 0)]);
+    let ops = [
+        write(NODE, 0, day(5), None),
+        confirm(1, 6, 5),
+        state(2, 6, Side::From, 10),
+    ];
+    assert_eq!(spans(&c, &ops, NODE, &[]), [(day(5), None)]);
+}
+
+/// Episode 0 says March (3), 1 corrects it to May (5) and 2 repeats May. May
+/// keeps a remaining source once 1 is gone, under either rule.
+#[test]
+fn a_confirmed_date_stays_once_its_first_source_is_gone() {
+    for rule in [Rule::Ranked, Rule::LatestWins] {
+        let c = case(rule, &[(1, 0), (2, 0), (3, 0)]);
+        let ops = [
+            write(NODE, 0, day(3), None),
+            state(1, 6, Side::From, 5),
+            confirm(2, 6, 5),
+        ];
+        assert_eq!(without(&c, &ops, NODE, 1), [(day(5), None)]);
+    }
+}

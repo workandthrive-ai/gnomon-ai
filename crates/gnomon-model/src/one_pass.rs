@@ -1052,7 +1052,9 @@ impl Log {
                         break;
                     }
                     let version = self.version(c, &state, place, day);
-                    if version.side(side) == Some(at) || version.with(side, at).is_empty() {
+                    // A bound it states that the Version already has is stored
+                    // too, so that it is defended as a change of it is.
+                    if version.with(side, at).is_empty() {
                         continue;
                     }
                     let at = Bound::own(Some(at));
