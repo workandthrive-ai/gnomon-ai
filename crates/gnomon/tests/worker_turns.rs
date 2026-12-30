@@ -364,3 +364,36 @@ async fn a_slot_stopped_while_it_looks_for_a_pair_claims_nothing() {
             .get(0);
     assert_eq!(attempts, 0, "a stage was claimed after the stop");
 }
+
+/// A read of the due pairs that never answers, as on a connection whose peer
+/// is gone, holds the turn that every slot waits for. It is given up on, so
+/// the slots go on: here, to see that they were stopped.
+#[tokio::test]
+async fn a_read_of_the_pairs_that_never_answers_does_not_hold_the_slots_for_ever() {
+    let q = Queue::new().await;
+    let _holder = hold_the_read_of_the_pairs(&q).await;
+    let (turns, stop) = (Turns::new(WorkerConfig::default()), Stop::new());
+    let slots = [Slot::default(), Slot::default()];
+    let settings = WorkerSettings::default();
+
+    let working = join_all(slots.iter().map(|slot| {
+        q.pipeline
+            .work_due(&q.store, &turns, slot, &settings, &stop)
+    }));
+    let outlasting = async {
+        until_the_read_waits(&q).await;
+        stop.stop();
+        // Past the limit of the read. The server's statement timeout counts
+        // real time, so it does not end the read first.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+    };
+    let both = async { tokio::join!(working, outlasting).0 };
+    let reports = tokio::time::timeout(Duration::from_secs(61 + 15), both)
+        .await
+        .expect("the slots still wait for the read");
+
+    assert_eq!(reports.iter().map(|r| r.errors).sum::<usize>(), 1);
+    assert_eq!(reports.iter().map(|r| r.stages).sum::<usize>(), 0);
+}

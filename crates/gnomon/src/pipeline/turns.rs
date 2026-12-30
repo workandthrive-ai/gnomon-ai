@@ -23,9 +23,15 @@ use uuid::Uuid;
 
 use super::queue::log_queue_error;
 use super::{Pipeline, Stop, WorkerReport, WorkerSettings};
+use crate::api::span::at_most;
 use crate::child_span::untraced;
 use crate::config::WorkerConfig;
-use crate::{DuePair, Error, Scope, Store, TenantId};
+use crate::{DuePair, Error, Scope, Store, TenantId, UnavailableReason};
+
+/// The longest a read of the due pairs may take. Every slot waits for the
+/// read, and the statement timeout is the server's (ADR-0050), so it does not
+/// end a read whose connection went silent.
+const READ_LIMIT: Duration = Duration::from_secs(60);
 
 /// The turns of one process's worker slots, which share it. The position in
 /// the turn is held here, in memory (ADR-0060).
@@ -93,12 +99,19 @@ impl Turns {
     }
 
     /// The next pair in turn, reading the pairs again first when the last
-    /// read is `every` old. A read that fails counts as a read, so the slots
-    /// do not retry it sooner.
+    /// read is `every` old. A read that fails, or takes longer than
+    /// [`READ_LIMIT`], counts as a read, so the slots do not retry it sooner.
     async fn next(&self, store: &Store, every: Duration) -> Result<Next, Error> {
         let mut state = self.state.lock().await;
         if state.read.is_none_or(|read| read.elapsed() >= every) {
-            let pairs = untraced(store.due_pairs()).await;
+            let pairs = at_most(READ_LIMIT, untraced(store.due_pairs()))
+                .await
+                .unwrap_or_else(|| {
+                    Err(Error::Unavailable {
+                        reason: UnavailableReason::Lost,
+                        source: "the read of the due pairs did not answer".into(),
+                    })
+                });
             state.read = Some(Instant::now());
             state.replace(
                 pairs?
@@ -191,7 +204,7 @@ impl Pipeline {
     /// Scope is scheduled when the slot works it, so one that never had due
     /// work is not.
     ///
-    /// It starts no task. The caller runs each slot on one (ADR-0017).
+    /// It starts no task. The caller runs each slot on one (ADR-0016).
     pub async fn work_due(
         &self,
         store: &Store,
