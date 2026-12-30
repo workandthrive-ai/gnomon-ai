@@ -36,7 +36,8 @@ const schemas = document.components.schemas
 
 // The types, under this package's header in place of the binding's.
 const typesFile = path.join(output, 'api.ts')
-execFileSync(process.execPath, [path.join(root, 'crates/gnomon-node/scripts/api-types.js'), input, typesFile])
+const generator = path.join(root, 'crates/gnomon-node/scripts/api-types.js')
+execFileSync(process.execPath, [generator, input, typesFile, '--routes-only'])
 const types = fs.readFileSync(typesFile, 'utf8')
 fs.writeFileSync(typesFile, header + types.slice(types.indexOf('\n\n')))
 

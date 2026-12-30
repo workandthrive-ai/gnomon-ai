@@ -5,7 +5,10 @@
 // `.d.ts` files are generated from them, as the Python stub is generated from
 // PyO3 (ADR-0016).
 //
-//   node scripts/api-types.js [openapi.json [output]]
+//   node scripts/api-types.js [openapi.json [output [--routes-only]]]
+//
+// --routes-only leaves out the types of the calls only the bindings make, as
+// the HTTP client's generator does.
 //
 // With no output it writes api.d.ts beside package.json. scripts/test-node.sh
 // runs it into a temporary file and fails when api.d.ts differs. The input
@@ -26,7 +29,8 @@ const output = process.argv[3] || path.join(root, 'api.d.ts')
 const document = JSON.parse(fs.readFileSync(input, 'utf8'))
 // The routes' types, and those of the calls only the bindings make. The two
 // share the types both name.
-const schemas = { ...document['x-gnomon-binding-schemas'], ...document.components.schemas }
+const bindings = process.argv[4] === '--routes-only' ? {} : document['x-gnomon-binding-schemas']
+const schemas = { ...bindings, ...document.components.schemas }
 
 // The keywords that carry no type, and the ones this script reads.
 const IGNORED = new Set(['description', 'default', 'format', 'minimum', 'maximum', 'title', '$comment'])
