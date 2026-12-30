@@ -497,7 +497,9 @@ fn the_server_section_has_defaults_and_takes_the_overlay() {
         stages("16").unwrap().server.worker.concurrent_stages.get(),
         16
     );
-    stages("0").expect_err("a worker that runs no stage is refused");
+    let refused = stages("0").unwrap_err().to_string();
+    assert!(refused.contains("concurrent_stages"), "{refused}");
+    assert!(refused.contains("nonzero"), "{refused}");
 }
 
 /// The connection string holds a password, and the worker's signing key and
