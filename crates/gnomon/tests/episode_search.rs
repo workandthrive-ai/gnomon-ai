@@ -358,6 +358,8 @@ async fn episodes_have_a_limit_of_their_own() {
     assert_eq!(lengths(request.clone().episode_limit(11), 1).await, (1, 11));
     assert_eq!(lengths(request.clone().episode_limit(3), 2).await, (2, 3));
     assert_eq!(lengths(request.clone().episode_limit(0), 2).await, (2, 0));
+    let most = request.clone().episode_limit(i32::MAX);
+    assert_eq!(lengths(most, 2).await, (2, 11));
 
     let refused = w
         .caller()
@@ -424,6 +426,25 @@ async fn an_episode_is_found_by_the_transaction_that_recorded_it() {
     assert_eq!(ids(&found), [id]);
     let score = found[0].full_text.unwrap().value;
     assert!((score - std::f64::consts::LN_2).abs() < 1e-12, "{score}");
+}
+
+#[tokio::test]
+async fn a_transaction_that_erased_every_episode_it_can_see_finds_none() {
+    // The counts change at commit, so until then the Scope's Passages count
+    // one and the transaction's own change takes that one away.
+    let w = World::new().await;
+    let id = said(&w, "alpha beta").await;
+    let caller = w.caller();
+    let mut tx = caller.transaction(w.tenant).await.unwrap();
+
+    tx.erase_episode(id).await.unwrap();
+    let found = tx
+        .search(&SearchRequest::text("alpha", current()), 10)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!(found.episodes, []);
 }
 
 #[tokio::test]

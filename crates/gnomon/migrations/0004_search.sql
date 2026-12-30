@@ -3158,7 +3158,8 @@ create function gnomon.search_episodes(
 
     -- The counts, each read once by key, with the changes of the caller's own
     -- transaction, as `gnomon.search_full_text` reads those of search texts.
-    select t.versions, t.words / t.versions
+    -- The Passages come to 0 where that transaction erased them all.
+    select t.versions, t.words / nullif(t.versions, 0)
     into v_passages, v_mean
     from (
       select pg_catalog.sum(x.versions)::float8 as versions,
