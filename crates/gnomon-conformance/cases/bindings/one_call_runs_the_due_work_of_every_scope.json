@@ -1,0 +1,154 @@
+{
+  "name": "one bounded call runs the due work of every Scope, with no Scope list",
+  "caller": {
+    "scopes": [
+      "support",
+      "sales"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "scope": "sales",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000401",
+        "content": "[Cid] reported a problem to [Dee].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000402",
+        "content": "[Ann] reported a problem to [Bea].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "run_due",
+      "input": {
+        "max_stages": 0
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "operation": "run_due",
+      "input": {
+        "deadline_ms": 0
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "operation": "run_due",
+      "input": {
+        "scopes": [
+          "support"
+        ]
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "operation": "run_due",
+      "input": {
+        "max_stages": 1
+      },
+      "expect": {
+        "ok": {
+          "stages": 1,
+          "succeeded": 1,
+          "errors": 0,
+          "work_left": true,
+          "stopped": "stage_limit"
+        }
+      }
+    },
+    {
+      "operation": "run_due",
+      "input": {},
+      "expect": {
+        "ok": {
+          "failed": 0,
+          "errors": 0,
+          "abandoned": 0,
+          "work_left": false,
+          "stopped": "empty"
+        }
+      }
+    },
+    {
+      "operation": "run_due",
+      "input": {},
+      "expect": {
+        "ok": {
+          "stages": 0,
+          "maintained": 0,
+          "work_left": false,
+          "stopped": "empty"
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "text": "Ann",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "text": "Cid",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "sales"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

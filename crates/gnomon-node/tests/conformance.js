@@ -102,7 +102,9 @@ async function runCase(client, kase, tenant) {
   for (const [i, step] of kase.steps.entries()) {
     const where = `${kase.name}: step ${i + 1} (${step.operation}) on Node`
     const ran = { surfaces: ['node'], setup: false }
-    if (!KNOWN_OPERATIONS.has(step.operation)) {
+    // run_due is the client's own call: it takes no caller.
+    const runDue = step.operation === 'run_due'
+    if (!runDue && !KNOWN_OPERATIONS.has(step.operation)) {
       throw new Error(`${where}: the Node runner has no operation ${step.operation}`)
     }
     const caller = QUEUE_OPERATIONS.has(step.operation) ? worker : user
@@ -110,7 +112,7 @@ async function runCase(client, kase, tenant) {
     const expect = step.expect
     let body
     try {
-      body = await caller.call(step.operation, request)
+      body = await (runDue ? client.runDue(request) : caller.call(step.operation, request))
     } catch (e) {
       if (!(e instanceof GnomonError)) throw e
       if (!('error' in expect)) throw new Error(`${where}: expected a result, got the error ${e.code}`)

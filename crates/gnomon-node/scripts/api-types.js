@@ -24,7 +24,9 @@ const input = process.argv[2] || path.join(root, '../gnomon-server/openapi.json'
 const output = process.argv[3] || path.join(root, 'api.d.ts')
 
 const document = JSON.parse(fs.readFileSync(input, 'utf8'))
-const schemas = document.components.schemas
+// The routes' types, and those of the calls only the bindings make. The two
+// share the types both name.
+const schemas = { ...document['x-gnomon-binding-schemas'], ...document.components.schemas }
 
 // The keywords that carry no type, and the ones this script reads.
 const IGNORED = new Set(['description', 'default', 'format', 'minimum', 'maximum', 'title', '$comment'])

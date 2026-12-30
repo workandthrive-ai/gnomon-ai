@@ -20,6 +20,9 @@ fail with `ForbiddenError` until the deployment grants them.
 
 `client.as_worker(tenant, scope)` gives a caller for the queue: `run_queue`
 runs queued stages within a deadline and `count_due` says how many are due.
+`client.run_due()` finds the Tenant and Scope pairs with due work itself and
+runs them, so an application with no server can drive the queue from its own
+schedule without listing its Scopes.
 
 Each call has an async form and a sync form with the suffix `_sync`. Both take
 the fields of the HTTP route's request body as keyword arguments, return its

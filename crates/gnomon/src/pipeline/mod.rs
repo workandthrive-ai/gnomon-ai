@@ -62,7 +62,7 @@ pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, Worke
 pub use resolve::ResolutionSettings;
 pub use roles::{Callbacks, Roles};
 pub use summaries::{SummaryOutcome, SummaryRefresh};
-pub use turns::{Slot, Turns};
+pub use turns::{DueReport, Slot, Turns};
 
 use std::sync::Arc;
 use std::time::Duration;

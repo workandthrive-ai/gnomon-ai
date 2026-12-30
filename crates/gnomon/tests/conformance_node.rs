@@ -22,7 +22,7 @@ use std::process::Command;
 
 use gnomon_conformance::endpoint::ScriptedEndpoint;
 use gnomon_conformance::{
-    GRANT_ERASURE, GRANT_KIND_REGISTRATION, Ran, SurfaceName, cases_dir, load_cases,
+    GRANT_ERASURE, GRANT_KIND_REGISTRATION, Ran, SurfaceName, bindings_dir, cases_dir, load_cases,
 };
 use support::TestDb;
 
@@ -92,6 +92,34 @@ async fn every_case_passes_on_the_node_binding() {
             vec![Ran::on(SurfaceName::Node); case.steps.len()],
             "{file}"
         );
+    }
+}
+
+/// The calls only the bindings make (#429), through the package.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the npm package: run scripts/test-node.sh"]
+async fn every_binding_case_passes_on_the_node_binding() {
+    let endpoint = ScriptedEndpoint::start().unwrap();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), endpoint.config().to_string()).unwrap();
+    let cases = load_cases(&bindings_dir()).unwrap();
+    assert!(!cases.is_empty(), "the suite lost its cases");
+    for (file, case) in cases {
+        let db = support::binding_cases::database().await;
+        grant(&db, &case.grants).await;
+        let mut command = node();
+        command
+            .arg(tests_dir().join("conformance.js"))
+            .arg(db.login_url())
+            .arg(bindings_dir().join(&file))
+            .arg(config.path());
+        let report: Vec<Ran> = serde_json::from_str(&succeeds(command).await).unwrap();
+        assert_eq!(
+            report,
+            vec![Ran::on(SurfaceName::Node); case.steps.len()],
+            "{file}"
+        );
+        support::binding_cases::assert_all_ran(&db).await;
     }
 }
 

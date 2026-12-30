@@ -6,7 +6,7 @@ status: accepted
 
 The Python (PyO3) and Node (napi-rs) bindings expose the Pipeline API as the main entry point and the Store API beside it, so a consumer who only wants `add_episode` and `context` never touches a Store call, and one who needs an As-of read, Retract Episode or Erasure in-process can still make it. A binding owns one process-global tokio runtime, and the core takes a runtime handle. A binding starts no timer, worker or keepalive of its own. Everything it does happens inside a call the consumer made, because a serverless host may freeze a function as soon as its response returns, and a stage stranded half-way by a frozen task would only be recovered when its lease ran out.
 
-The queue is run by a bounded call, `run_queue`, which claims due stage records, runs them, and returns when a deadline or a stage limit is reached or the queue is empty (ADR-0011). The server's polling loop is a loop around the same call. In the bindings `add_episode` waits for its stages by default (`wait: true`). A consumer who wants `wait: false` runs `run_queue` from its own scheduler, or runs the server's worker.
+The queue is run by a bounded call, `run_queue`, which claims due stage records, runs them, and returns when a deadline or a stage limit is reached or the queue is empty (ADR-0011). The server's polling loop is a loop around the same call. In the bindings `add_episode` waits for its stages by default (`wait: true`). A consumer who wants `wait: false` calls `run_due` from its own scheduler, which finds the Scopes with due work and runs them (ADR-0036), or `run_queue` for one Scope, or runs the server's worker.
 
 A consumer may replace three of the Pipeline's seams with a function in its own language, and the rest stay in Rust:
 

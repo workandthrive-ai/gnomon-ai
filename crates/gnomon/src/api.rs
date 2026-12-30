@@ -33,6 +33,9 @@
 //! `outcome` and a `duration`, under the targets `gnomon::store` and
 //! `gnomon::pipeline`. The transactions by which [`run_queue`] looks for work
 //! have none. The consumer guide's "Observing gnomon" names them.
+//!
+//! [`run_due`], the call only the bindings make, is no Operation and has no
+//! span of its own. The work it runs has the spans above.
 
 mod operations;
 mod pipeline;

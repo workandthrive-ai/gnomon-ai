@@ -33,6 +33,12 @@ export declare class Client {
    */
   constructor(config?: any | undefined | null, options?: ClientOptions | undefined | null)
   /**
+   * Finds the Tenant and Scope pairs with due work and runs them in turn,
+   * within the bounds `request` names. It settles as a `Caller`'s `call`
+   * does.
+   */
+  runDue(request: any): Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>
+  /**
    * A caller that runs each call as the user `claims` names, under
    * row-level security. `claims` are the verified claims of the user,
    * such as the claims of a JWT that the application has checked.

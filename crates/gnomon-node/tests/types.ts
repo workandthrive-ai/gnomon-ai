@@ -11,7 +11,7 @@ import {
   schemaVersions,
   version,
 } from '../index'
-import type { AddEpisodeResponse, ErrorCode, Json, RunQueueResponse } from '../index'
+import type { AddEpisodeResponse, ErrorCode, Json, RunDueResponse, RunQueueResponse } from '../index'
 
 export async function allowed(): Promise<void> {
   const client = new Client(null, { databaseUrl: 'postgres://localhost/db', tls: 'plaintext' })
@@ -40,6 +40,9 @@ export async function allowed(): Promise<void> {
   client.asWorker(undefined, 'support', null)
   const ran: RunQueueResponse = await worker.runQueue()
   await worker.runQueue({ deadline_ms: 20000, max_stages: 10 })
+  const due: RunDueResponse = await client.runDue()
+  const more: boolean = due.work_left
+  await client.runDue({ tenant: null, deadline_ms: 20000, max_stages: 10 })
   await worker.countDue()
   const anything: Json = await caller.call('search', { text: 'Jo' })
 
@@ -82,6 +85,8 @@ export async function refused(client: Client): Promise<void> {
   })
   // @ts-expect-error: deadline_ms is a number
   await caller.runQueue({ deadline_ms: '5000' })
+  // @ts-expect-error: run_due takes no Scope list
+  await client.runDue({ scopes: ['support'] })
   // @ts-expect-error: a target names its type
   await caller.getAsOf({ target: { id: 'x' } })
   // @ts-expect-error: context needs a query

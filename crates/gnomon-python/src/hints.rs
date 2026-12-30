@@ -165,6 +165,7 @@ responses! {
     MaintainResponse,
     ContextResponse,
     RunQueueResponse,
+    RunDueResponse,
     DueView,
     GetAsOfResponse,
     TraverseResponse,

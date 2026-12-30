@@ -13,12 +13,14 @@ use futures_util::future::join_all;
 use gnomon::config::WorkerConfig;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{
-    AddEpisode, Ontology, Pipeline, Slot, Stop, Turns, WorkerReport, WorkerSettings,
+    AddEpisode, DueReport, Ontology, Pipeline, QueueSettings, QueueStop, Slot, Stop, Turns,
+    WorkerReport, WorkerSettings,
 };
 use gnomon::{Scope, Store, TenantId};
 use gnomon_conformance::script::scripted_reply;
 use jiff::Timestamp;
 use support::TestDb;
+use uuid::Uuid;
 
 /// Finds no Node, so each Episode has a graph stage and a Sentence stage with
 /// nothing to write, and keeps the Episode
@@ -64,24 +66,7 @@ impl Queue {
     async fn new() -> Queue {
         let db = TestDb::migrated().await;
         db.switch_to_multi_tenant().await;
-        // Records the claims under which each stage record was written.
-        db.admin()
-            .await
-            .batch_execute(
-                "create table public.written (tenant_id uuid, scope text, claims jsonb);
-                 grant insert on public.written to public;
-                 create function public.note_claims() returns trigger language plpgsql as $$
-                 begin
-                   insert into public.written values
-                     (new.tenant_id, new.scope,
-                      current_setting('request.jwt.claims')::jsonb);
-                   return new;
-                 end $$;
-                 create trigger note_claims after update on gnomon.stage_record
-                   for each row execute function public.note_claims()",
-            )
-            .await
-            .unwrap();
+        db.note_claims().await;
         let store = db.store().await;
         let model = Arc::new(Model::default());
         let pipeline = Pipeline::new(
@@ -127,6 +112,20 @@ impl Queue {
             if row.get(2) { &mut done } else { &mut left }.push(pair);
         }
         (done, left)
+    }
+
+    /// One bounded call over the due pairs.
+    async fn run_due(
+        &self,
+        turns: &Turns,
+        tenant: Option<TenantId>,
+        deadline: Duration,
+        max_stages: usize,
+    ) -> DueReport {
+        self.pipeline
+            .run_due(&self.store, turns, tenant, deadline, max_stages)
+            .await
+            .unwrap()
     }
 
     /// Runs `slots` slots of a worker restricted by `only` until the stages
@@ -180,25 +179,7 @@ async fn with_no_list_the_worker_runs_every_pairs_work_under_claims_for_that_pai
     assert_eq!(left, []);
     assert_eq!(reports.iter().map(|r| r.succeeded).sum::<usize>(), 6);
     assert_eq!(reports.iter().map(|r| r.errors).sum::<usize>(), 0);
-    // Every write of a stage record was made as a worker whose claims name
-    // the record's Tenant and Scope and nothing else.
-    let rows =
-        q.db.admin()
-            .await
-            .query(
-                "select claims = jsonb_build_object(
-                 'role', 'gnomon_worker',
-                 'app_metadata', jsonb_build_object(
-                     'tenant_id', tenant_id, 'scopes', jsonb_build_array(scope))),
-               claims::text from public.written",
-                &[],
-            )
-            .await
-            .unwrap();
-    assert!(rows.len() >= 6, "a claim and an end for each stage");
-    for row in rows {
-        assert!(row.get::<_, bool>(0), "{}", row.get::<_, String>(1));
-    }
+    q.db.assert_each_write_was_for_its_pair_alone(6).await;
 }
 
 /// The configured Tenant and Scopes, and the pairs the worker then claims.
@@ -396,4 +377,123 @@ async fn a_read_of_the_pairs_that_never_answers_does_not_hold_the_slots_for_ever
 
     assert_eq!(reports.iter().map(|r| r.errors).sum::<usize>(), 1);
     assert_eq!(reports.iter().map(|r| r.stages).sum::<usize>(), 0);
+}
+
+#[tokio::test]
+async fn one_call_runs_every_pairs_work_under_claims_for_that_pair_alone() {
+    let q = Queue::new().await;
+    let (a, b) = (support::tenant(), support::tenant());
+    for (tenant, scope) in [(a, "support"), (a, "sales"), (b, "support")] {
+        q.add(tenant, scope, "#e").await;
+    }
+    let turns = Turns::new(WorkerConfig::default());
+
+    let report = q.run_due(&turns, None, Duration::from_secs(60), 100).await;
+
+    let (done, left) = q.stages().await;
+    assert_eq!((done.len(), left), (6, vec![]));
+    assert_eq!((report.stages, report.succeeded, report.errors), (6, 6, 0));
+    assert_eq!(report.stopped, QueueStop::Empty);
+    assert!(!report.work_left);
+    q.db.assert_each_write_was_for_its_pair_alone(6).await;
+}
+
+#[tokio::test]
+async fn a_call_stops_at_its_stage_limit_and_the_next_goes_on_with_the_turn() {
+    let q = Queue::new().await;
+    let (a, b) = (support::tenant(), support::tenant());
+    q.add(a, "support", "#a").await;
+    q.add(b, "support", "#b").await;
+    let turns = Turns::new(WorkerConfig::default());
+    let minute = Duration::from_secs(60);
+
+    let first = q.run_due(&turns, None, minute, 1).await;
+    let second = q.run_due(&turns, None, minute, 1).await;
+
+    assert_eq!((first.stages, first.stopped), (1, QueueStop::StageLimit));
+    assert!(first.work_left);
+    assert_eq!(second.stages, 1);
+    // One stage each: the second call did not start the turn over.
+    let (done, _) = q.stages().await;
+    let mut tenants: Vec<Uuid> = done.iter().map(|(t, _)| t.0).collect();
+    tenants.sort();
+    let mut expected = vec![a.0, b.0];
+    expected.sort();
+    assert_eq!(tenants, expected);
+}
+
+#[tokio::test]
+async fn a_call_for_one_tenant_runs_and_counts_that_tenants_work_alone() {
+    let q = Queue::new().await;
+    let (a, b) = (support::tenant(), support::tenant());
+    q.add(a, "support", "#a").await;
+    q.add(b, "support", "#b").await;
+    let turns = Turns::new(WorkerConfig::default());
+
+    let report = q
+        .run_due(&turns, Some(a), Duration::from_secs(60), 100)
+        .await;
+
+    assert_eq!((report.stages, report.work_left), (2, false));
+    let (done, left) = q.stages().await;
+    assert!(done.iter().all(|(t, _)| *t == a), "{done:?}");
+    assert!(left.iter().all(|(t, _)| *t == b), "{left:?}");
+}
+
+/// A model that never answers.
+struct Silent;
+
+impl ModelClient for Silent {
+    fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn a_call_returns_at_its_deadline_and_says_the_abandoned_stage_remains() {
+    let mut q = Queue::new().await;
+    let silent = Arc::new(Silent);
+    q.pipeline = Pipeline::new(Models::new(silent.clone(), silent), Ontology::default())
+        .with_queue(QueueSettings {
+            deadline_grace: Duration::ZERO,
+            ..QueueSettings::default()
+        });
+    q.add(support::tenant(), "support", "#a").await;
+    let turns = Turns::new(WorkerConfig::default());
+
+    let report = tokio::time::timeout(
+        Duration::from_secs(30),
+        q.run_due(&turns, None, Duration::from_secs(2), 100),
+    )
+    .await
+    .expect("the call returned by its deadline");
+
+    assert_eq!(report.stopped, QueueStop::Deadline);
+    assert_eq!((report.stages, report.abandoned), (0, 1));
+    assert!(report.work_left);
+}
+
+#[tokio::test]
+async fn a_pair_whose_claim_fails_does_not_stop_the_call() {
+    let q = Queue::new().await;
+    let tenant = support::tenant();
+    q.add(tenant, "broken", "#a").await;
+    q.add(tenant, "support", "#b").await;
+    q.db.admin()
+        .await
+        .batch_execute(
+            "create function public.refuse() returns trigger language plpgsql as $$
+             begin raise exception 'refused'; end $$;
+             create trigger refuse before update on gnomon.stage_record
+               for each row when (new.scope = 'broken') execute function public.refuse()",
+        )
+        .await
+        .unwrap();
+    let turns = Turns::new(WorkerConfig::default());
+
+    let report = q.run_due(&turns, None, Duration::from_secs(60), 100).await;
+
+    assert_eq!((report.succeeded, report.errors), (2, 1));
+    assert_eq!(report.stopped, QueueStop::Empty);
+    assert!(report.work_left);
 }

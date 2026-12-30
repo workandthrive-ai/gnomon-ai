@@ -42,7 +42,7 @@ status: accepted
 
 ## Consequences
 
-It amends ADR-0011. When this was recorded none of it was built. The arrival order, the Store function that finds due work and the server's worker that uses it are now built, as ADR-0060 records. The bindings' scheduled call is not.
+It amends ADR-0011. When this was recorded none of it was built. The arrival order, the Store function that finds due work and the server's worker that uses it are now built, as ADR-0060 records. So is the bindings' scheduled call, `run_due`: one bounded call on the client that finds the pairs itself. It is no Operation, so HTTP and MCP offer no call across Tenants.
 
 - A waiting `add_episode` runs its own stages and is outside the arrival order.
 - A requeued stage runs after later Episodes of its Scope, so the order promise does not cover it.

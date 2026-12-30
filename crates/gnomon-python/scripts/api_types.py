@@ -242,7 +242,9 @@ def main() -> None:
     source = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT.parent / "gnomon-server" / "openapi.json"
     output = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "python" / "gnomon" / "api.py"
     document = json.loads(source.read_text())
-    schemas = document["components"]["schemas"]
+    # The routes' types, and those of the calls only the bindings make. The two
+    # share the types both name.
+    schemas = document["x-gnomon-binding-schemas"] | document["components"]["schemas"]
     writer = Writer(schemas)
     for name in sorted(schemas):
         if name == "Problem":
