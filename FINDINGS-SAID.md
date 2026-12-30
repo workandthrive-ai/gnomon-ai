@@ -88,3 +88,9 @@ Each change, with the test that asserts it:
     cargo test --release -p gnomon-model --test said_agreed --test said_edges_hand --test said_changes
     GNOMON_MODEL_CASES=1000000 cargo test --release -p gnomon-model --test said_random -- --nocapture
     GNOMON_MODEL_CASES=60000 cargo test --release -p gnomon-model --test said_reference -- --nocapture
+
+## Decided on 2026-12-30
+
+1. Go on with this design. The one-pass merge is not needed as a fallback.
+2. The Store counts a write as a repeat only if the value holds at its Reference time. Otherwise it is an ordinary write. The prototype does not implement this. Its "inside the Version" numbers are the nearest measure.
+3. A Retraction rejects the whole of each statement it names.
