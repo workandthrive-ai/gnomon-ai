@@ -473,6 +473,26 @@ async fn a_call_returns_at_its_deadline_and_says_the_abandoned_stage_remains() {
     assert!(report.work_left);
 }
 
+/// A call for one Tenant leaves the turn between the Tenants where it was.
+#[tokio::test]
+async fn a_call_for_one_tenant_does_not_move_the_turn_of_the_others() {
+    let q = Queue::new().await;
+    let [a, b, c] = [1, 2, 3].map(|n| TenantId(Uuid::from_u128(n)));
+    for tenant in [a, b, c] {
+        q.add(tenant, "support", "#e").await;
+    }
+    let turns = Turns::new(WorkerConfig::default());
+    let minute = Duration::from_secs(60);
+
+    q.run_due(&turns, None, minute, 1).await;
+    q.run_due(&turns, Some(c), minute, 1).await;
+    q.run_due(&turns, None, minute, 1).await;
+
+    let (done, _) = q.stages().await;
+    let tenants: Vec<TenantId> = done.iter().map(|(t, _)| *t).collect();
+    assert_eq!(tenants, [a, b, c]);
+}
+
 #[tokio::test]
 async fn a_pair_whose_claim_fails_does_not_stop_the_call() {
     let q = Queue::new().await;

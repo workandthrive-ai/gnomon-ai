@@ -43,8 +43,9 @@ const READ_LIMIT: Duration = Duration::from_secs(60);
 /// remains, which it makes when its deadline may have passed.
 const LEFT_READ_LIMIT: Duration = Duration::from_secs(1);
 
-/// The turns of one process's worker slots, which share it. The position in
-/// the turn is held here, in memory (ADR-0060).
+/// The turns of one process's worker slots, or of the
+/// [`run_due`](Pipeline::run_due) calls of one client, which share it. The
+/// position in the turn is held here, in memory (ADR-0060).
 #[derive(Debug)]
 pub struct Turns {
     only: WorkerConfig,
@@ -133,9 +134,15 @@ impl Turns {
         Ok(pairs)
     }
 
-    /// The next pair in turn of `due`, a list one bounded call holds.
-    async fn turn_of(&self, due: &Due) -> Option<DuePair> {
-        self.state.lock().await.turn.take(due)
+    /// The next pair in turn of `due`, a list one bounded call holds. A call
+    /// for one `tenant` leaves the turn between the Tenants where it is, so
+    /// it takes no other Tenant's turn away.
+    async fn turn_of(&self, due: &Due, tenant: Option<TenantId>) -> Option<DuePair> {
+        let turn = &mut self.state.lock().await.turn;
+        match tenant {
+            Some(tenant) => turn.take_of(due, tenant.0),
+            None => turn.take(due),
+        }
     }
 
     /// The next pair in turn, reading the pairs again first when the last
@@ -211,7 +218,7 @@ impl Due {
 
 impl Turn {
     /// Takes the next turn: the Tenant after the last one, and of its Scopes
-    /// the one after the last of that Tenant. The pair stays in `due`.
+    /// the one [`take_of`](Self::take_of) takes. The pair stays in `due`.
     fn take(&mut self, due: &Due) -> Option<DuePair> {
         let tenant = match self.last_tenant {
             Some(last) => due
@@ -221,7 +228,15 @@ impl Turn {
                 .or_else(|| due.0.iter().next()),
             None => due.0.iter().next(),
         };
-        let (&tenant, scopes) = tenant?;
+        let (&tenant, _) = tenant?;
+        self.last_tenant = Some(tenant);
+        self.take_of(due, tenant)
+    }
+
+    /// Takes the next turn of one Tenant: of its Scopes, the one after the
+    /// last.
+    fn take_of(&mut self, due: &Due, tenant: Uuid) -> Option<DuePair> {
+        let scopes = due.0.get(&tenant)?;
         let scope = match self.last_scope.get(&tenant) {
             Some(last) => scopes
                 .range::<str, _>((Bound::Excluded(last.as_str()), Bound::Unbounded))
@@ -230,7 +245,6 @@ impl Turn {
             None => scopes.first(),
         }?
         .clone();
-        self.last_tenant = Some(tenant);
         self.last_scope.insert(tenant, scope.clone());
         Some(DuePair {
             tenant: TenantId(tenant),
@@ -336,7 +350,7 @@ impl Pipeline {
                 report.stopped = QueueStop::Deadline;
                 break;
             }
-            let Some(pair) = turns.turn_of(&due).await else {
+            let Some(pair) = turns.turn_of(&due, tenant).await else {
                 break;
             };
             let caller = store.as_worker(pair.tenant, pair.scope.clone(), None);
