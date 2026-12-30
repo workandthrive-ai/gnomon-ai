@@ -307,7 +307,7 @@ impl Pipeline {
 
     /// One stage or one `maintain` run of the caller's Scope in `tenant`,
     /// which has no deadline but its own and, once `stop` is set, the grace
-    /// period.
+    /// period. It claims nothing when `stop` is set before the claim.
     pub(super) async fn run_one(
         &self,
         caller: &Caller<'_>,
@@ -317,7 +317,9 @@ impl Pipeline {
         let (tenant, share) = self.bind(caller, Some(tenant)).await?;
         self.schedule(caller, tenant).await?;
         let mut report = QueueReport::new();
-        report.record(&self.run_unit(caller, tenant, share, None, stop).await?);
+        if !stop.is_stopped() {
+            report.record(&self.run_unit(caller, tenant, share, None, stop).await?);
+        }
         Ok(report)
     }
 

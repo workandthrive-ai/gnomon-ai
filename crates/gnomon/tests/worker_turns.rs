@@ -291,3 +291,76 @@ async fn a_scope_another_claim_holds_is_passed_over_and_taken_later() {
         .unwrap();
     q.work(WorkerConfig::default(), 1, 2).await;
 }
+
+/// Holds every read of the stage records until the client rolls back or is
+/// dropped.
+async fn hold_the_read_of_the_pairs(q: &Queue) -> tokio_postgres::Client {
+    let holder = q.db.admin().await;
+    holder
+        .batch_execute("begin; lock table gnomon.stage_record in access exclusive mode")
+        .await
+        .unwrap();
+    holder
+}
+
+/// Returns once a statement of the worker's waits on a lock.
+async fn until_the_read_waits(q: &Queue) {
+    let admin = q.db.admin().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let waiting: i64 = admin
+            .query_one(
+                "select count(*) from pg_stat_activity
+                 where datname = current_database() and wait_event_type = 'Lock'
+                   and query like '%due_pairs%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the worker did not read the due pairs"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A `Stop` set while a slot is still finding its next pair: the slot claims
+/// nothing of the pair it then gets (ADR-0017).
+#[tokio::test]
+async fn a_slot_stopped_while_it_looks_for_a_pair_claims_nothing() {
+    let q = Queue::new().await;
+    q.add(support::tenant(), "support", "#late").await;
+    let holder = hold_the_read_of_the_pairs(&q).await;
+    let (turns, slot, stop) = (
+        Turns::new(WorkerConfig::default()),
+        Slot::default(),
+        Stop::new(),
+    );
+    let settings = WorkerSettings::default();
+
+    let working = q
+        .pipeline
+        .work_due(&q.store, &turns, &slot, &settings, &stop);
+    let stopping = async {
+        until_the_read_waits(&q).await;
+        stop.stop();
+        holder.batch_execute("rollback").await.unwrap();
+    };
+    let (report, ()) = tokio::join!(working, stopping);
+
+    assert_eq!(report, WorkerReport::default());
+    assert_eq!(q.model.order(), Vec::<String>::new());
+    let attempts: i32 =
+        q.db.admin()
+            .await
+            .query_one("select max(attempts) from gnomon.stage_record", &[])
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(attempts, 0, "a stage was claimed after the stop");
+}
