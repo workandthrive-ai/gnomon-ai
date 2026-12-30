@@ -1913,13 +1913,14 @@ async fn outside_a_stage_a_retry_after_past_the_longest_wait_ends_the_retries() 
 }
 
 /// The vendor's codes for a spend or quota cap.
-const CAPS: [&str; 6] = [
+const CAPS: [&str; 7] = [
     "insufficient_quota",
     "credit_balance_exhausted",
     "organization_spend_limit_exceeded",
     "project_spend_limit_exceeded",
     "api_key_spend_limit_exceeded",
     "organization_usage_limit_exceeded",
+    "enforced_spend_limit_reached",
 ];
 
 #[tokio::test]
@@ -1976,6 +1977,42 @@ async fn a_cap_is_found_whichever_field_of_the_error_names_it() {
             panic!("not a status: {failed:?}");
         };
         assert_eq!(code.as_deref(), Some(cap));
+    }
+}
+
+/// Anthropic gives its spend cap the type of a rate limit, and names it only in
+/// the error's details.
+#[tokio::test]
+async fn anthropics_spend_cap_is_told_from_its_rate_limits_by_the_code_in_the_details() {
+    for (detail, code, transient) in [
+        (
+            "enforced_spend_limit_reached",
+            "enforced_spend_limit_reached",
+            false,
+        ),
+        ("ramp_limit_exceeded", "rate_limit_error", true),
+    ] {
+        let body = json!({"type": "error", "error": {
+            "type": "rate_limit_error", "message": "Ada", "details": {"error_code": detail}
+        }});
+        let refused = response("429 Too Many Requests", "", &body.to_string());
+        let (url, _) = vendor(vec![refused]).await;
+        let role = json!({"adapter": "anthropic", "base_url": url, "model": "m"});
+        let config =
+            Config::from_value(json!({"models": {"main": role, "small": role}}), []).unwrap();
+        let models = Models::from_config(&config.models, |_| None).unwrap();
+
+        let failed = models.complete(&model_request("Ada")).await.unwrap_err();
+
+        assert_eq!(
+            failed,
+            ModelError::Status {
+                status: 429,
+                code: Some(code.into()),
+                retry_after: None,
+            }
+        );
+        assert_eq!(failed.is_transient(), transient, "{detail}");
     }
 }
 

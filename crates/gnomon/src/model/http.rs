@@ -23,15 +23,16 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) const RESPONSE_CAP: usize = 4 * 1024 * 1024;
 
 /// The codes of a 429 that reports a spend or quota cap, which no retry
-/// fixes. They are OpenAI's, and `insufficient_quota` is also what its
-/// compatible servers send.
-const CAPS: [&str; 6] = [
+/// fixes. The last is Anthropic's. The others are OpenAI's, and
+/// `insufficient_quota` is also what its compatible servers send.
+const CAPS: [&str; 7] = [
     "insufficient_quota",
     "credit_balance_exhausted",
     "organization_spend_limit_exceeded",
     "project_spend_limit_exceeded",
     "api_key_spend_limit_exceeded",
     "organization_usage_limit_exceeded",
+    "enforced_spend_limit_reached",
 ];
 
 /// The cap that `status` and `code` report, when they report one.
