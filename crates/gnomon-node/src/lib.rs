@@ -372,6 +372,7 @@ async fn execute(
     who: &Who,
     operation: &str,
     request: Value,
+    options: Value,
 ) -> std::result::Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims.clone()),
@@ -386,22 +387,23 @@ async fn execute(
     .on_surface(Surface::Node);
     // A body the request type refuses, or an operation that does not
     // exist, is `invalid_request`, as the server answers it.
-    api::call(&inner.pipeline, &caller, operation, request).await
+    api::call_within(&inner.pipeline, caller, operation, request, options).await
 }
 
 #[napi]
 impl Caller {
     /// Runs `operation` with `request`, the body the HTTP route takes.
-    /// Settles with `{ ok: <response> }` or `{ error: <code>, message,
+    /// `options` is null or `{ deadline_ms }`, which `context`, `search` and
+    /// an `add_episode` that does not wait take (ADR-0040). Settles with `{ ok: <response> }` or `{ error: <code>, message,
     /// privateDetail }`, the public detail and the full text of the error:
     /// napi-rs rejects an async call with a fixed `code`, so `index.js`
     /// turns the second into a rejected `GnomonError`.
     #[napi(
         ts_return_type = "Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>"
     )]
-    pub async fn call(&self, operation: String, request: Value) -> Result<Value> {
+    pub async fn call(&self, operation: String, request: Value, options: Value) -> Result<Value> {
         Ok(settled(
-            execute(&self.inner, &self.who, &operation, request).await,
+            execute(&self.inner, &self.who, &operation, request, options).await,
         ))
     }
 }

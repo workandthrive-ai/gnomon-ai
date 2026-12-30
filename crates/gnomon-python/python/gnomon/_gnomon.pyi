@@ -31,15 +31,21 @@ class Caller:
     keyword arguments, the required ones also by position, and return the
     response as a dict.
     """
-    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, speaker: str | None = None, conversation: str | None = None, evidence: bool | None = None, from_person: bool | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> Coroutine[Any, Any, AddEpisodeResponse]:
+    def add_episode(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, speaker: str | None = None, conversation: str | None = None, evidence: bool | None = None, from_person: bool | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None, deadline_ms: int | None = None) -> Coroutine[Any, Any, AddEpisodeResponse]:
         """
         Stores an Episode and runs its stages. `wait` defaults to true: the
         call returns when every stage has run. With `wait=False` it returns
         once the Episode is stored and `run_queue` runs the stages. With
         `evidence=False`, as for an agent's reply, it has no stages and nothing
         is derived from it. `from_person` marks a person's own message.
+
+        With `wait=False`, `deadline_ms` bounds the call: see `context`. The
+        Episode may or may not have been stored when it fails this way, so
+        pass `episode_id` and call again with it and the same values. Left out,
+        the call makes one and the error names it. A waiting call takes no
+        deadline.
         """
-    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, speaker: str | None = None, conversation: str | None = None, evidence: bool | None = None, from_person: bool | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None) -> AddEpisodeResponse:
+    def add_episode_sync(self, /, scope: str, content: str, reference_time: str, *, tenant: str | None = None, authority: int | None = None, speaker: str | None = None, conversation: str | None = None, evidence: bool | None = None, from_person: bool | None = None, episode_id: str | None = None, wait: bool | None = None, background: list[str] | None = None, deadline_ms: int | None = None) -> AddEpisodeResponse:
         """
         The sync form of `add_episode`, for a plain script.
         """
@@ -51,13 +57,17 @@ class Caller:
         """
         The sync form of `citations`, for a plain script.
         """
-    def context(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> Coroutine[Any, Any, ContextResponse]:
+    def context(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None, deadline_ms: int | None = None) -> Coroutine[Any, Any, ContextResponse]:
         """
         The rows the caller may read that answer `query`, within a token
         budget, as of a valid time and a known time, with the rows rendered as
         `text` for a model's context.
+
+        A call still running after `deadline_ms` milliseconds (at most 120000)
+        ends with `UnavailableError` and frees its place in the pool. Left out,
+        it has no deadline of its own.
         """
-    def context_sync(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None) -> ContextResponse:
+    def context_sync(self, /, query: str, *, tenant: str | None = None, valid_at: str | None = None, known_at: str | None = None, limit: int | None = None, max_tokens: int | None = None, center_nodes: list[str] | None = None, include_citations: bool | None = None, format: Literal["toon", "json_compact", "markdown", "json_pretty"] | None = None, deadline_ms: int | None = None) -> ContextResponse:
         """
         The sync form of `context`, for a plain script.
         """
@@ -179,14 +189,15 @@ class Caller:
         """
         The sync form of `run_queue`, for a plain script.
         """
-    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None) -> Coroutine[Any, Any, SearchResponse]:
+    def search(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None, deadline_ms: int | None = None) -> Coroutine[Any, Any, SearchResponse]:
         """
         Searches the graph by `text`, an `embedding`, or `seeds` and their
         neighbourhood, with the signals weighted by `weights`. The Episodes
         come in a list of their own, at most `episode_limit` of them.
         `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
+        `deadline_ms` bounds the call as it does `context`.
         """
-    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None) -> SearchResponse:
+    def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None, deadline_ms: int | None = None) -> SearchResponse:
         """
         The sync form of `search`, for a plain script.
         """

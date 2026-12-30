@@ -53,7 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use self::span::{operation_span, traced};
+use self::span::{at_most, operation_span, traced};
 use crate::auth::AuthError;
 use crate::pipeline::{AddEpisode, ContextRow, Format, Pipeline, PipelineError, StageReport};
 use crate::{Caller, Conversation, EdgeId, Episode, EpisodeId, Error, NodeId, Scope, TenantId};
@@ -611,6 +611,25 @@ pub enum ApiError {
     /// is `unavailable`.
     #[error("the call did not end within its deadline of {0:?}; call again to go on")]
     DeadlinePassed(std::time::Duration),
+    /// A binding's `context` or `search` did not end within the deadline it
+    /// was given ([`call_within`]). Its code is `unavailable`.
+    #[error("the call did not end within its deadline of {0:?}")]
+    CallDeadlinePassed(std::time::Duration),
+    /// A binding's non-waiting `add_episode` did not end within the deadline
+    /// it was given ([`call_within`]). The deadline may have passed during
+    /// the commit, so whether the Episode was stored is not known. Its code
+    /// is `unavailable`.
+    #[error(
+        "the call did not end within its deadline of {deadline:?}, and Episode {episode_id} may \
+         or may not have been stored: calling again with this episode_id and the same values \
+         stores it once"
+    )]
+    AddEpisodeDeadlinePassed {
+        /// The deadline the call was given.
+        deadline: std::time::Duration,
+        /// The ID the call stored the Episode under, or would have.
+        episode_id: EpisodeId,
+    },
 }
 
 impl From<PipelineError> for ApiError {
@@ -659,7 +678,9 @@ impl ApiError {
             ApiError::InvalidRequest(_) => ErrorCode::InvalidRequest,
             ApiError::RateLimited { .. } => ErrorCode::RateLimited,
             ApiError::Auth(e) => e.code(),
-            ApiError::DeadlinePassed(_) => ErrorCode::Unavailable,
+            ApiError::DeadlinePassed(_)
+            | ApiError::CallDeadlinePassed(_)
+            | ApiError::AddEpisodeDeadlinePassed { .. } => ErrorCode::Unavailable,
         }
     }
 }
@@ -910,6 +931,88 @@ pub async fn call(
     entry.run(pipeline, caller, request).await
 }
 
+/// What a binding's call takes beside its request. None of it is a field of
+/// an Operation, so HTTP and MCP do not take it.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallOptions {
+    /// How long the call may take, in milliseconds: at least 1, and cut to
+    /// [`MAX_RUN_QUEUE_DEADLINE_MS`] as `run_due`'s is. Left out, the call
+    /// has no deadline of its own.
+    deadline_ms: Option<u64>,
+}
+
+/// [`call`] for a binding, which may give `context`, `search` and an
+/// `add_episode` that does not wait a deadline: `options` is null or
+/// `{"deadline_ms": ...}` (ADR-0040).
+///
+/// A call still running when its deadline passes is dropped, and fails as
+/// `unavailable`. The drop frees its pool slot. A connection on which a
+/// transaction may be open is closed, not returned to the pool, and the
+/// pool opens another when a later call needs one. PostgreSQL rolls that
+/// transaction back once it sees the connection gone, unless its COMMIT had
+/// already arrived, so a write may or may not have been saved. A non-waiting
+/// `add_episode` with no `episode_id` is given one here, so that the error
+/// can name it.
+///
+/// A deadline on any other call is [`ApiError::InvalidRequest`].
+pub async fn call_within(
+    pipeline: &Pipeline,
+    caller: Caller<'_>,
+    operation: &str,
+    mut request: serde_json::Value,
+    options: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let options: Option<CallOptions> =
+        serde_json::from_value(options).map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
+    let Some(ms) = options.unwrap_or_default().deadline_ms else {
+        return call(pipeline, &caller, operation, request).await;
+    };
+    if ms == 0 {
+        return Err(ApiError::InvalidRequest(
+            "deadline_ms must be at least 1".into(),
+        ));
+    }
+    let deadline = std::time::Duration::from_millis(ms.min(MAX_RUN_QUEUE_DEADLINE_MS));
+    let waits = request.get("wait") != Some(&serde_json::Value::Bool(false));
+    let episode_id = match operation {
+        CONTEXT | SEARCH => None,
+        ADD_EPISODE if !waits => Some(episode_id_of(&mut request)),
+        _ => {
+            return Err(ApiError::InvalidRequest(
+                "deadline_ms applies to context, search and add_episode with wait false alone"
+                    .into(),
+            ));
+        }
+    };
+    let caller = caller.cut_off_at(std::time::Instant::now() + deadline);
+    match at_most(deadline, call(pipeline, &caller, operation, request)).await {
+        Some(outcome) => outcome,
+        None => Err(match episode_id.flatten() {
+            Some(episode_id) => ApiError::AddEpisodeDeadlinePassed {
+                deadline,
+                episode_id,
+            },
+            None => ApiError::CallDeadlinePassed(deadline),
+        }),
+    }
+}
+
+/// The `episode_id` of an `add_episode` request, after giving it a new one
+/// when it names none. `None` for one that is no UUID, or a body that is no
+/// object, which the call refuses.
+fn episode_id_of(request: &mut serde_json::Value) -> Option<EpisodeId> {
+    let id = request
+        .as_object_mut()?
+        .entry("episode_id")
+        .or_insert(serde_json::Value::Null);
+    if id.is_null() {
+        // Time-ordered, as the ones the Store makes are.
+        *id = uuid::Uuid::now_v7().to_string().into();
+    }
+    id.as_str()?.parse().ok().map(EpisodeId)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,6 +1052,121 @@ mod tests {
             store,
             Pipeline::new(models, crate::pipeline::Ontology::default()),
         )
+    }
+
+    /// A Store on a database that accepts a connection and never answers,
+    /// and the Pipeline of [`unreachable`].
+    async fn silent() -> (crate::Store, Pipeline, std::net::TcpListener) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("postgres://nobody@{}/none", listener.local_addr().unwrap());
+        let options = crate::ConnectOptions::default().tls(crate::Tls::plaintext());
+        let store = crate::Store::connect(&url, &options).await.unwrap();
+        (store, unreachable().await.1, listener)
+    }
+
+    async fn within(
+        operation: &str,
+        request: serde_json::Value,
+        options: serde_json::Value,
+    ) -> ApiError {
+        let (store, pipeline, _listener) = silent().await;
+        let caller = store.as_user(serde_json::Map::new());
+        let call = call_within(&pipeline, caller, operation, request, options);
+        tokio::time::timeout(std::time::Duration::from_secs(5), call)
+            .await
+            .expect("the call ends")
+            .expect_err("the database never answers")
+    }
+
+    fn queued(episode_id: Option<&str>) -> serde_json::Value {
+        let mut request = serde_json::json!({
+            "scope": "support",
+            "content": "c",
+            "reference_time": "2026-03-01T09:00:00Z",
+            "wait": false,
+        });
+        if let Some(id) = episode_id {
+            request["episode_id"] = id.into();
+        }
+        request
+    }
+
+    #[tokio::test]
+    async fn a_read_ends_at_its_deadline_as_unavailable() {
+        let options = serde_json::json!({"deadline_ms": 100});
+        for (operation, request) in [
+            (CONTEXT, serde_json::json!({"query": "q"})),
+            (SEARCH, serde_json::json!({"text": "q"})),
+        ] {
+            let error = within(operation, request, options.clone()).await;
+            assert_eq!(error.code(), ErrorCode::Unavailable, "{operation}");
+            assert_eq!(
+                error.public_detail(),
+                "the call did not end within its deadline of 100ms"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_add_episode_past_its_deadline_names_the_episode_to_call_again_with() {
+        let options = serde_json::json!({"deadline_ms": 100});
+        let id = "0190b7a0-0000-7000-8000-000000000001";
+        let error = within(ADD_EPISODE, queued(Some(id)), options.clone()).await;
+        assert_eq!(error.code(), ErrorCode::Unavailable);
+        assert_eq!(
+            error.public_detail(),
+            format!(
+                "the call did not end within its deadline of 100ms, and Episode {id} may or may \
+                 not have been stored: calling again with this episode_id and the same values \
+                 stores it once"
+            )
+        );
+        // With none given, the call makes the ID and says which it was.
+        let made = within(ADD_EPISODE, queued(None), options)
+            .await
+            .public_detail();
+        let id = made
+            .split("Episode ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{made}");
+    }
+
+    #[tokio::test]
+    async fn a_deadline_is_refused_where_it_does_not_apply() {
+        let some = serde_json::json!({"deadline_ms": 100});
+        let mut waits = queued(None);
+        waits["wait"] = true.into();
+        let mut left_out = queued(None);
+        left_out.as_object_mut().unwrap().remove("wait");
+        for (operation, request, options) in [
+            (ADD_EPISODE, waits, some.clone()),
+            (ADD_EPISODE, left_out, some.clone()),
+            (MAINTAIN, serde_json::json!({"scope": "s"}), some),
+            (
+                SEARCH,
+                serde_json::json!({}),
+                serde_json::json!({"deadline_ms": 0}),
+            ),
+            (
+                SEARCH,
+                serde_json::json!({}),
+                serde_json::json!({"deadline_ms": -1}),
+            ),
+            (
+                SEARCH,
+                serde_json::json!({}),
+                serde_json::json!({"deadlineMs": 5}),
+            ),
+        ] {
+            let error = within(operation, request, options.clone()).await;
+            assert_eq!(
+                error.code(),
+                ErrorCode::InvalidRequest,
+                "{operation} {options}: {error}"
+            );
+        }
     }
 
     /// The documented order, Pipeline calls first (ADR-0016). The literal is

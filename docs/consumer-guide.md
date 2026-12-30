@@ -205,6 +205,7 @@ Each long call has a deadline of its own, and these hold whatever the language d
 
 - `run_queue` stops claiming stages at its `deadline_ms`. `deadline_ms` defaults to 25000 and may be at most 120000. See the next section for a stage still running then.
 - `maintain` ends with `unavailable` at its `deadline_ms`, which has the same default and limit.
+- In a binding, `context`, `search` and an `add_episode` that does not wait take a `deadline_ms` of their own ([below](#a-deadline-on-context-search-and-add_episode)).
 - Each stage of `add_episode` fails at `[pipeline] stage_deadline` and is retried later after a backoff. `stage_deadline` defaults to 300 seconds and `lease_margin` to 60.
 - Each attempt on a chat model, the embedder or the reranker gives up after `[models] request_timeout_seconds`, which defaults to 120. In a stage it gets no longer than the time the stage has left. The configuration is refused unless this is less than `[pipeline] stage_deadline`, so set it too when you set a `stage_deadline` of 120 or less. It does not apply to a callback, which has the binding's callback deadline ([below](#model-callbacks-and-their-cost)). A Rust consumer who builds an adapter with `embed::embedder` or `rerank::reranker` gets 120 seconds, and `Roles::from_config` applies the configured value.
 - `max_output_tokens`, under `[models.main]` or `[models.small]`, is the most tokens one reply of that role can have. It is optional and at least 1. When it is unset, the `anthropic` adapter sends 16,000 as `max_tokens`, and the `openai` adapter sends no limit, so the vendor's applies. When it is set, the `openai` adapter sends it as `max_completion_tokens`, which an endpoint that knows only `max_tokens` may ignore or refuse. It does not apply to a callback. gnomon does not stream, so a reply must arrive whole within one attempt: with a much larger limit, raise `request_timeout_seconds` above its default of 120 too.
@@ -216,7 +217,26 @@ Each long call has a deadline of its own, and these hold whatever the language d
 
 The server ends every other call, the reads, `search`, `context`, Kind registration, `retract_episode` and `count_due` among them, after `server.request_deadline_seconds` (60 by default). The caller gets `unavailable` and can call again, and what the call had not committed is rolled back. A commit already in flight when the deadline falls may still land, so check before you repeat a write that is not safe to repeat. Each Operation's entry in `gnomon::api::REGISTRY` names its deadline class, and the list above is the one that holds today. The server applies no such deadline to `maintain`, `run_queue`, `add_episode` or the four Erasures.
 
-`add_episode` has no deadline of its own beyond its stages. In Node, to bound it, pass `wait: false` and run the stages with `runQueue` and a `deadline_ms`.
+A waiting `add_episode` has no deadline of its own beyond its stages. To bound it, pass `wait=False` (`wait: false` in Node) with a `deadline_ms`, and run the stages from the queue.
+
+### A deadline on context, search and add_episode
+
+In a binding, `context`, `search` and an `add_episode` that does not wait take an optional `deadline_ms`, so that a slow database cannot hold an agent's turn. It is at least 1 and is cut to 120000. Left out, the call has no deadline of its own. It is an option of the binding and no field of the request, so the HTTP API and MCP do not take it.
+
+```python
+async def recall(caller):
+    return await caller.context("billing", deadline_ms=3000)
+```
+
+```js
+const found = await caller.context({ query: 'billing' }, { deadline_ms: 3000 })
+```
+
+A call still running at its deadline is dropped and fails with `unavailable`. The deadline covers the whole call: the wait for a free connection, opening one, every statement, and the call to the embedder or the reranker. A callback of yours that is running then is not stopped.
+
+The drop frees the call's place in the pool. A connection with an unfinished transaction is closed rather than returned, and the pool opens another when a later call needs one, so the call after a missed deadline can pay for a new connection. PostgreSQL may run the abandoned statement on until it sees the connection gone, which `connection_check_interval` sets on a direct connection, or until `statement_timeout`.
+
+A deadline can pass during the COMMIT of an `add_episode`, so after `unavailable` the Episode may or may not have been stored. Pass `episode_id` and call again with it and the same values: it is stored once, whichever happened. Without one, the call makes an ID and the error's message names it.
 
 A stage that stops part way, because its call was cancelled or its process froze, keeps its lease until `stage_deadline` plus `lease_margin` has passed, 360 seconds with the defaults. Until then no other call takes it: `add_episode` again with the same `episode_id` waits for it, and `run_queue` skips it. The work is not lost. It runs again once the lease ends, unless the stage has reached the retry limit ([below](#running-the-queue)).
 

@@ -295,6 +295,7 @@ async fn execute(
     who: Who,
     operation: &'static str,
     request: Value,
+    options: Value,
 ) -> Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims),
@@ -305,7 +306,7 @@ async fn execute(
         } => inner.store.as_worker(tenant, scope, user.as_deref()),
     }
     .on_surface(Surface::Python);
-    api::call(&inner.pipeline, &caller, operation, request).await
+    api::call_within(&inner.pipeline, caller, operation, request, options).await
 }
 
 /// Runs one bounded call over the pairs with due work.
@@ -384,41 +385,53 @@ macro_rules! operations {
         $method:ident, $sync:ident = $operation:path => $response:ident;
         required($($required:ident: $rty:ident),*);
         optional($($optional:ident: $oty:ident),*);
+        // What the call takes beside its request: `deadline_ms`.
+        $(@binding($($option:ident: $bty:ident),*);)?
     )*) => {
         #[pymethods]
         impl Caller {
             $(
                 $(#[doc = $doc])*
-                #[pyo3(signature = ($($required,)* *, $($optional = None),*))]
+                #[pyo3(signature = ($($required,)* *, $($optional = None,)* $($($option = None),*)?))]
                 #[allow(clippy::too_many_arguments)]
                 fn $method<'py>(
                     &self,
                     py: Python<'py>,
                     $($required: $rty<'py>,)*
                     $($optional: Option<$oty<'py>>,)*
+                    $($($option: Option<$bty<'py>>,)*)?
                 ) -> PyResult<Awaitable<'py, hints::$response>> {
                     let body = request(&[
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    let call = execute(self.inner.clone(), self.who.clone(), $operation, body);
+                    let options = request(&[
+                        $($((stringify!($option), $option.as_ref().map(|a| &a.0)),)*)?
+                    ])?;
+                    let call =
+                        execute(self.inner.clone(), self.who.clone(), $operation, body, options);
                     start(py, call).map(Awaitable::new)
                 }
 
                 #[doc = concat!("The sync form of `", stringify!($method), "`, for a plain script.")]
-                #[pyo3(signature = ($($required,)* *, $($optional = None),*))]
+                #[pyo3(signature = ($($required,)* *, $($optional = None,)* $($($option = None),*)?))]
                 #[allow(clippy::too_many_arguments)]
                 fn $sync<'py>(
                     &self,
                     py: Python<'py>,
                     $($required: $rty<'py>,)*
                     $($optional: Option<$oty<'py>>,)*
+                    $($($option: Option<$bty<'py>>,)*)?
                 ) -> PyResult<Response<hints::$response>> {
                     let body = request(&[
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    let call = execute(self.inner.clone(), self.who.clone(), $operation, body);
+                    let options = request(&[
+                        $($((stringify!($option), $option.as_ref().map(|a| &a.0)),)*)?
+                    ])?;
+                    let call =
+                        execute(self.inner.clone(), self.who.clone(), $operation, body, options);
                     finish(py, self.inner.callbacks, call).map(Response::new)
                 }
             )*
@@ -434,9 +447,16 @@ operations! {
     /// once the Episode is stored and `run_queue` runs the stages. With
     /// `evidence=False`, as for an agent's reply, it has no stages and nothing
     /// is derived from it. `from_person` marks a person's own message.
+    ///
+    /// With `wait=False`, `deadline_ms` bounds the call: see `context`. The
+    /// Episode may or may not have been stored when it fails this way, so
+    /// pass `episode_id` and call again with it and the same values. Left out,
+    /// the call makes one and the error names it. A waiting call takes no
+    /// deadline.
     add_episode, add_episode_sync = api::ADD_EPISODE => AddEpisodeResponse;
     required(scope: Text, content: Text, reference_time: Text);
     optional(tenant: Text, authority: Count, speaker: Text, conversation: Text, evidence: Flag, from_person: Flag, episode_id: Text, wait: Flag, background: Texts);
+    @binding(deadline_ms: Count);
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).
@@ -448,9 +468,14 @@ operations! {
     /// The rows the caller may read that answer `query`, within a token
     /// budget, as of a valid time and a known time, with the rows rendered as
     /// `text` for a model's context.
+    ///
+    /// A call still running after `deadline_ms` milliseconds (at most 120000)
+    /// ends with `UnavailableError` and frees its place in the pool. Left out,
+    /// it has no deadline of its own.
     context, context_sync = api::CONTEXT => ContextResponse;
     required(query: Text);
     optional(tenant: Text, valid_at: Text, known_at: Text, limit: Count, max_tokens: Count, center_nodes: Texts, include_citations: Flag, format: ContextFormat);
+    @binding(deadline_ms: Count);
 
     /// Runs queued stages until the queue is empty, `deadline_ms` passes or
     /// `max_stages` have run. Call it on a caller from `Client.as_worker`.
@@ -483,9 +508,11 @@ operations! {
     /// neighbourhood, with the signals weighted by `weights`. The Episodes
     /// come in a list of their own, at most `episode_limit` of them.
     /// `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
+    /// `deadline_ms` bounds the call as it does `context`.
     search, search_sync = api::SEARCH => SearchResponse;
     required();
     optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count, episode_limit: Count, conversation: TextMap);
+    @binding(deadline_ms: Count);
 
     /// The Episodes a Node or Edge Version cites, a page at a time.
     citations, citations_sync = api::CITATIONS => CitationsResponse;
