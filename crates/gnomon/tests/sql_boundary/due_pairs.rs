@@ -224,6 +224,35 @@ async fn of_a_scopes_order_only_the_first_unfinished_record_counts() {
     );
 }
 
+/// Two Tenants may use one Scope key, and each has an order of its own there.
+#[tokio::test]
+async fn one_tenants_order_never_holds_back_anothers_of_the_same_scope_key() {
+    let w = world().await;
+    seed(
+        &w,
+        w.t1,
+        &[
+            ("support", &[RUNNING.in_order()]),
+            ("billing", &[WAITING.in_order()]),
+        ],
+    )
+    .await;
+    seed(
+        &w,
+        w.t2,
+        &[
+            ("support", &[WAITING.in_order()]),
+            ("billing", &[RUNNING.in_order()]),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        due_pairs(&w).await,
+        pairs(&[(w.t1, "billing"), (w.t2, "support")])
+    );
+}
+
 /// A claim marks a record past the retry limit failed and goes on to the next
 /// one (#417), so such a record is still work for a worker.
 #[tokio::test]
