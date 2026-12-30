@@ -3348,6 +3348,27 @@ replacement = "v_taken.created_at < (case v_taken.status when 'retry' then v_tak
 reason = "Differs only at an exact clock instant (ADR-0027): a record queued the whole retry span before the claim's transaction started, or before its last attempt ended, to the microsecond."
 
 [[accepted]]
+function = "gnomon.due_pairs"
+operator = "<="
+original = "c.due_at <= pg_catalog.now()"
+replacement = "c.due_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a stage record due, or a lease that runs out, at the very microsecond the call's transaction started."
+
+[[accepted]]
+function = "gnomon.due_pairs"
+operator = "<="
+original = "m.due_at <= pg_catalog.now()"
+replacement = "m.due_at < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a `maintain` request due at the very microsecond the call's transaction started."
+
+[[accepted]]
+function = "gnomon.due_pairs"
+operator = "<="
+original = "m.lease_until <= pg_catalog.now()"
+replacement = "m.lease_until < pg_catalog.now()"
+reason = "Differs only at an exact clock instant (ADR-0027): a `maintain` lease that runs out at the very microsecond the call's transaction started."
+
+[[accepted]]
 function = "gnomon.claimable_stages"
 operator = "<="
 original = "c.due_at <= pg_catalog.now()"

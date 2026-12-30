@@ -171,6 +171,30 @@ async fn a_connection_the_server_closed_between_two_calls_is_replaced_and_the_se
     );
 }
 
+/// `due_pairs` takes no caller, so it replaces a dead connection itself.
+#[tokio::test]
+async fn finding_due_work_replaces_a_connection_the_server_closed() {
+    let db = TestDb::migrated().await;
+    let options = support::connect_options().max_connections(1);
+    let store = Store::connect(&db.login_url(), &options).await.unwrap();
+    assert_eq!(store.due_pairs().await.unwrap(), []);
+
+    let ended: i64 = db
+        .admin()
+        .await
+        .query_typed(
+            "select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity
+             where datname = current_database() and usename = $1",
+            &[(&LOGIN_ROLE, Type::TEXT)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(ended, 1, "the pooled connection");
+
+    assert_eq!(store.due_pairs().await.unwrap(), []);
+}
+
 #[tokio::test]
 async fn a_connection_found_dead_when_its_transaction_starts_is_replaced_once_and_a_healthy_call_sends_nothing_extra()
  {

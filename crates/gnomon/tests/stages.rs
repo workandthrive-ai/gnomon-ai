@@ -1425,10 +1425,11 @@ async fn the_count_of_due_work_is_what_claims_would_take() {
     assert_eq!(due().await, 1, "a running record holds the second back");
 }
 
-/// Finished records stay, one or more for every Episode, so a claim and a
-/// count read the unfinished ones by their index and no other.
+/// Finished records stay, one or more for every Episode, so a claim, a count
+/// and the search for due pairs read the unfinished ones by their index and no
+/// other.
 #[tokio::test]
-async fn a_claim_and_a_count_read_no_finished_record() {
+async fn a_claim_a_count_and_the_due_pairs_read_no_finished_record() {
     const FINISHED: i64 = 5_000;
     let w = World::new().await;
     let mut admin = w.db.admin().await;
@@ -1472,11 +1473,18 @@ async fn a_claim_and_a_count_read_no_finished_record() {
             1,
         ),
         ("a count", "select stages from gnomon.count_due($1)", 2),
+        (
+            "the due pairs",
+            "select count(*) from gnomon.due_pairs()",
+            1,
+        ),
     ] {
         let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] = if call.contains("$2") {
             &[(&w.tenant.0, Type::UUID), (&waited.0, Type::UUID)]
-        } else {
+        } else if call.contains("$1") {
             &[(&w.tenant.0, Type::UUID)]
+        } else {
+            &[]
         };
         for (setting, r, found) in reads_of_call(&w, "gnomon.stage_record", call, params).await {
             assert_eq!(found, expected, "{what} {setting}");

@@ -19,6 +19,8 @@
 //!   `store.search` or `store.write_node`: the wait for a connection, the
 //!   statements and COMMIT. There is one for each transaction, so a call run
 //!   again after a conflict has one for each run.
+//! - `store.due_pairs`, [`Store::due_pairs`](crate::Store::due_pairs), with
+//!   one span for the call, a second connection included.
 //! - `store.transaction`, a [`Transaction`](crate::Transaction) its holder
 //!   started, from the wait for a connection until it ends. Its outcome is
 //!   `ok` when it committed, or rolled back with every call in it answered.

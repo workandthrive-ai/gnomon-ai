@@ -140,13 +140,15 @@ async fn functions_where(admin: &Client, filter: &str) -> Vec<(String, Vec<Strin
 
 /// The functions a caller can execute that write or erase, from the
 /// catalog: every gnomon definer function but the search index trigger,
-/// which no role executes. A new write function must be a definer
+/// which no role executes, and the read of `gnomon_scheduler`, a role that
+/// holds no right to write (ADR-0060). A new write function must be a definer
 /// (`sql_boundary/catalog.rs`), so it joins this list as it is created, and the
 /// refusal test fails until it refuses the higher levels too.
 async fn writing_functions(admin: &Client) -> Vec<(String, Vec<String>)> {
     functions_where(
         admin,
-        "p.prosecdef and p.prorettype <> 'pg_catalog.trigger'::regtype",
+        "p.prosecdef and p.prorettype <> 'pg_catalog.trigger'::regtype
+         and p.proowner <> 'gnomon_scheduler'::regrole",
     )
     .await
 }

@@ -46,6 +46,8 @@ It is a definer function owned by a fourth owner role, `gnomon_scheduler`: NOLOG
 
 A policy that names one role gives nothing to any other. So no caller, and no other definer function, reads a row it could not read before. The worker then acts on each pair with claims for that pair alone.
 
+The function is `gnomon.due_pairs()`, and `Store::due_pairs` calls it. Beside those columns and its two policies, the role holds USAGE on the `gnomon` schema, without which its function cannot name the two tables. It holds no right to execute `gnomon.claimable_stages`, so the function states that rule itself, and a test holds the two to the same answer. The function sets `enable_seqscan` off: under row-level security the planner cannot use the statistics of a record's status, and would read every finished record.
+
 `gnomon.open_change()`, `gnomon.close_change()` and the checks on the owner roles count four roles. No release tag exists yet, so the migration files are edited in place. This must land before the first tag, which freezes the two procedures.
 
 ## Turns between Tenants

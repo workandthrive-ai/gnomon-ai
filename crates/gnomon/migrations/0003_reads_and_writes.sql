@@ -4932,6 +4932,56 @@ create function gnomon.count_due(p_tenant_id uuid)
   end
   $$;
 
+-- The Tenant and Scope pairs with due work, each once, in no particular
+-- order, and nothing else of them. A pair has due work when it holds a stage
+-- record a claim would take or a `maintain` request that is due. It takes no
+-- lock and reads no claims (ADR-0060).
+--
+-- It is owned by `gnomon_scheduler`, whose policies show it every Tenant and
+-- Scope of the two tables, and only `gnomon_worker` may execute it. So it
+-- states the rule of `gnomon.claimable_stages` itself, because the scheduler
+-- holds no right to execute that function, and a change to the one is a change
+-- to the other.
+--
+-- Finished records stay, so it must read the unfinished ones by their partial
+-- index. Under row-level security the planner cannot use the statistics of
+-- `status` and takes most records for unfinished, so it is told not to scan
+-- the table.
+create function gnomon.due_pairs()
+  returns table (tenant_id uuid, scope text)
+  language sql stable security definer set search_path = pg_catalog, pg_temp
+  set enable_seqscan = off
+  as $$
+    with unfinished as (
+      select d.tenant_id, d.scope, d.episode_id, d.stage, d.in_order, d.status, d.created_at,
+             case d.status
+               when 'pending' then d.created_at
+               when 'retry' then d.retry_at
+               else d.lease_until
+             end as due_at
+      from gnomon.stage_record d
+      where d.status in ('pending', 'running', 'retry')
+    ),
+    first_in_order as (
+      select distinct on (u.tenant_id, u.scope) u.*
+      from unfinished u
+      where u.in_order
+      order by u.tenant_id, u.scope, u.status <> 'running', u.created_at, u.episode_id, u.stage
+    )
+    select c.tenant_id, c.scope
+    from (
+      select u.* from unfinished u where not u.in_order
+      union all
+      select f.* from first_in_order f
+    ) c
+    where c.status = 'pending' or c.due_at <= pg_catalog.now()
+    union
+    select m.tenant_id, m.scope
+    from gnomon.maintain_request m
+    where m.due_at <= pg_catalog.now()
+      and (m.lease_until is null or m.lease_until <= pg_catalog.now())
+  $$;
+
 -- A refused write raises SQLSTATE 9GW01 with a message that says why, as on
 -- every other table.
 

@@ -62,7 +62,9 @@ create procedure gnomon.open_change()
     if coalesce(pg_catalog.current_setting('gnomon.change_granted', true), '') <> '' then
       raise exception 'a change is open already: call gnomon.close_change() first';
     end if;
-    foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
+    foreach r in array
+      array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser', 'gnomon_scheduler']
+    loop
       if not pg_catalog.pg_has_role(current_user, r, 'SET') then
         execute pg_catalog.format('grant %I to %I', r, current_user);
         v_granted := v_granted || r;
@@ -100,7 +102,8 @@ create procedure gnomon.close_change()
     r text;
     v_granted text := pg_catalog.current_setting('gnomon.change_granted', true);
     v_migrator text := pg_catalog.current_setting('gnomon.change_migrator', true);
-    v_owners regrole[] := array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser']::regrole[];
+    v_owners regrole[] :=
+      array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser', 'gnomon_scheduler']::regrole[];
     v_found text;
   begin
     if coalesce(v_granted, '') = '' then
@@ -126,7 +129,7 @@ create procedure gnomon.close_change()
         and p.proowner <> all (v_owners::oid[]);
     if v_found is not null then
       raise exception 'a gnomon definer function is owned by none of gnomon_writer, '
-        'gnomon_definer and gnomon_eraser: %', v_found;
+        'gnomon_definer, gnomon_eraser and gnomon_scheduler: %', v_found;
     end if;
 
     select pg_catalog.string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
@@ -157,8 +160,8 @@ create procedure gnomon.close_change()
                                     and p.pronamespace = 'gnomon'::regnamespace))
               and d.classid <> 'pg_catalog.pg_default_acl'::regclass) o;
     if v_found is not null then
-      raise exception 'gnomon_writer, gnomon_definer or gnomon_eraser owns something '
-        'other than a gnomon function: %', v_found;
+      raise exception 'gnomon_writer, gnomon_definer, gnomon_eraser or gnomon_scheduler '
+        'owns something other than a gnomon function: %', v_found;
     end if;
   end
   $$;
@@ -197,10 +200,12 @@ revoke all on all functions in schema gnomon from public;
 -- alone: no caller role may run them.
 revoke all on procedure gnomon.open_change(), gnomon.close_change() from public;
 
--- The schema. PostgREST does not expose it, and only these five roles may
--- reach it.
+-- The schema. PostgREST does not expose it, and only these six roles may
+-- reach it. The scheduler needs it for its function to name the two tables
+-- it reads.
 grant usage on schema gnomon
-  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser,
+     gnomon_scheduler;
 
 -- The tables. Callers read their own Tenant's and Scopes' rows under RLS
 -- and write nothing: they hold no INSERT, UPDATE, DELETE or TRUNCATE
@@ -362,6 +367,13 @@ grant insert (tenant_id, scope, due_at) on gnomon.maintain_request to gnomon_wri
 grant update (due_at, lease_until, claimed_seq, attempts, last_error_code, last_run_at)
   on gnomon.maintain_request to gnomon_writer;
 grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
+
+-- The scheduler role reads what `gnomon.due_pairs` reads and holds no other
+-- table right (ADR-0060).
+grant select (tenant_id, scope, episode_id, stage, in_order, status, created_at, retry_at, lease_until)
+  on gnomon.stage_record to gnomon_scheduler;
+grant select (tenant_id, scope, due_at, lease_until)
+  on gnomon.maintain_request to gnomon_scheduler;
 
 -- Only an Erasure writes a count (ADR-0054).
 grant select on gnomon.erasure_count to authenticated, gnomon_worker, gnomon_writer;
@@ -674,6 +686,7 @@ grant execute on function gnomon.claim_maintain(uuid, interval)
 grant execute on function gnomon.finish_maintain(uuid, text, integer, text, interval, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.count_due(uuid) to authenticated, gnomon_worker;
+grant execute on function gnomon.due_pairs() to gnomon_worker;
 grant execute on function gnomon.erase_version_text(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erase_episode_rows(uuid, uuid)
@@ -703,9 +716,10 @@ grant execute on function gnomon.list_node_episodes(uuid, uuid)
 --   gnomon_definer  Kind registration, the merge-rule setter and the search
 --                   index trigger.
 --   gnomon_eraser   Erasure.
+--   gnomon_scheduler  `gnomon.due_pairs`, and nothing else (ADR-0060).
 --
 -- Every other function stays an invoker, and `close_change()` refuses a
--- definer function none of the three roles owns.
+-- definer function none of the four roles owns.
 --
 -- A function a later file creates under an owner role holds no PUBLIC
 -- EXECUTE: each owner role's default privileges take it away. They are set
@@ -754,6 +768,7 @@ begin
   loop
     execute format('alter function %s owner to gnomon_writer', f);
   end loop;
+  alter function gnomon.due_pairs() owner to gnomon_scheduler;
   set local role gnomon_writer;
   alter default privileges revoke execute on functions from public;
   execute format('set local role %I', v_migrator);
@@ -761,6 +776,9 @@ begin
   alter default privileges revoke execute on functions from public;
   execute format('set local role %I', v_migrator);
   set local role gnomon_eraser;
+  alter default privileges revoke execute on functions from public;
+  execute format('set local role %I', v_migrator);
+  set local role gnomon_scheduler;
   alter default privileges revoke execute on functions from public;
   execute format('set local role %I', v_migrator);
   call gnomon.close_change();

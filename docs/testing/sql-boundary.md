@@ -14,12 +14,14 @@
   as with a JSON `null` in the claim, as they refuse an absent one (ADR-0024). The write functions
   are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the four
   search index trigger functions are owned by `gnomon_definer`. The four Erasures are definers owned by
-  `gnomon_eraser` (#83). The three roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
+  `gnomon_eraser` (#83). The function that finds due work is owned by `gnomon_scheduler`
+  (ADR-0060). The four roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
   and are members of no role, and no caller role belongs to any of them. `gnomon_definer` holds no
   write privilege on the Episodes, Versions, Citations, Contributions, statements, bound statements
-  or Episode Retractions. Every policy reads only the caller's Tenant and allowed Scopes, but two
-  kinds: the eraser's, which check the Tenant alone, and the search index trigger's on the BM25
-  counts of its own transaction. Every gnomon function sets a search path that starts with
+  or Episode Retractions. Every policy reads only the caller's Tenant and allowed Scopes, but three
+  kinds: the eraser's, which check the Tenant alone, the search index trigger's on the BM25
+  counts of its own transaction, and the scheduler's two, which read every row of the stage records
+  and the `maintain` requests. Every gnomon function sets a search path that starts with
   `pg_catalog` and ends with `pg_temp`. `gnomon.search`, `search_full_text`, `search_vector` and
   `resolve_full_text` set `jit = off` as well (#122, and #86 for `search_vector`), and the catalog
   test fails if one of them does not. Temporary domains a caller names like built-in types run

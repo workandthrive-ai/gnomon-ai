@@ -1,5 +1,5 @@
 -- gnomon 0001: the schema. The floor checks, the extensions, the caller
--- roles and the definer role, the gnomon schema and its types, the
+-- roles and the definer roles, the gnomon schema and its types, the
 -- schema_version ledger, UUID v7, the isolation level check, the tenancy
 -- mode, the reference Tenant and Scope functions, and every table with its
 -- indexes and its Tenant and Scope policies.
@@ -21,7 +21,9 @@
 -- <pgvector's schema>, pg_temp`, and every other `pg_catalog, pg_temp`.
 --
 -- Tenancy modes (ADR-0005). Every row carries a Tenant, and every policy
--- checks it. The mode decides how a call that names no Tenant is treated:
+-- checks it, apart from the two that let `gnomon_scheduler` find due work
+-- across Tenants (ADR-0060). The mode decides how a call that names no Tenant
+-- is treated:
 --
 --   single-tenant  the call uses the default Tenant, which this file
 --                  creates. A caller whose claims bind no Tenant acts in
@@ -108,6 +110,10 @@ $$;
 --                   Erasure removes what depends on what it erases in every
 --                   Scope of the Tenant. The Erasure functions check the
 --                   caller's Scopes themselves.
+--   gnomon_scheduler  the one function that finds due work (ADR-0060). Its
+--                   policies show it every Tenant and Scope of the stage
+--                   records and the `maintain` requests, and it holds SELECT
+--                   on the columns of those two tables the function reads.
 --
 -- A role of any of these names that already exists must hold no more than
 -- this. No caller role is a member of any of them.
@@ -115,7 +121,9 @@ do $$
 declare
   r text;
 begin
-  foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
+  foreach r in array
+    array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser', 'gnomon_scheduler']
+  loop
     if not exists (select from pg_roles where rolname = r) then
       execute format('create role %I nologin noinherit nobypassrls', r);
     end if;
@@ -1672,6 +1680,8 @@ alter table gnomon.erasure_count enable row level security;
 --                          caller may both read and write.
 --   <table>_writer_update  `gnomon_writer` changes such rows, only in the
 --                          ways listed below.
+--   <table>_scheduler      `gnomon_scheduler` reads every row, of the stage
+--                          records and the `maintain` requests alone (below).
 --   <table>_writer_delete  `gnomon_writer` deletes such rows only when its
 --                          own transaction wrote them, which is how a second
 --                          write in one transaction replaces the first
@@ -1816,6 +1826,16 @@ begin
   end loop;
 end
 $$;
+
+-- Finding due work reads across Tenants, so these two policies show
+-- `gnomon_scheduler` every row of the stage records and the `maintain`
+-- requests. A policy that names one role gives nothing to any other, so no
+-- caller and no other definer role reads a row it could not read before
+-- (ADR-0060).
+create policy stage_record_scheduler on gnomon.stage_record
+  for select to gnomon_scheduler using (true);
+create policy maintain_request_scheduler on gnomon.maintain_request
+  for select to gnomon_scheduler using (true);
 
 -- A gap failure is reset by the caller who may write its Scope, so the writer
 -- deletes it by Scope alone, not only when its own transaction wrote it.

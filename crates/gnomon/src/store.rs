@@ -22,16 +22,16 @@ use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::RetryLimit;
 use crate::transaction::{
-    CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, ledger_and_dimension,
+    CLAIMS, Conn, DUE_PAIRS, SCHEMA_CHECK, Transaction, call_tenant, due_pair, ledger_and_dimension,
 };
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
-    EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap,
-    GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim, MaintainOutcome,
-    Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary,
-    NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope, ScopeEdge,
-    SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId, TenantId,
-    Traversal, UnavailableReason, VersionId, WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, DuePair,
+    EdgeId, EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction,
+    Error, Gap, GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim,
+    MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode,
+    NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope,
+    ScopeEdge, SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId,
+    TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -132,6 +132,49 @@ impl Store {
         }
         self.check().await?;
         Ok(*self.dimension.get().expect("the check passed"))
+    }
+
+    /// The Tenant and Scope pairs with due work: each pair that holds a stage
+    /// record a claim would take or a `maintain` request that is due, once,
+    /// in no particular order (ADR-0060). It returns nothing else of them and
+    /// takes no lock.
+    ///
+    /// It is the one read across Tenants, so it binds no Tenant and no claims
+    /// and runs as `gnomon_worker`. A worker then acts on each pair as
+    /// [`as_worker`](Self::as_worker) for that pair alone. A Scope key can
+    /// name a person, so do not log one (ADR-0051).
+    pub async fn due_pairs(&self) -> Result<Vec<DuePair>, Error> {
+        let span = child_span!(target: "gnomon::store", "store.due_pairs");
+        child_span::within(span, self.read_due_pairs(), child_span::of_store).await
+    }
+
+    /// Runs [`due_pairs`](Self::due_pairs) in a transaction of its own. A
+    /// connection that turns out to be dead is closed, and the read runs once
+    /// more on another.
+    async fn read_due_pairs(&self) -> Result<Vec<DuePair>, Error> {
+        let mut replaced = false;
+        loop {
+            let mut conn = self.connection().await?;
+            match self.due_pairs_on(&mut conn).await {
+                // Dropping `conn` closes it, since its transaction is open.
+                Err(e) if e.is_lost_connection() && !replaced => replaced = true,
+                Err(e) => {
+                    if conn.is_open() {
+                        let _ = conn.rollback().await;
+                    }
+                    return Err(e);
+                }
+                Ok(pairs) => return Ok(pairs),
+            }
+        }
+    }
+
+    async fn due_pairs_on(&self, conn: &mut Conn) -> Result<Vec<DuePair>, Error> {
+        self.check_once(conn).await?;
+        conn.begin(CallerRole::Worker.name()).await?;
+        let rows = conn.query(DUE_PAIRS, &[]).await?;
+        conn.commit().await?;
+        rows.iter().map(due_pair).collect()
     }
 
     /// Acts as an end user. `claims` are the user's verified JWT claims; they

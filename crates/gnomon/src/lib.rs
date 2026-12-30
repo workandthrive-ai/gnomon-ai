@@ -87,8 +87,8 @@ pub use search::{
     BranchRank, SearchHit, SearchRequest, SearchResult, SearchWeights, SignalRank, Versioned,
 };
 pub use stage::{
-    DueCount, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord, StageStatus,
-    StageUsage, StageWrite,
+    DueCount, DuePair, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord,
+    StageStatus, StageUsage, StageWrite,
 };
 pub use store::{Caller, Store};
 pub use summary::{

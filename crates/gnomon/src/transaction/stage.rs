@@ -9,8 +9,8 @@ use tokio_postgres::types::Type;
 use super::Transaction;
 use super::columns::{ColumnSource, Columns, only_row};
 use crate::{
-    DueCount, EpisodeId, Error, MaintainClaim, MaintainOutcome, Scope, StageError, StageOutcome,
-    StageRecord, StageStatus, StageUsage, StageWrite, TenantId,
+    DueCount, DuePair, EpisodeId, Error, MaintainClaim, MaintainOutcome, Scope, StageError,
+    StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite, TenantId,
 };
 
 /// Stage records (ADR-0011).
@@ -257,6 +257,21 @@ const MAINTAIN_CLAIM: [&str; 2] = ["scope", "attempts"];
 
 /// The columns of `gnomon.count_due`, in the order [`due_count`] reads them.
 const DUE_COUNT: [&str; 2] = ["stages", "maintains"];
+
+/// The statement of [`Store::due_pairs`](crate::Store::due_pairs).
+pub(crate) const DUE_PAIRS: &str = "select tenant_id, scope from gnomon.due_pairs()";
+
+/// The columns of [`DUE_PAIRS`], in the order [`due_pair`] reads them.
+const DUE_PAIR: [&str; 2] = ["tenant_id", "scope"];
+
+/// The pair of a row of [`DUE_PAIRS`].
+pub(crate) fn due_pair<R: ColumnSource>(row: &R) -> Result<DuePair, Error> {
+    let columns = Columns::new(row, 0, &DUE_PAIR, "gnomon.due_pairs");
+    Ok(DuePair {
+        tenant: TenantId(columns.get(0)?),
+        scope: Scope::new(columns.get::<String>(1)?),
+    })
+}
 
 /// A stage record from `columns`, a shape of [`STAGE_RECORD`], with no usage
 /// counts, which another function returns.
@@ -576,6 +591,24 @@ mod tests {
             &[],
             decode,
         );
+    }
+
+    #[test]
+    fn a_due_pair_decodes_and_refuses_a_row_that_does_not_match() {
+        let tenant = uuid::Uuid::from_u128(7);
+        let row = FakeRow::default()
+            .with(&tenant, Type::UUID)
+            .with(&"people", Type::TEXT);
+        let decode = |row: &FakeRow| due_pair(row);
+
+        assert_eq!(
+            decode(&row).unwrap(),
+            DuePair {
+                tenant: TenantId(tenant),
+                scope: Scope::new("people"),
+            }
+        );
+        assert_refuses(&row, "gnomon.due_pairs", &DUE_PAIR, &[], &[], decode);
     }
 
     #[test]

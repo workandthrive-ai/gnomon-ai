@@ -2,14 +2,14 @@
 //! cluster, where another role created the gnomon roles (ticket #80).
 //!
 //! The roles are cluster-wide, so the files find `authenticated`,
-//! `gnomon_worker`, `gnomon_definer`, `gnomon_writer` and `gnomon_eraser`
-//! already there and create none. The last file hands the definer functions
-//! to `gnomon_definer`, `gnomon_writer` and `gnomon_eraser`, which needs the
-//! migrating role to SET ROLE to each for that step. A role that created them
-//! holds ADMIN on each and grants itself SET for the step. A second migrating
-//! role holds nothing, so the last file fails until a role with ADMIN on all
-//! three grants it ADMIN on all three too, with neither SET nor INHERIT. The
-//! README states the requirement. The same grant lets it apply a later
+//! `gnomon_worker`, `gnomon_definer`, `gnomon_writer`, `gnomon_eraser` and
+//! `gnomon_scheduler` already there and create none. The last file hands the
+//! definer functions to `gnomon_definer`, `gnomon_writer`, `gnomon_eraser`
+//! and `gnomon_scheduler`, which needs the migrating role to SET ROLE to each
+//! for that step. A role that created them holds ADMIN on each and grants
+//! itself SET for the step. A second migrating role holds nothing, so the last
+//! file fails until a role with ADMIN on all four grants it ADMIN on all four
+//! too, with neither SET nor INHERIT. The README states the requirement. The same grant lets it apply a later
 //! file: the test-only seventh file of the upgrade test (#274). A second
 //! migrating role created NOINHERIT installs the six files with the same
 //! grant, and applies the seventh once its grants run as their owners. The
@@ -148,14 +148,13 @@ impl SecondTeam {
 }
 
 /// Applies the last of the six files under the server's lock: it lets the
-/// migrator act as `gnomon_definer`, `gnomon_writer` and `gnomon_eraser`
-/// for one step, which the test of the definer roles' members must not see.
+/// migrator act as each of the four owner roles for one step, which the test of the definer roles' members must not see.
 async fn apply_last_locked(client: &mut Client, sql: &str) -> Result<(), tokio_postgres::Error> {
     let _lock = Server::get().await.lock();
     apply(client, sql).await
 }
 
-/// Checks the owners of three definer functions, one per owner role, and
+/// Checks the owners of four definer functions, one per owner role, and
 /// that the migrator holds SET on none of the owner roles, after the six
 /// files.
 async fn check_the_hand_over(client: &Client) {
@@ -166,6 +165,7 @@ async fn check_the_hand_over(client: &Client) {
             "gnomon_writer",
         ),
         ("gnomon.erase_episode(uuid, uuid)", "gnomon_eraser"),
+        ("gnomon.due_pairs()", "gnomon_scheduler"),
     ] {
         let (found, acting): (String, bool) = {
             let row = client
@@ -213,7 +213,7 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
         support::chain(&err)
     );
 
-    // ADMIN on one of the three roles is not enough, nor on two.
+    // ADMIN on one of the four roles is not enough, nor on two or three.
     team.grant_admin_on("gnomon_definer").await;
     let err = apply_last_locked(&mut client, &last.1)
         .await
@@ -233,6 +233,15 @@ async fn a_second_migrating_role_needs_admin_on_the_definer_roles_and_nothing_mo
         support::chain(&err)
     );
     team.grant_admin_on("gnomon_eraser").await;
+    let err = apply_last_locked(&mut client, &last.1)
+        .await
+        .expect_err("the last file handed finding due work over without the grant");
+    assert!(
+        support::chain(&err).contains("gnomon_scheduler"),
+        "{}",
+        support::chain(&err)
+    );
+    team.grant_admin_on("gnomon_scheduler").await;
     apply_last_locked(&mut client, &last.1)
         .await
         .unwrap_or_else(|e| panic!("{}: {}", last.0, support::chain(&e)));

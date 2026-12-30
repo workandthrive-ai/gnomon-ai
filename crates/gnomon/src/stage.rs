@@ -264,6 +264,17 @@ pub enum MaintainOutcome {
     },
 }
 
+/// A Tenant and Scope with due work, as [`Store::due_pairs`](crate::Store::due_pairs)
+/// gives it. The Scope key can name a person, so do not log it (ADR-0051).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct DuePair {
+    /// The Tenant.
+    pub tenant: TenantId,
+    /// The Scope.
+    pub scope: Scope,
+}
+
 /// What a claim would take now in the caller's writable Scopes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]

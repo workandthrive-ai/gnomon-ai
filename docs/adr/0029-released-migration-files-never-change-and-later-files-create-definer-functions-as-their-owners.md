@@ -18,18 +18,18 @@ The ledger stays a number. The freeze makes the number name the SQL that was app
 
 The last of the six files, `0006_grants.sql`, defines both procedures. Each is `security invoker` with `search_path = pg_catalog, pg_temp`, and each is revoked from PUBLIC by name, since `revoke ... on all functions` leaves procedures out. No caller role may call them: `authenticated` and `gnomon_worker` get `insufficient_privilege`.
 
-`gnomon.open_change()`, for each of `gnomon_definer`, `gnomon_writer` and `gnomon_eraser`:
+`gnomon.open_change()`, for each of the owner roles `gnomon_definer`, `gnomon_writer`, `gnomon_eraser` and `gnomon_scheduler` (ADR-0060):
 
 - grants the migrating role SET on the role, when `pg_has_role(current_user, role, 'SET')` is false;
 - grants the role CREATE on the `gnomon` schema.
 
 A migrating role that created the roles holds ADMIN on them and may grant itself SET. So may a second migrating role that holds ADMIN without SET. The procedure records the roles it granted in the transaction-local setting `gnomon.change_granted`, as an array, `{}` when it granted none, and the migrating role, the `current_user` that opened the change, in a second one, `gnomon.change_migrator`, as a plain role name. It refuses a second open in the same transaction. No table is used, and the settings end with the file's transaction.
 
-`gnomon.close_change()` refuses when no change is open, and when `current_user` is not the role `gnomon.change_migrator` names: the file did not return to the role that opened the change, and the message names both roles. Otherwise it revokes CREATE on `gnomon` from the three roles, revokes the SET grants `gnomon.change_granted` lists from the recorded role, and clears both settings. Then it raises SQLSTATE `P0001`, which rolls back the file's transaction, when any of these holds:
+`gnomon.close_change()` refuses when no change is open, and when `current_user` is not the role `gnomon.change_migrator` names: the file did not return to the role that opened the change, and the message names both roles. Otherwise it revokes CREATE on `gnomon` from the four roles, revokes the SET grants `gnomon.change_granted` lists from the recorded role, and clears both settings. Then it raises SQLSTATE `P0001`, which rolls back the file's transaction, when any of these holds:
 
-- a `security definer` function in `gnomon` is owned by none of the three roles;
+- a `security definer` function in `gnomon` is owned by none of the four roles;
 - PUBLIC may execute a function or procedure in `gnomon`;
-- one of the three roles owns anything in the current database except a function in `gnomon`. It reads `pg_shdepend`, where PostgreSQL records the owner of every object in every catalog, and leaves out the roles' default privileges. A function they own in another schema counts, since a definer function there would run with their grants.
+- one of the four roles owns anything in the current database except a function in `gnomon`. It reads `pg_shdepend`, where PostgreSQL records the owner of every object in every catalog, and leaves out the roles' default privileges. A function they own in another schema counts, since a definer function there would run with their grants.
 
 The error is a plain `P0001` and carries no gnomon SQLSTATE, because a failed migration file is not a Store error. The last file's hand-over uses the same procedures: `open_change()`, its `alter function ... owner to` statements, the default privileges below, then `close_change()`, all in one DO block, so the hand-over is one transaction even when a tool commits each statement on its own. The functions in the earlier files are still created by the migrating role and handed over in the last file, so a chain applied part of the way has no definer function owned by an owner role.
 

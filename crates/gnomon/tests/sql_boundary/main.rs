@@ -13,6 +13,7 @@ mod support;
 mod catalog;
 mod commit_cleanups;
 mod corrections;
+mod due_pairs;
 mod edges;
 mod embeddings;
 mod episode_access;

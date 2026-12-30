@@ -19,7 +19,9 @@ use gnomon::pipeline::{
     AddEpisode, KindBrief, Ontology, Pipeline, QueueSettings, QueueStop, StageReport, Stop, Timing,
     WorkerSettings,
 };
-use gnomon::{EpisodeId, Error, MaintainOutcome, Patch, Scope, StageStatus, StageWrite, ValidTime};
+use gnomon::{
+    EpisodeId, Error, MaintainOutcome, Patch, Scope, StageStatus, StageWrite, TenantId, ValidTime,
+};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at, values};
 use support::wrong_shape::replace_column;
@@ -190,6 +192,47 @@ async fn a_queued_episode_is_run_stage_by_stage_and_the_report_counts_them() {
     assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
     let again = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
     assert_eq!(again.stages, 0);
+}
+
+/// The one read across Tenants (ADR-0060). It binds no Tenant, so it works in
+/// multi-tenant mode, where every other call names one.
+#[tokio::test]
+async fn the_store_finds_every_tenants_pairs_with_due_work_until_a_worker_runs_it() {
+    let w = World::new().await;
+    w.db.switch_to_multi_tenant().await;
+    let model = Script::steady();
+    let p = pipeline(&model, fast(), settings());
+    let other = TenantId(uuid::Uuid::new_v4());
+    let theirs = w.store.as_worker(other, Scope::new("billing"), None);
+    let mut r = AddEpisode::new(Scope::new("billing"), "Jo pays.", at(2024, 3, 1));
+    r.tenant = Some(other);
+    r.wait = false;
+    assert_eq!(w.store.due_pairs().await.unwrap(), []);
+
+    queue_episode(&w, &p, "Jo's account owns Acme Ltd.").await;
+    p.add_episode(&theirs, r).await.unwrap();
+
+    let mut due: Vec<(TenantId, Scope)> = w
+        .store
+        .due_pairs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|pair| (pair.tenant, pair.scope))
+        .collect();
+    due.sort_by_key(|(_, scope)| scope.as_str().to_owned());
+    assert_eq!(
+        due,
+        [
+            (other, Scope::new("billing")),
+            (w.tenant, Scope::new(SCOPE))
+        ]
+    );
+
+    p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+    let left = w.store.due_pairs().await.unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].tenant, other);
 }
 
 /// A stage that reads a row the Store cannot read, here from a

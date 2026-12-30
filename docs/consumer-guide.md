@@ -232,6 +232,8 @@ The retry limit ends a stage once it has had 34 attempts and was queued 24 hours
 
 The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker (`[server.worker]`). `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
 
+With the Rust crate, `Store::due_pairs` lists the Tenant and Scope pairs with due work across all Tenants, so your job need not be given them. Run the queue for each pair on a worker caller of that pair. A Scope key can name a person, so do not log one. The server's worker and the bindings do not use it yet.
+
 `run_queue` claims due stages and runs them one after another until the queue is empty, `max_stages` have run, or `deadline_ms` passes. A stage still running at the deadline gets `[pipeline] queue_grace` seconds to finish. After that it is abandoned: its lease must end before another worker retries it, and the model calls it made are spent again.
 
 - In a binding, `queue_grace` defaults to 0, so `run_queue` returns by its deadline. That suits a function with a time limit. The cost is that a stage cut off at the deadline waits out its lease, 360 seconds with the defaults, before it runs again.

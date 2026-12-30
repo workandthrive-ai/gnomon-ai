@@ -107,6 +107,10 @@ pub async fn visible_ids(
         .collect()
 }
 
+/// The function that finds due work, a definer owned by `gnomon_scheduler`
+/// that the worker alone executes (ADR-0060).
+pub const DUE_PAIRS: &str = "gnomon.due_pairs()";
+
 /// The functions a caller writes through, each a definer owned by
 /// `gnomon_writer` (#81).
 pub const WRITERS: &[&str] = &[

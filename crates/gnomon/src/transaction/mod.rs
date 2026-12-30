@@ -36,7 +36,7 @@ mod node;
 mod search;
 mod stage;
 
-pub(crate) use stage::RetryLimit;
+pub(crate) use stage::{DUE_PAIRS, RetryLimit, due_pair};
 mod summary;
 
 use std::sync::atomic::{AtomicBool, Ordering};
