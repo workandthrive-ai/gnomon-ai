@@ -358,6 +358,8 @@ fn belief_to<'a>(w: &'a World, log: &[Statement], gone: &Gone, k: usize, fill: b
                         && y.property == x.property
                         && y.value == x.value
                         && y.rank.0 >= x.rank.0
+                        && start(y.from) < end(x.to)
+                        && start(x.from) < end(y.to)
                 })
                 .filter_map(|y| Some((pick(y)?, y)))
                 .filter(|(d, y)| {
@@ -438,7 +440,8 @@ fn belief_to<'a>(w: &'a World, log: &[Statement], gone: &Gone, k: usize, fill: b
                     .filter(|c| {
                         c.place == *newer
                             && c.property == Property::Holds
-                            && matches!(log[c.index].body, Body::Contribution { .. })
+                            && c.value.is_some()
+                            && c.from.is_some_and(|d| !b.rejected(c.index, d.at.day))
                     })
                     .filter_map(|c| c.from)
                     .filter(|d| anchor.is_some_and(|a| d.at.day > a))
@@ -481,11 +484,10 @@ fn belief_to<'a>(w: &'a World, log: &[Statement], gone: &Gone, k: usize, fill: b
             Body::Correction { replaces, .. } => {
                 let mut me = *stated.iter().find(|c| c.index == i).expect("it claims");
                 let named = |c: &&Claim| replaces.contains(&c.index);
-                let any = !done.iter().filter(named).any(|c| c.property == me.property);
                 let hull = done
                     .iter()
                     .filter(named)
-                    .filter(|c| any || c.property == me.property)
+                    .filter(|c| c.property == me.property)
                     .map(|c| (c.from, c.to))
                     .reduce(|a, b| {
                         (

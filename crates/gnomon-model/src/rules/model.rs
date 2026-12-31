@@ -278,6 +278,10 @@ impl<'a> Belief<'a> {
                         && e.at.day >= d.at.day
                         && e.at.day < d.at.day + At::length(d.at.precision)
                         && self.authority(y) >= self.authority(x)
+                        && before[y][0]
+                            .is_none_or(|f| before[x][1].is_none_or(|t| f.at.day < t.at.day))
+                        && before[x][0]
+                            .is_none_or(|f| before[y][1].is_none_or(|t| f.at.day < t.at.day))
                         && !e.from_reference
                         && !self.rejected[y][ix(inside)]
                     {
@@ -459,8 +463,15 @@ impl<'a> Belief<'a> {
                         .map(|j| self.stated[j][0].map_or(self.reference(j), |d| d.at.day))
                         .min();
                     let start = anchor.and_then(|a| {
-                        holds(*newer)
-                            .filter(|&j| self.live[j])
+                        (0..log.len())
+                            .filter(|&j| {
+                                self.live[j]
+                                    && log[j].place == *newer
+                                    && property_of(&log[j].body) == Some(Property::Holds)
+                                    && value_of(&log[j].body).is_some()
+                                    && self.stated[j][0]
+                                        .is_some_and(|d| !self.rejected[j][ix(d.at.day)])
+                            })
                             .filter_map(|j| self.stated[j][0])
                             .filter(|d| d.at.day > a)
                             // Of equal days, the finest.
@@ -487,7 +498,7 @@ impl<'a> Belief<'a> {
                         .copied()
                         .filter(|&j| property_of(&log[j].body) == Some(*property))
                         .collect();
-                    let hull_of = if same.is_empty() { named } else { same };
+                    let hull_of = same;
                     // AMBIGUOUS: with no named statement standing (all erased or
                     // retracted) nothing is cut, so the Correction speaks over
                     // its whole stated time. "Applies only where what it

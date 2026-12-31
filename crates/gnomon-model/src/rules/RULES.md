@@ -52,6 +52,7 @@ Contribution or Correction Y narrows it when all of these hold:
 
 - same place, property and value
 - X is not a Correction that replaces Y
+- X's and Y's times overlap
 - Y's date on side S lies inside X's period and is strictly finer
 - Y's Authority is equal to X's or higher
 - Y's date is not `from_reference`
@@ -97,15 +98,15 @@ rejected there. On an Edge, no other property reads anything on a day where
 - **An End** takes its `to` from the run of days around `at.day` over which the
   base's reading of that property does not change (a value or nothing).
 - **A Replacement** gives `Holds` of the older Edge a null from the earliest
-  stated start (after step 3) of a standing `Holds` Contribution of the newer
-  Edge that is after the older Edge's earliest anchor. The older Edge's anchor
+  stated start (after step 3) of a standing `Holds` Contribution or Correction
+  of the newer Edge, not rejected on that start, that is after the older Edge's earliest anchor. The older Edge's anchor
   for each of its `Holds` Contributions is its stated `from.day`, or its
   Episode's Reference time. With no such start, or no anchor, it says nothing. Its `to` is
   filled as an End's is.
 - **A Correction** is never a repeat. It applies only where what it replaces
   applied: it is cut to the hull of the dates of the named statements of its
-  property (all named statements if none has its property), an open side of the
-  hull cutting nothing.
+  property, an open side of the hull cutting nothing. With none of its
+  property, it is not cut.
 
 A base for a Contribution leaves out an End or Replacement of lower Authority
 than the Contribution: an ending of lower Authority never cuts a statement
