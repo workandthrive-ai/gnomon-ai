@@ -29,10 +29,11 @@ use tokio_postgres::types::Type;
 fn episode(tenant: TenantId, content: &str) -> NewEpisode {
     NewEpisode {
         tenant: Some(tenant),
-        scope: Scope::new("support"),
-        content: content.to_owned(),
-        reference_time: "2024-03-14T09:30:00Z".parse().unwrap(),
-        authority: None,
+        ..NewEpisode::new(
+            Scope::new("support"),
+            content.to_owned(),
+            "2024-03-14T09:30:00Z".parse().unwrap(),
+        )
     }
 }
 
@@ -168,6 +169,30 @@ async fn a_connection_the_server_closed_between_two_calls_is_replaced_and_the_se
         read.is_some(),
         "the second call reads the first call's Episode"
     );
+}
+
+/// `due_pairs` takes no caller, so it replaces a dead connection itself.
+#[tokio::test]
+async fn finding_due_work_replaces_a_connection_the_server_closed() {
+    let db = TestDb::migrated().await;
+    let options = support::connect_options().max_connections(1);
+    let store = Store::connect(&db.login_url(), &options).await.unwrap();
+    assert_eq!(store.due_pairs().await.unwrap(), []);
+
+    let ended: i64 = db
+        .admin()
+        .await
+        .query_typed(
+            "select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity
+             where datname = current_database() and usename = $1",
+            &[(&LOGIN_ROLE, Type::TEXT)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(ended, 1, "the pooled connection");
+
+    assert_eq!(store.due_pairs().await.unwrap(), []);
 }
 
 #[tokio::test]

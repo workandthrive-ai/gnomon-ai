@@ -8,11 +8,13 @@
 use std::collections::BTreeSet;
 
 use gnomon::api::ErrorCode;
-use gnomon_conformance::{CODES_WITHOUT_A_CASE, Expect, cases_dir, load_cases, tokens_dir};
+use gnomon_conformance::{
+    CODES_WITHOUT_A_CASE, Expect, bindings_dir, cases_dir, load_cases, tokens_dir,
+};
 
 /// The codes some step of some case, or of some token case, expects.
 fn asserted() -> BTreeSet<String> {
-    [cases_dir(), tokens_dir()]
+    [cases_dir(), bindings_dir(), tokens_dir()]
         .iter()
         .flat_map(|dir| load_cases(dir).unwrap())
         .flat_map(|(_, case)| case.steps)

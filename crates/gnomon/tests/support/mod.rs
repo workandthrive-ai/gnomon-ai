@@ -19,16 +19,19 @@
 #![allow(clippy::unwrap_used)]
 
 pub mod alembic;
+pub mod binding_cases;
 pub mod bm25;
 pub mod bounds;
 pub mod branches;
 pub mod bystanders;
+pub mod claims;
 pub mod erasure;
 pub mod graph_plans;
 pub mod install;
 pub mod isolation;
 pub mod perf;
 pub mod plans;
+pub mod scripted_embedder;
 pub mod server;
 pub mod texts;
 pub mod tls;

@@ -79,7 +79,7 @@ An immutable record of a source, such as a message, a document, an event or a pe
 _Avoid_: document, source, input
 
 **Note**:
-An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say.
+An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say: its Authority is below zero. What the MCP `add_episode` tool records is a Note.
 _Avoid_: memory, annotation
 
 **Conversation**:
@@ -173,7 +173,7 @@ The unit of isolation: one customer's graph, isolated from every other Tenant's.
 _Avoid_: organization, account, workspace
 
 **Scope**:
-An opaque key below the Tenant that partitions a Tenant's graph. gnomon gives it no meaning of its own.
+An opaque key below the Tenant that partitions a Tenant's graph, of 1 to 1,024 bytes. gnomon gives it no meaning of its own.
 _Avoid_: namespace, tier, partition
 
 ### Parts of gnomon

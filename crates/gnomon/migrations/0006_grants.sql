@@ -62,7 +62,9 @@ create procedure gnomon.open_change()
     if coalesce(pg_catalog.current_setting('gnomon.change_granted', true), '') <> '' then
       raise exception 'a change is open already: call gnomon.close_change() first';
     end if;
-    foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
+    foreach r in array
+      array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser', 'gnomon_scheduler']
+    loop
       if not pg_catalog.pg_has_role(current_user, r, 'SET') then
         execute pg_catalog.format('grant %I to %I', r, current_user);
         v_granted := v_granted || r;
@@ -100,7 +102,8 @@ create procedure gnomon.close_change()
     r text;
     v_granted text := pg_catalog.current_setting('gnomon.change_granted', true);
     v_migrator text := pg_catalog.current_setting('gnomon.change_migrator', true);
-    v_owners regrole[] := array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser']::regrole[];
+    v_owners regrole[] :=
+      array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser', 'gnomon_scheduler']::regrole[];
     v_found text;
   begin
     if coalesce(v_granted, '') = '' then
@@ -126,7 +129,7 @@ create procedure gnomon.close_change()
         and p.proowner <> all (v_owners::oid[]);
     if v_found is not null then
       raise exception 'a gnomon definer function is owned by none of gnomon_writer, '
-        'gnomon_definer and gnomon_eraser: %', v_found;
+        'gnomon_definer, gnomon_eraser and gnomon_scheduler: %', v_found;
     end if;
 
     select pg_catalog.string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
@@ -157,8 +160,8 @@ create procedure gnomon.close_change()
                                     and p.pronamespace = 'gnomon'::regnamespace))
               and d.classid <> 'pg_catalog.pg_default_acl'::regclass) o;
     if v_found is not null then
-      raise exception 'gnomon_writer, gnomon_definer or gnomon_eraser owns something '
-        'other than a gnomon function: %', v_found;
+      raise exception 'gnomon_writer, gnomon_definer, gnomon_eraser or gnomon_scheduler '
+        'owns something other than a gnomon function: %', v_found;
     end if;
   end
   $$;
@@ -197,10 +200,12 @@ revoke all on all functions in schema gnomon from public;
 -- alone: no caller role may run them.
 revoke all on procedure gnomon.open_change(), gnomon.close_change() from public;
 
--- The schema. PostgREST does not expose it, and only these five roles may
--- reach it.
+-- The schema. PostgREST does not expose it, and only these six roles may
+-- reach it. The scheduler needs it for its function to name the two tables
+-- it reads.
 grant usage on schema gnomon
-  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
+  to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser,
+     gnomon_scheduler;
 
 -- The tables. Callers read their own Tenant's and Scopes' rows under RLS
 -- and write nothing: they hold no INSERT, UPDATE, DELETE or TRUNCATE
@@ -224,7 +229,9 @@ grant select on gnomon.tenancy
   to authenticated, gnomon_worker, gnomon_writer, gnomon_definer, gnomon_eraser;
 
 grant select on gnomon.episode to authenticated, gnomon_worker, gnomon_writer;
-grant insert (tenant_id, scope, id, content, reference_time, authority) on gnomon.episode to gnomon_writer;
+grant insert (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+              evidence, from_person)
+  on gnomon.episode to gnomon_writer;
 grant select, delete on gnomon.episode to gnomon_eraser;
 -- `select ... for update` needs an UPDATE right on some column, and an
 -- Erasure locks the rows of the Episodes it erases. No Erasure updates one.
@@ -312,6 +319,16 @@ grant select on gnomon.search_token to authenticated, gnomon_worker;
 grant select, insert, delete on gnomon.search_token to gnomon_definer;
 grant select, insert, delete on gnomon.search_token to gnomon_eraser;
 
+grant select on gnomon.passage, gnomon.passage_token to authenticated, gnomon_worker;
+grant insert on gnomon.passage, gnomon.passage_token to gnomon_definer;
+grant select, delete on gnomon.passage, gnomon.passage_token to gnomon_eraser;
+
+-- The writer reads a Passage's vector so that a second insert of it can do
+-- nothing.
+grant select on gnomon.passage_embedding to authenticated, gnomon_worker;
+grant select, insert on gnomon.passage_embedding to gnomon_writer;
+grant select, delete on gnomon.passage_embedding to gnomon_eraser;
+
 grant select on gnomon.search_token_frequency to authenticated, gnomon_worker;
 grant select, insert, delete, update on gnomon.search_token_frequency to gnomon_definer;
 
@@ -360,6 +377,13 @@ grant insert (tenant_id, scope, due_at) on gnomon.maintain_request to gnomon_wri
 grant update (due_at, lease_until, claimed_seq, claim_id, attempts, last_error_code, last_run_at)
   on gnomon.maintain_request to gnomon_writer;
 grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
+
+-- The scheduler role reads what `gnomon.due_pairs` reads and holds no other
+-- table right (ADR-0060).
+grant select (tenant_id, scope, episode_id, stage, in_order, status, created_at, retry_at, lease_until)
+  on gnomon.stage_record to gnomon_scheduler;
+grant select (tenant_id, scope, due_at, lease_until)
+  on gnomon.maintain_request to gnomon_scheduler;
 
 -- Only an Erasure writes a count (ADR-0054).
 grant select on gnomon.erasure_count to authenticated, gnomon_worker, gnomon_writer;
@@ -438,11 +462,21 @@ grant execute on function gnomon.is_symmetric_kind(text)
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.running_as_eraser()
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.record_episode(uuid, text, text, timestamptz, integer)
+-- The roles that write a table that checks its Scope.
+grant execute on function gnomon.is_scope(text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function gnomon.require_scope(text)
+  to gnomon_writer, gnomon_eraser;
+grant execute on function
+  gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text, boolean, boolean)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer)
+grant execute on function
+  gnomon.record_episode_with_id(uuid, text, uuid, text, timestamptz, integer, text, text,
+                                 boolean, boolean)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_episode(uuid, uuid)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.read_background(uuid, uuid, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.check_node_value(uuid, text, text, jsonb)
   to gnomon_writer;
@@ -556,9 +590,13 @@ grant execute on function gnomon.merge_versions(uuid, text, uuid, boolean, times
   to gnomon_writer, gnomon_eraser;
 grant execute on function gnomon.merge_candidates(uuid, text, uuid, boolean, timestamptz, timestamptz, timestamptz)
   to gnomon_writer, gnomon_eraser;
-grant execute on function gnomon.stage_pending(uuid, uuid, text)
+grant execute on function gnomon.stage_pending(uuid, uuid, text, boolean)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.claim_stage(uuid, uuid, interval)
+grant execute on function gnomon.queue_lock_key(uuid, text)
+  to gnomon_writer;
+grant execute on function gnomon.claimable_stages(uuid, text[], uuid)
+  to gnomon_writer;
+grant execute on function gnomon.claim_stage(uuid, uuid, interval, integer, interval, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.finish_stage(uuid, uuid, text, uuid, gnomon.stage_status, text, integer, interval)
   to authenticated, gnomon_worker;
@@ -611,11 +649,17 @@ grant execute on function gnomon.delete_search_texts(uuid, uuid[])
   to gnomon_definer, gnomon_eraser;
 grant execute on function gnomon.index_search_text(uuid, text, uuid[], boolean)
   to gnomon_definer, gnomon_eraser;
+grant execute on function gnomon.split_passages(text)
+  to gnomon_definer;
 grant execute on function gnomon.search_full_text(uuid, text, timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.embedding_vector(real[])
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.store_embedding(uuid, text, text, real[])
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.passages_without_embedding(uuid, uuid)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.store_passage_embedding(uuid, uuid, integer, real[])
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search_vector(uuid, real[], timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
@@ -639,6 +683,12 @@ grant execute on function gnomon.search_neighbourhood(uuid, uuid[], integer, tim
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search(uuid, text, real[], timestamptz, timestamptz, uuid[], integer, double precision, double precision, double precision, double precision, double precision, integer)
   to authenticated, gnomon_worker;
+grant execute on function gnomon.search_episodes_full_text(uuid, text, timestamptz, text, text, double precision, integer)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.search_episodes_vector(uuid, real[], timestamptz, text, text, integer)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.search_episodes(uuid, text, real[], timestamptz, text, text, double precision, double precision, integer)
+  to authenticated, gnomon_worker;
 grant execute on function gnomon.store_sentence(uuid, uuid, text, bigint)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.list_gaps(uuid, text, text, uuid, text, integer)
@@ -658,6 +708,7 @@ grant execute on function gnomon.claim_maintain(uuid, interval)
 grant execute on function gnomon.finish_maintain(uuid, text, uuid, text, interval, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.count_due(uuid) to authenticated, gnomon_worker;
+grant execute on function gnomon.due_pairs() to gnomon_worker;
 grant execute on function gnomon.erase_version_text(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erase_episode_rows(uuid, uuid)
@@ -687,9 +738,10 @@ grant execute on function gnomon.list_node_episodes(uuid, uuid)
 --   gnomon_definer  Kind registration, the merge-rule setter and the search
 --                   index trigger.
 --   gnomon_eraser   Erasure.
+--   gnomon_scheduler  `gnomon.due_pairs`, and nothing else (ADR-0060).
 --
 -- Every other function stays an invoker, and `close_change()` refuses a
--- definer function none of the three roles owns.
+-- definer function none of the four roles owns.
 --
 -- A function a later file creates under an owner role holds no PUBLIC
 -- EXECUTE: each owner role's default privileges take it away. They are set
@@ -721,6 +773,7 @@ begin
   alter function gnomon.apply_search_count_delta() owner to gnomon_definer;
   alter function gnomon.record_search_count_delta() owner to gnomon_definer;
   alter function gnomon.index_changed_search_texts() owner to gnomon_definer;
+  alter function gnomon.index_episode_passages() owner to gnomon_definer;
   alter function gnomon.forget_gap_failure() owner to gnomon_eraser;
   alter function gnomon.request_maintain_after_erasure() owner to gnomon_eraser;
   for f in
@@ -732,12 +785,13 @@ begin
         'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'end_community',
-        'store_embedding',
+        'store_embedding', 'store_passage_embedding',
         'store_sentence', 'record_gap_failure', 'reset_gap_failures',
         'schedule_maintain', 'claim_maintain', 'finish_maintain', 'count_due'])
   loop
     execute format('alter function %s owner to gnomon_writer', f);
   end loop;
+  alter function gnomon.due_pairs() owner to gnomon_scheduler;
   set local role gnomon_writer;
   alter default privileges revoke execute on functions from public;
   execute format('set local role %I', v_migrator);
@@ -745,6 +799,9 @@ begin
   alter default privileges revoke execute on functions from public;
   execute format('set local role %I', v_migrator);
   set local role gnomon_eraser;
+  alter default privileges revoke execute on functions from public;
+  execute format('set local role %I', v_migrator);
+  set local role gnomon_scheduler;
   alter default privileges revoke execute on functions from public;
   execute format('set local role %I', v_migrator);
   call gnomon.close_change();

@@ -426,10 +426,11 @@ async fn vector_search_works_with_pgvector_in_a_schema_of_its_own_whatever_the_c
     let episode = caller
         .record_episode(&NewEpisode {
             tenant: Some(t),
-            scope: Scope::new("support"),
-            content: "an Episode".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
+            ..NewEpisode::new(
+                Scope::new("support"),
+                "an Episode",
+                "2024-01-01T00:00:00Z".parse().unwrap(),
+            )
         })
         .await
         .unwrap();

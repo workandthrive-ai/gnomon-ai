@@ -16,7 +16,10 @@ export interface AddEpisodeRequest {
    */
   authority?: number | null
   /**
-   * Earlier Episodes the model reads as background.
+   * Earlier Episodes the model reads as background, for an Episode with no
+   * Conversation. One with a Conversation gets the Episodes just before it
+   * there, and a call that passes both a `conversation` and this list fails
+   * with the code `invalid_request`.
    */
   background?: string[]
   /**
@@ -24,12 +27,30 @@ export interface AddEpisodeRequest {
    */
   content: string
   /**
+   * The key of the Conversation the Episode belongs to, if any. It is
+   * opaque to gnomon.
+   */
+  conversation?: string | null
+  /**
    * The Episode's ID, a UUID. Left out, the call makes one. An ID that
-   * exists with the same content, Scope, Reference time and Authority
-   * resumes at the first unfinished stage, and with other values it fails
-   * with the code `episode_id_reused`.
+   * exists with the same content, Scope, Reference time, Authority,
+   * Speaker, Conversation, evidence mark and person mark resumes at the
+   * first unfinished stage, and with other values it fails with the code
+   * `episode_id_reused`.
    */
   episode_id?: string | null
+  /**
+   * Whether Versions may be derived from the Episode. An agent's reply is
+   * not evidence: gnomon keeps it and reads it as background, and derives
+   * nothing from it. Its one stage embeds its Passages, and it has none
+   * without an embedder. Left out, it is `true`.
+   */
+  evidence?: boolean
+  /**
+   * Whether the Episode is a person's own message. Only the application or
+   * its adapter sets it, never a model. Left out, it is `false`.
+   */
+  from_person?: boolean
   /**
    * When the source was produced, as an RFC 3339 time.
    */
@@ -39,13 +60,20 @@ export interface AddEpisodeRequest {
    */
   scope: string
   /**
+   * Who said the Episode's text, if the consumer names them.
+   */
+  speaker?: string | null
+  /**
    * The Tenant to write in. Left out, it is the caller's, or the default
    * Tenant of a single-tenant deployment when the claims carry none.
    */
   tenant?: string | null
   /**
    * `false` stores the Episode and returns its ID without running the
-   * stages. Left out, it is `true`.
+   * stages. The queue then runs Extraction for such Episodes of a Scope
+   * one at a time, in the order they were stored. A call that waits runs
+   * its own stages outside that order, unless its Episode is already
+   * queued in it. Left out, it is `true`.
    */
   wait?: boolean
 }
@@ -55,7 +83,8 @@ export interface AddEpisodeRequest {
  */
 export interface AddEpisodeResponse {
   /**
-   * Whether every stage is committed.
+   * Whether every stage is committed. It is `true` for an Episode that has
+   * no stages.
    */
   complete: boolean
   /**
@@ -63,7 +92,8 @@ export interface AddEpisodeResponse {
    */
   episode_id: string
   /**
-   * One entry for each stage, in order.
+   * One entry for each stage, in order. An Episode that is not evidence
+   * has only `passage_embeddings`, and none without an embedder.
    */
   stages: StageView[]
 }
@@ -376,6 +406,23 @@ export interface ContextResponse {
 export type ContextRow = NodeRow | EdgeRow | SummaryRow | CommunityRow
 
 /**
+ * Which Episodes of a Search to keep by their Conversation.
+ */
+export type ConversationFilterView = {
+  /**
+   * The Conversation's key.
+   */
+  conversation: string
+  type: "only"
+} | {
+  /**
+   * The Conversation's key.
+   */
+  conversation: string
+  type: "all_but"
+}
+
+/**
  * Asks how much queued work is due in the caller's writable Scopes.
  */
 export interface CountDueRequest {
@@ -401,7 +448,10 @@ export interface DueView {
   maintains: number
   /**
    * Stage records that are pending, due for a retry or running with an
-   * expired lease.
+   * expired lease. Of the Extractions a Scope has queued in arrival order
+   * it counts one at most, the one a claim would take. The Episodes behind
+   * that one are not counted, so zero does not mean that every queued
+   * Episode is done.
    */
   stages: number
 }
@@ -520,6 +570,53 @@ export interface EdgeVersionView {
 }
 
 /**
+ * One Episode a Search found.
+ */
+export interface EpisodeHitView {
+  /**
+   * The Episode's ID.
+   */
+  episode: string
+  /**
+   * Whether Versions may be derived from it.
+   */
+  evidence: boolean
+  /**
+   * The BM25 score and rank of the full-text branch.
+   */
+  full_text?: BranchRankView_double | null
+  /**
+   * Its best Passage.
+   */
+  passage: PassageView
+  /**
+   * The place among the Episodes, from 1.
+   */
+  rank: number
+  /**
+   * When it was said.
+   */
+  reference_time: string
+  /**
+   * The Episode's Scope.
+   */
+  scope: string
+  /**
+   * The reciprocal rank fusion score, with k = 60.
+   */
+  score: number
+  /**
+   * Who said it, or `null` when the Episode names no Speaker.
+   */
+  speaker?: string | null
+  /**
+   * The cosine distance of its nearest Passage and its rank in the vector
+   * branch.
+   */
+  vector?: BranchRankView_double | null
+}
+
+/**
  * An Episode as the surfaces show it.
  */
 export interface EpisodeView {
@@ -531,6 +628,18 @@ export interface EpisodeView {
    * The Episode's text.
    */
   content: string
+  /**
+   * The key of the Conversation the Episode belongs to, or `null`.
+   */
+  conversation?: string | null
+  /**
+   * Whether Versions may be derived from the Episode.
+   */
+  evidence: boolean
+  /**
+   * Whether the Episode is a person's own message.
+   */
+  from_person: boolean
   /**
    * The Episode's ID.
    */
@@ -556,6 +665,10 @@ export interface EpisodeView {
    * The Episode's Scope.
    */
   scope: string
+  /**
+   * Who said the Episode's text, or `null`.
+   */
+  speaker?: string | null
   /**
    * The Tenant's ID.
    */
@@ -1156,6 +1269,24 @@ export interface NodeVersionView {
 }
 
 /**
+ * One Passage of an Episode, and where it sits.
+ */
+export interface PassageView {
+  /**
+   * Its text, without the Speaker.
+   */
+  content: string
+  /**
+   * Its place among the Episode's Passages, from 0.
+   */
+  ordinal: number
+  /**
+   * The character of the Episode's content it starts at, from 0.
+   */
+  starts_at: number
+}
+
+/**
  * A bound's precision. `unknown` is a bound the source did not state, and
  * has no `at`.
  */
@@ -1341,14 +1472,25 @@ export interface RunQueueResponse {
  */
 export interface SearchRequest {
   /**
+   * Which Conversations' Episodes to return. Left out, those of all of
+   * them, and those in none. It filters no other result.
+   */
+  conversation?: ConversationFilterView | null
+  /**
    * How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.
    */
   depth?: number | null
   /**
    * Searched by vector, of the deployment's embedding dimension. Left
-   * out, no vector branch runs.
+   * out, `search` embeds `text`, and with no embedder, or one that fails,
+   * no vector branch runs.
    */
   embedding?: number[] | null
+  /**
+   * The most Episodes, at most 200. Left out, it is 10, and 0 returns
+   * none.
+   */
+  episode_limit?: number | null
   /**
    * According to what gnomon believed at this RFC 3339 time. Left out, it
    * reads the current belief.
@@ -1387,7 +1529,16 @@ export interface SearchRequest {
  */
 export interface SearchResponse {
   /**
-   * The results, best first.
+   * Whether gnomon embedded the text for this Search. False with an
+   * embedding of the caller's own.
+   */
+  embedded: boolean
+  /**
+   * The Episodes, in a list and a ranking of their own, best first.
+   */
+  episodes: EpisodeHitView[]
+  /**
+   * The Versions, Summaries and Communities, best first.
    */
   results: SearchResultView[]
 }

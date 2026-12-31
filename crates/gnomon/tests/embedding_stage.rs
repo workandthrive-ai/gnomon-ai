@@ -106,6 +106,11 @@ impl Script {
     }
 }
 
+/// Whether a call is the embeddings stage's.
+fn of_this_stage(texts: &[String], kind: InputKind) -> bool {
+    kind == InputKind::Document && texts != [TEXT]
+}
+
 fn vector_of(text: &str) -> Vec<f32> {
     let mut v = vec![0.0; DIM];
     v[0] = 1.0;
@@ -125,9 +130,10 @@ impl Embedder for Script {
 
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
         // The graph stage embeds the mentions' names as queries for
-        // Resolution. They are not this stage's calls, so they are not kept
-        // and the handler never sees them.
-        let n = (kind == InputKind::Document).then(|| {
+        // Resolution, and the Passage stage embeds the content
+        // (passage_embedding_stage.rs). Neither is this stage's call, so
+        // they are not kept and the handler never sees them.
+        let n = of_this_stage(texts, kind).then(|| {
             let mut calls = self.calls.lock().unwrap();
             calls.push((texts.to_vec(), kind));
             calls.len() - 1
@@ -173,6 +179,7 @@ fn fast() -> Timing {
         lease_margin: Duration::from_secs(20),
         poll_interval: Duration::from_millis(20),
         max_attempts: 5,
+        retry_for: Duration::ZERO,
         conflict_reruns: 3,
         conflict_backoff: Duration::from_millis(5),
     }
@@ -202,9 +209,9 @@ fn request(w: &World) -> AddEpisode {
 }
 
 fn embeddings(result: &AddEpisodeResult) -> &StageReport {
-    assert_eq!(result.stages.len(), 3);
-    assert_eq!(result.stages[2].stage, "embeddings");
-    &result.stages[2].report
+    assert_eq!(result.stages.len(), 4);
+    assert_eq!(result.stages[3].stage, "embeddings");
+    &result.stages[3].report
 }
 
 /// The texts of the Scope that still have no embedding.
@@ -267,7 +274,7 @@ async fn the_stage_embeds_each_missing_text_as_a_document_and_records_its_usage(
         .stage_records(w.tenant, result.episode)
         .await
         .unwrap();
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 4);
     assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
     let record = records.iter().find(|r| r.stage == "embeddings").unwrap();
     assert_eq!(record.usage.len(), 1);
@@ -333,7 +340,7 @@ async fn a_repeated_text_and_a_retry_cost_no_call() {
     let mut retry = request(&w);
     retry.id = Some(first.episode);
     let again = pipeline.add_episode(&w.caller(), retry).await.unwrap();
-    assert!(matches!(again.stages[2].report, StageReport::Unchanged));
+    assert!(matches!(again.stages[3].report, StageReport::Unchanged));
 
     // Another Episode that says the same: its Nodes, Edge and Sentence have
     // texts the Scope has vectors for, so the stage has nothing to embed.
@@ -368,13 +375,10 @@ async fn texts_go_in_batches_no_larger_than_max_batch() {
 #[tokio::test]
 async fn a_failed_batch_keeps_the_vectors_stored_and_a_retry_skips_them() {
     let w = World::new().await;
-    // The second call fails for good.
+    // The second call fails in a way the call does not send again and a
+    // later attempt may get past.
     let embedder = Script::failing(2, |n| {
-        (n == 1).then_some(EmbedError::Status {
-            status: 400,
-            code: None,
-            retry_after: None,
-        })
+        (n == 1).then_some(EmbedError::UnexpectedResponse("it is not its API's"))
     });
     let pipeline = pipeline(&embedder);
 
@@ -386,8 +390,7 @@ async fn a_failed_batch_keeps_the_vectors_stored_and_a_retry_skips_them() {
     let StageReport::Failed(error) = embeddings(&failed) else {
         panic!("{failed:?}")
     };
-    assert_eq!(error.code, "embedder.status");
-    assert_eq!(error.status, Some(400));
+    assert_eq!(error.code, "embedder.unexpected_response");
     // The first batch's two vectors are stored, and the third text is not.
     let first_batch = embedder.calls()[0].0.clone();
     let left = missing(&w).await;
@@ -585,8 +588,8 @@ async fn an_episode_whose_sentence_stage_failed_gains_no_embeddings_stage_from_a
         .await
         .unwrap();
 
-    assert_eq!(result.stages[0].report, StageReport::Unchanged);
-    assert_eq!(result.stages[1].report, refused);
+    assert_eq!(result.stages[1].report, StageReport::Unchanged);
+    assert_eq!(result.stages[2].report, refused);
     assert_eq!(*embeddings(&result), StageReport::Pending);
     assert!(embedder.calls().is_empty());
 }
@@ -696,7 +699,7 @@ impl Embedder for ErasesWhileEmbedding {
 
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
         Box::pin(async move {
-            if kind == InputKind::Document
+            if of_this_stage(texts, kind)
                 && !self.done.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 let id: uuid::Uuid = self
@@ -815,4 +818,44 @@ async fn an_embed_call_waits_as_long_as_the_endpoint_asks() {
     assert!(result.is_complete(), "{result:?}");
     assert_eq!(embedder.calls().len(), 2);
     assert!(started.elapsed() >= Duration::from_secs(2));
+}
+
+/// A chat model that counts the calls made to it.
+#[derive(Default)]
+struct CountedChat(std::sync::atomic::AtomicUsize);
+
+impl ModelClient for CountedChat {
+    fn complete<'a>(&'a self, request: &'a ModelRequest) -> ModelFuture<'a> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Chat.complete(request)
+    }
+}
+
+#[tokio::test]
+async fn an_episode_added_without_waiting_is_found_by_its_words_with_no_model_call() {
+    let w = World::new().await;
+    let chat = Arc::new(CountedChat::default());
+    let embedder = Script::new(100);
+    let pipeline = Pipeline::new(Models::new(chat.clone(), chat.clone()), ontology())
+        .with_timing(fast())
+        .with_embedder(embedder.clone());
+    let mut r = request(&w);
+    r.wait = false;
+
+    let stored = pipeline.add_episode(&w.caller(), r).await.unwrap();
+    assert!(embedder.calls().is_empty() && embedder.embedded_texts().is_empty());
+
+    // The Search embeds its query, and the Episode has no vector yet.
+    let request = gnomon::api::SearchRequest {
+        tenant: Some(w.tenant.0),
+        ..serde_json::from_value(json!({ "text": "Acme" })).unwrap()
+    };
+    let found = gnomon::api::search(&pipeline, &w.caller(), &request)
+        .await
+        .unwrap();
+
+    let ids: Vec<_> = found.episodes.iter().map(|e| e.episode).collect();
+    assert_eq!(ids, [stored.episode.0]);
+    assert!(found.episodes[0].vector.is_none());
+    assert_eq!(chat.0.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

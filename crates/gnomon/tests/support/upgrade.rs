@@ -22,7 +22,8 @@ pub const SEVENTH_FILE: &str = include_str!("upgrade/0007_later_file.sql");
 /// The seventh file's definer functions, by signature. It replaces
 /// `REPLACED` under `gnomon_writer`, drops `DROPPED` and creates `RECREATED`
 /// under `gnomon_writer`, and adds `ADDED` under `gnomon_definer`.
-pub const REPLACED: &str = "gnomon.record_episode(uuid, text, text, timestamptz, integer)";
+pub const REPLACED: &str =
+    "gnomon.record_episode(uuid, text, text, timestamptz, integer, text, text, boolean, boolean)";
 pub const RECREATED: &str = "gnomon.count_due(uuid, text)";
 pub const DROPPED: &str = "gnomon.count_due(uuid)";
 pub const ADDED: &str = "gnomon.count_kinds(uuid)";
@@ -31,8 +32,13 @@ pub const ADDED: &str = "gnomon.count_kinds(uuid)";
 /// owner role: the role `open_change()` recorded in `gnomon.change_migrator`.
 pub const RETURN_TO_MIGRATOR: &str = "select pg_catalog.set_config('role', pg_catalog.current_setting('gnomon.change_migrator'), true);";
 
-/// The three owner roles of the definer functions (ADR-0009).
-pub const OWNER_ROLES: [&str; 3] = ["gnomon_definer", "gnomon_writer", "gnomon_eraser"];
+/// The four owner roles of the definer functions (ADR-0009, ADR-0060).
+pub const OWNER_ROLES: [&str; 4] = [
+    "gnomon_definer",
+    "gnomon_writer",
+    "gnomon_eraser",
+    "gnomon_scheduler",
+];
 
 /// A mistake a later file could make, which `gnomon.close_change()` refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +79,7 @@ impl Flaw {
     pub fn refusal(self) -> &'static str {
         match self {
             Flaw::WrongOwner => {
-                "is owned by none of gnomon_writer, gnomon_definer and gnomon_eraser"
+                "is owned by none of gnomon_writer, gnomon_definer, gnomon_eraser and gnomon_scheduler"
             }
             Flaw::PublicExecute => "PUBLIC may execute a gnomon function",
             Flaw::TableOwnedByOwnerRole => "owns something other than a gnomon function",
@@ -269,9 +275,10 @@ pub async fn owner_roles_with_create(client: &Client) -> Vec<String> {
 
 /// The default privileges 0006 gives the owner roles: no PUBLIC EXECUTE on
 /// a function any of them creates, in any schema.
-pub const OWNER_ROLES_DEFAULT_PRIVILEGES: [&str; 3] = [
+pub const OWNER_ROLES_DEFAULT_PRIVILEGES: [&str; 4] = [
     "gnomon_definer in 0 on f: {gnomon_definer=X/gnomon_definer}",
     "gnomon_eraser in 0 on f: {gnomon_eraser=X/gnomon_eraser}",
+    "gnomon_scheduler in 0 on f: {gnomon_scheduler=X/gnomon_scheduler}",
     "gnomon_writer in 0 on f: {gnomon_writer=X/gnomon_writer}",
 ];
 

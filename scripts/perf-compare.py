@@ -11,7 +11,8 @@ edit to a migration renames a data set and the seeded generator makes the same c
 It lists every timing the records hold (each object with `p50_ms` and `p95_ms`: its n, p50, p95,
 p99 and max) and applies the rules of "Timing runs" in docs/agents/orchestration.md:
 
-  budget            a fused Search p95 at or over its asserted budget (ADR-0010)
+  budget            a fused Search p95 at or over its asserted budget (ADR-0010), or a
+                    non-waiting add_episode p95 at or over its own (ADR-0036)
   patch_limit       a patch p50 over its limit, or the large Store over the size ratio (ADR-0007)
   p95_regression    a Search or Resolution p95 up by 20% or more
   load              a run of the pair flagged for load
@@ -42,7 +43,7 @@ import time
 from pathlib import Path
 
 REGRESSION = 0.20  # a p95 up by this share or more
-NO_REGRESSION_CASES = {"patch_write", "long_text_writes"}  # Search and Resolution cases only
+NO_REGRESSION_CASES = {"patch_write", "long_text_writes", "add_episode_200k"}  # Search and Resolution cases only
 STAGES = {
     "fused_search_50k": "search50k",
     "fused_search_200k": "search200k",
@@ -50,6 +51,9 @@ STAGES = {
     "word_frequencies_50k": "words50k",
     "word_frequencies_200k": "words200k",
     "long_text_writes": "writes",
+    "episodes_50k": "episodes50k",
+    "episodes_200k": "episodes200k",
+    "add_episode_200k": "episodes200k",
 }
 FIGURES = ("n", "p50_ms", "p95_ms", "p99_ms", "max_ms", "ratio")
 
@@ -128,6 +132,10 @@ def budget_findings(results):
             if p95 >= budget:
                 subject = name or "fused_search"
                 out.append(("budget", subject, f"p95 {p95:.1f} ms is at or over the {budget} ms budget"))
+    for e in results.get("add", []):
+        p95, budget = e["add_episode"]["p95_ms"], e["budget_p95_ms"]
+        if p95 >= budget:
+            out.append(("budget", f"add.{e['class']}", f"p95 {p95:.1f} ms is at or over the {budget} ms budget"))
     return out
 
 
@@ -155,6 +163,9 @@ def compare(before, after):
         b, a = before.get(k), after.get(k)
         if not (b and a):
             notes.append(f"{case} on {image} (cap {cap}): in the {'after' if a else 'before'} run only; not paired")
+            continue
+        if case.endswith("_small"):  # it asserts no budget, and no stage of perf.sh reruns it
+            notes.append(f"{case} on {image} (cap {cap}): a small run, which asserts no budget; not judged")
             continue
         bc, ac = b["environment"].get("dataset_content"), a["environment"].get("dataset_content")
         if bc and ac and bc != ac:

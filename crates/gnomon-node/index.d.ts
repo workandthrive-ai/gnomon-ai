@@ -6,7 +6,7 @@
 // scripts/api-types.js generates from the server's OpenAPI document, so they
 // follow the Rust types. Run `npm run types` after a change to one.
 
-import type { ErrorCode, Json, Operations } from './api'
+import type { ErrorCode, Json, Operations, RunDueRequest, RunDueResponse } from './api'
 
 export * from './api'
 
@@ -74,6 +74,19 @@ export declare class ModelRefused extends Error {
 /** A request body: an object of JSON values. */
 export type Request = { [key: string]: Json }
 
+/**
+ * What `context`, `search` and a non-waiting `addEpisode` take beside the
+ * request. It is no part of the request body, so the HTTP API has none of it.
+ */
+export interface CallOptions {
+  /**
+   * How long the call may take, in milliseconds: at least 1, and cut to
+   * 120000. A call still running then ends with the code `unavailable` and
+   * frees its place in the pool. Left out, it has no deadline of its own.
+   */
+  deadline_ms?: number
+}
+
 /** The request of an operation. */
 type Req<Name extends keyof Operations> = Operations[Name]['request']
 /** The response of an operation. */
@@ -104,8 +117,12 @@ export declare class GnomonError extends Error {
  * returns a Promise. Dropping the Promise does not stop the call.
  */
 export declare class Caller {
-  /** Runs one operation by name with the request body its route takes. */
-  call(operation: string, request?: Request): Promise<Json>
+  /**
+   * Runs one operation by name with the request body its route takes.
+   * `options` are for `context`, `search` and an `add_episode` that does not
+   * wait.
+   */
+  call(operation: string, request?: Request, options?: CallOptions): Promise<Json>
 
   // The Pipeline calls: the entry point.
 
@@ -113,8 +130,13 @@ export declare class Caller {
    * Stores an Episode and runs its stages. `wait` defaults to true: the
    * Promise settles when every stage has run. With `wait: false` it settles
    * once the Episode is stored, and runQueue runs the stages.
+   *
+   * With `wait: false`, `options.deadline_ms` bounds the call. The Episode
+   * may or may not have been stored when it fails that way, so pass
+   * `episode_id` and call again with it and the same values. Left out, the
+   * call makes one and the error names it. A waiting call takes no deadline.
    */
-  addEpisode(request: Req<'add_episode'>): Res<'add_episode'>
+  addEpisode(request: Req<'add_episode'>, options?: CallOptions): Res<'add_episode'>
   /**
    * Repairs a Scope (`{ scope, valid_at? }`): fills the Sentences,
    * embeddings, Node summaries and Communities that are missing or stale.
@@ -124,7 +146,7 @@ export declare class Caller {
    * The rows the caller may read that answer `query`, within `max_tokens`,
    * as of a valid time and a known time, rendered as `text` for a model.
    */
-  context(request: Req<'context'>): Res<'context'>
+  context(request: Req<'context'>, options?: CallOptions): Res<'context'>
   /**
    * Runs queued stages until the queue is empty, `deadline_ms` passes or
    * `max_stages` have run. Call it on a caller from Client.asWorker.
@@ -139,8 +161,12 @@ export declare class Caller {
   getAsOf(request: Req<'get_as_of'>): Res<'get_as_of'>
   /** The Edges from and to `node_id`, a page at a time (`cursor`). */
   traverse(request: Req<'traverse'>): Res<'traverse'>
-  /** Searches by `text`, an `embedding`, or `seeds` and their neighbourhood. */
-  search(request: Req<'search'>): Res<'search'>
+  /**
+   * Searches by `text`, an `embedding`, or `seeds` and their neighbourhood.
+   * With an embedder and no `embedding`, `text` is embedded first, and
+   * `options.deadline_ms` bounds the embedder call with the rest.
+   */
+  search(request: Req<'search'>, options?: CallOptions): Res<'search'>
   /** The Episodes a Node or Edge Version (`version_id`) cites, a page at a time. */
   citations(request: Req<'citations'>): Res<'citations'>
   /** The Episodes that mention `node_id`, a page at a time. */
@@ -177,6 +203,14 @@ export declare class Client {
    * environment alone; `GNOMON_*` variables are laid over it.
    */
   constructor(config?: string | { [key: string]: Json } | null, options?: ClientOptions)
+  /**
+   * Finds the Tenant and Scope pairs with due work and runs their stages, in
+   * turn, until no pair is left, `deadline_ms` passes or `max_stages` have
+   * run. It needs no list of Scopes, and acts on each pair as its worker
+   * alone. Call it from your own schedule when you run no server, and again
+   * while `work_left` is true.
+   */
+  runDue(request?: RunDueRequest): Promise<RunDueResponse>
   /** A caller that runs each call as the user the verified claims name. */
   asUser(claims: { [key: string]: Json }): Caller
   /**

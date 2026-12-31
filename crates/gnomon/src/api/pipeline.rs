@@ -5,6 +5,10 @@
 //! that is `Store::as_worker` (ADR-0016). Over HTTP they are the queue
 //! routes, which take a worker token once the worker issuer exists (#64,
 //! ADR-0018). MCP does not expose any of the three (ADR-0019).
+//!
+//! `run_due` (#429) is no Operation. It acts across Tenants, so it takes no
+//! caller and no token, and only the bindings offer it: a process that holds
+//! the database connection already can.
 
 use std::time::Duration;
 
@@ -16,10 +20,10 @@ use uuid::Uuid;
 use super::span::{at_most, operation_span, traced};
 use super::{ApiError, parse_time};
 use crate::pipeline::{
-    CommunityOutcome, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop,
-    SummaryOutcome, erasure_count_moved_error, model_stage_error,
+    CommunityOutcome, DueReport, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop,
+    SummaryOutcome, Turns, erasure_count_moved_error, model_stage_error,
 };
-use crate::{Caller, DueCount, GapKey, Scope, StageError, StageUsage, TenantId};
+use crate::{Caller, DueCount, GapKey, Scope, StageError, StageUsage, Store, TenantId};
 
 /// The operation name of [`MaintainRequest`].
 pub const MAINTAIN: &str = "maintain";
@@ -435,7 +439,10 @@ pub enum QueueStopView {
 #[non_exhaustive]
 pub struct DueView {
     /// Stage records that are pending, due for a retry or running with an
-    /// expired lease.
+    /// expired lease. Of the Extractions a Scope has queued in arrival order
+    /// it counts one at most, the one a claim would take. The Episodes behind
+    /// that one are not counted, so zero does not mean that every queued
+    /// Episode is done.
     pub stages: u64,
     /// Scopes with a `maintain` request that is due.
     pub maintains: u64,
@@ -448,6 +455,14 @@ fn due_view(d: DueCount) -> DueView {
     }
 }
 
+fn stop_view(stopped: QueueStop) -> QueueStopView {
+    match stopped {
+        QueueStop::Empty => QueueStopView::Empty,
+        QueueStop::Deadline => QueueStopView::Deadline,
+        QueueStop::StageLimit => QueueStopView::StageLimit,
+    }
+}
+
 fn queue_view(r: QueueReport) -> RunQueueResponse {
     RunQueueResponse {
         stages: r.stages,
@@ -457,18 +472,17 @@ fn queue_view(r: QueueReport) -> RunQueueResponse {
         maintained: r.maintained,
         abandoned: r.abandoned,
         left_due: due_view(r.left_due),
-        stopped: match r.stopped {
-            QueueStop::Empty => QueueStopView::Empty,
-            QueueStop::Deadline => QueueStopView::Deadline,
-            QueueStop::StageLimit => QueueStopView::StageLimit,
-        },
+        stopped: stop_view(r.stopped),
     }
 }
 
 /// The deadline and stage limit a request asks for, with the defaults and
 /// the ceilings applied. Zero for either is `invalid_request`.
-fn queue_bounds(request: &RunQueueRequest) -> Result<(Duration, usize), ApiError> {
-    let deadline = match request.deadline_ms {
+fn queue_bounds(
+    deadline_ms: Option<u64>,
+    max_stages: Option<u32>,
+) -> Result<(Duration, usize), ApiError> {
+    let deadline = match deadline_ms {
         Some(0) => {
             return Err(ApiError::InvalidRequest(
                 "deadline_ms must be at least 1".into(),
@@ -477,7 +491,7 @@ fn queue_bounds(request: &RunQueueRequest) -> Result<(Duration, usize), ApiError
         Some(ms) => ms.min(MAX_RUN_QUEUE_DEADLINE_MS),
         None => DEFAULT_RUN_QUEUE_DEADLINE_MS,
     };
-    let stages = match request.max_stages {
+    let stages = match max_stages {
         Some(0) => {
             return Err(ApiError::InvalidRequest(
                 "max_stages must be at least 1".into(),
@@ -512,13 +526,106 @@ pub async fn run_queue(
 ) -> Result<RunQueueResponse, ApiError> {
     let span = operation_span!(RUN_QUEUE, caller);
     traced(span, caller, async {
-        let (deadline, max_stages) = queue_bounds(request)?;
+        let (deadline, max_stages) = queue_bounds(request.deadline_ms, request.max_stages)?;
         let report = pipeline
             .run_queue(caller, request.tenant.map(TenantId), deadline, max_stages)
             .await?;
         Ok(queue_view(report))
     })
     .await
+}
+
+/// Finds the Tenant and Scope pairs with due work and runs their stages and
+/// `maintain` requests, in turn, until the deadline passes, the stage limit
+/// is reached or no pair is left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "input: a request a consumer builds"
+)]
+pub struct RunDueRequest {
+    /// Runs the work of this Tenant alone. Left out, it is every Tenant's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<Uuid>,
+    /// How long the call may claim new stages, in milliseconds. Left out, it
+    /// is 25000; at most 120000. A stage running when it passes gets the
+    /// `pipeline.queue_grace` setting to finish: unless set, 0 in a binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    /// The most stages and `maintain` runs to make. Left out, it is 100; at
+    /// most 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_stages: Option<u32>,
+}
+
+/// What a `run_due` call did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct RunDueResponse {
+    /// The stages it ran to the end of an attempt.
+    pub stages: usize,
+    /// Of those, how many committed.
+    pub succeeded: usize,
+    /// Of those, how many failed and are due again after a backoff.
+    pub retried: usize,
+    /// Of those, how many failed for the last time.
+    pub failed: usize,
+    /// The `maintain` runs it made.
+    pub maintained: usize,
+    /// The stages and `maintain` runs it gave up on at the deadline, and a
+    /// claim that had not answered by then. Another call claims them when
+    /// their lease ends.
+    pub abandoned: usize,
+    /// The pairs whose claim or stage ended in an error. Each error was
+    /// logged, and the other pairs still ran.
+    pub errors: usize,
+    /// Whether work remains: a pair still had due work when the call
+    /// returned, or the call abandoned a stage or `errors` is not 0. It is
+    /// true too when the call could not find out, as when its deadline
+    /// passed. A stage waiting for a retry is not due, and is not counted.
+    pub work_left: bool,
+    /// Why the call returned.
+    pub stopped: QueueStopView,
+}
+
+fn run_due_view(r: DueReport) -> RunDueResponse {
+    RunDueResponse {
+        stages: r.stages,
+        succeeded: r.succeeded,
+        retried: r.retried,
+        failed: r.failed,
+        maintained: r.maintained,
+        abandoned: r.abandoned,
+        errors: r.errors,
+        work_left: r.work_left,
+        stopped: stop_view(r.stopped),
+    }
+}
+
+/// The bindings' `run_due`: reads `request`, the JSON a binding was given, as
+/// a [`RunDueRequest`], and runs [`Pipeline::run_due`] on `turns`, which the
+/// caller keeps from one call to the next. A body the request type refuses is
+/// `invalid_request`.
+pub async fn run_due(
+    pipeline: &Pipeline,
+    store: &Store,
+    turns: &Turns,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let request: RunDueRequest =
+        serde_json::from_value(request).map_err(|e| ApiError::InvalidRequest(e.to_string()))?;
+    let (deadline, max_stages) = queue_bounds(request.deadline_ms, request.max_stages)?;
+    let report = pipeline
+        .run_due(
+            store,
+            turns,
+            request.tenant.map(TenantId),
+            deadline,
+            max_stages,
+        )
+        .await?;
+    Ok(serde_json::to_value(run_due_view(report)).expect("a response serializes"))
 }
 
 /// Asks how much queued work is due in the caller's writable Scopes.
@@ -554,7 +661,8 @@ mod tests {
     use super::*;
 
     fn bounds(body: serde_json::Value) -> Result<(Duration, usize), ApiError> {
-        queue_bounds(&serde_json::from_value(body).unwrap())
+        let request: RunQueueRequest = serde_json::from_value(body).unwrap();
+        queue_bounds(request.deadline_ms, request.max_stages)
     }
 
     #[test]

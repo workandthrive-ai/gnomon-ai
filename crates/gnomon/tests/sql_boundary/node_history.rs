@@ -950,10 +950,11 @@ async fn the_write_patch_retract_and_erasure_paths_commit_versions_that_episodes
             caller
                 .record_episode(&NewEpisode {
                     tenant: Some(t),
-                    scope: Scope::new("support"),
-                    content: format!("Episode {i}"),
-                    reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-                    authority: None,
+                    ..NewEpisode::new(
+                        Scope::new("support"),
+                        format!("Episode {i}"),
+                        "2024-01-01T00:00:00Z".parse().unwrap(),
+                    )
                 })
                 .await
                 .unwrap(),

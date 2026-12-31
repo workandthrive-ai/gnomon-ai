@@ -1,7 +1,7 @@
 //! The catalog, read as the caller would see it. These pin the acceptance
 //! criteria for every table and function a later migration adds.
 
-use crate::helpers::{USER, WORKER, WRITERS, world};
+use crate::helpers::{DUE_PAIRS, USER, WORKER, WRITERS, world};
 use crate::support;
 use crate::support::TestDb;
 use crate::support::erasure::BM25_COUNT_TABLES;
@@ -116,6 +116,17 @@ async fn every_gnomon_table_has_rls_and_every_policy_but_the_erasers_and_the_cou
                 };
                 assert_eq!(using, Some(own_using), "gnomon.{name} the definer's USING");
                 assert_eq!(check, Some(own_check), "gnomon.{name} the definer's CHECK");
+                continue;
+            }
+            // Finding due work reads across Tenants: every row of the two
+            // tables it reads, and no other table (ADR-0060).
+            if roles == ["gnomon_scheduler"] {
+                assert!(
+                    ["stage_record", "maintain_request"].contains(&name.as_str()),
+                    "gnomon.{name} has a policy for the scheduler"
+                );
+                assert_eq!(using.as_deref(), Some("true"), "gnomon.{name}");
+                assert_eq!(check, None, "gnomon.{name}");
                 continue;
             }
             // The writer role writes only a Scope the caller may both read
@@ -284,12 +295,13 @@ async fn every_policy_calls_the_policy_functions_in_a_sub_select() {
 }
 
 /// The SECURITY DEFINER functions `gnomon_definer` owns (ADR-0009): Kind
-/// registration, the setting of a Kind's merge rule, and the four trigger
+/// registration, the setting of a Kind's merge rule, and the five trigger
 /// functions that write the search tables, one for each job.
 const DEFINERS: &[&str] = &[
     "gnomon.apply_search_count_delta(",
     "gnomon.delete_unused_vector(",
     "gnomon.index_changed_search_texts(",
+    "gnomon.index_episode_passages(",
     "gnomon.record_search_count_delta(",
     "gnomon.register_kind(",
     "gnomon.set_merge_rule(",
@@ -342,12 +354,14 @@ const CALLER_READS: &[&str] = &[
     "gnomon.list_citations(uuid,uuid)",
     "gnomon.list_gaps(uuid,text,text,uuid,text,integer)",
     "gnomon.list_episode_gaps(uuid,text,uuid,integer)",
+    "gnomon.passages_without_embedding(uuid,uuid)",
     "gnomon.read_gap_failures(uuid,text)",
     "gnomon.read_erasure_count(uuid,text)",
     "gnomon.list_node_episodes(uuid,uuid)",
     "gnomon.list_statements(uuid,uuid)",
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.period_end(timestamp with time zone,gnomon.time_precision)",
+    "gnomon.read_background(uuid,uuid,integer)",
     "gnomon.read_communities(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_scope_communities(uuid,text)",
     "gnomon.read_scope_edges(uuid,text,timestamp with time zone,timestamp with time zone)",
@@ -370,6 +384,9 @@ const CALLER_READS: &[&str] = &[
     "gnomon.root_properties()",
     "gnomon.search(uuid,text,real[],timestamp with time zone,timestamp with time zone,uuid[],integer,double precision,double precision,double precision,double precision,double precision,integer)",
     "gnomon.search_connectedness(uuid,uuid[],uuid[],uuid[],timestamp with time zone,timestamp with time zone)",
+    "gnomon.search_episodes(uuid,text,real[],timestamp with time zone,text,text,double precision,double precision,integer)",
+    "gnomon.search_episodes_full_text(uuid,text,timestamp with time zone,text,text,double precision,integer)",
+    "gnomon.search_episodes_vector(uuid,real[],timestamp with time zone,text,text,integer)",
     "gnomon.search_full_text(uuid,text,timestamp with time zone,timestamp with time zone,integer)",
     "gnomon.search_mentions(uuid,uuid[],text[],uuid[],text[],timestamp with time zone,timestamp with time zone)",
     "gnomon.search_neighbourhood(uuid,uuid[],integer,timestamp with time zone,timestamp with time zone,integer)",
@@ -471,6 +488,11 @@ async fn no_caller_role_holds_a_write_privilege_and_each_executes_only_the_store
                 assert!(functions.is_empty(), "{role} executes {functions:#?}");
                 continue;
             }
+            // Only the worker finds due work (ADR-0060).
+            let mut expected = expected.clone();
+            if role == WORKER {
+                expected.push(DUE_PAIRS.to_string());
+            }
             let extra: Vec<_> = functions.iter().filter(|f| !expected.contains(f)).collect();
             let missing: Vec<_> = expected.iter().filter(|f| !functions.contains(f)).collect();
             assert!(
@@ -539,7 +561,9 @@ async fn every_gnomon_function_runs_as_the_invoker_with_a_search_path_ending_in_
         let (name, definer, config, owner): (String, bool, Vec<String>, String) =
             (f.get(0), f.get(1), f.get(2), f.get(3));
         let compact = name.replace(", ", ",");
-        let owned_by = if DEFINERS.iter().any(|d| name.starts_with(d)) {
+        let owned_by = if name == DUE_PAIRS {
+            Some("gnomon_scheduler")
+        } else if DEFINERS.iter().any(|d| name.starts_with(d)) {
             Some("gnomon_definer")
         } else if ERASERS.iter().any(|d| name.starts_with(d)) {
             Some("gnomon_eraser")
@@ -592,6 +616,9 @@ async fn the_search_functions_and_resolutions_full_text_half_run_with_jit_off() 
     let client = w.db.login().await;
     let names = [
         "search",
+        "search_episodes",
+        "search_episodes_full_text",
+        "search_episodes_vector",
         "search_full_text",
         "search_vector",
         "resolve_full_text",
@@ -629,9 +656,9 @@ async fn the_definer_roles_cannot_log_in_or_bypass_rls_and_no_role_belongs_to_on
     let _lock = support::Server::get().await.lock();
     // `gnomon_writer` owns every function a caller writes through,
     // `gnomon_definer` Kind registration, the merge-rule setter and the
-    // search index trigger, and `gnomon_eraser` Erasure (ADR-0009, #81,
-    // #83).
-    for role in ["gnomon_definer", "gnomon_writer", "gnomon_eraser"] {
+    // search index trigger, `gnomon_eraser` Erasure, and `gnomon_scheduler`
+    // the function that finds due work (ADR-0009, ADR-0060, #81, #83).
+    for role in support::upgrade::OWNER_ROLES {
         let row = client
             .query_typed(
                 "select rolcanlogin, rolinherit, rolsuper or rolbypassrls,

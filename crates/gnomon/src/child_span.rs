@@ -19,6 +19,8 @@
 //!   `store.search` or `store.write_node`: the wait for a connection, the
 //!   statements and COMMIT. There is one for each transaction, so a call run
 //!   again after a conflict has one for each run.
+//! - `store.due_pairs`, [`Store::due_pairs`](crate::Store::due_pairs), with
+//!   one span for the call, a second connection included.
 //! - `store.transaction`, a [`Transaction`](crate::Transaction) its holder
 //!   started, from the wait for a connection until it ends. Its outcome is
 //!   `ok` when it committed, or rolled back with every call in it answered.
@@ -33,7 +35,9 @@
 //! - `pipeline.embed_query` and `pipeline.rerank`, its two model steps, each
 //!   the parent of the span of its attempt. A step that failed leaves Context
 //!   to go on without it, and has the outcome its attempt has, or
-//!   `embedder.unexpected_response` for a reply without the one vector;
+//!   `embedder.unexpected_response` for a reply that is not one vector the
+//!   Store can search by. A `search` that embeds its query has
+//!   `pipeline.embed_query` too;
 //! - `pipeline.maintain`, a `maintain` run.
 
 use std::borrow::Cow;

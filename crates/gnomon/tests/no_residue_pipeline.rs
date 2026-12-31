@@ -62,6 +62,9 @@ const DIM: usize = support::DEFAULT_DIMENSION as usize;
 // is part of another or of a hash, so finding one in a row means the name.
 const ACCOUNTS: [&str; 4] = ["ann", "bob", "cyd", "dot"];
 const COMPANIES: [&str; 3] = ["alpha", "beta", "gamma"];
+/// What holds an Episode's own text, and so may still hold a value that a
+/// surviving Episode states.
+const KEPT_TEXT: &[&str] = &["episode", "passage", "passage_token"];
 
 /// The value an Episode alone states, so no other row can hold it.
 fn marker(n: usize) -> String {
@@ -416,6 +419,7 @@ fn pipeline_erasing(log: &Shared, meanwhile: Meanwhile) -> Pipeline {
             lease_margin: Duration::from_secs(20),
             poll_interval: Duration::from_millis(20),
             max_attempts: 5,
+            retry_for: Duration::ZERO,
             conflict_reruns: 3,
             conflict_backoff: Duration::from_millis(5),
         })
@@ -1016,7 +1020,7 @@ async fn run(case: &Case) -> Reached {
         let mut unheld: Vec<&str> = dropped_values.iter().map(String::as_str).collect();
         unheld.extend(holding(&dropped_values));
         assert_no_residue(&admin, &residue).await;
-        assert_held_nowhere(&admin, &unheld, &["episode"]).await;
+        assert_held_nowhere(&admin, &unheld, KEPT_TEXT).await;
         assert_invariants(&admin).await;
 
         // What maintain rebuilds comes from what remains: from here on
@@ -1041,7 +1045,7 @@ async fn run(case: &Case) -> Reached {
                 ..residue
             };
             assert_no_residue(&admin, &rebuilt).await;
-            assert_held_nowhere(&admin, &unheld, &["episode"]).await;
+            assert_held_nowhere(&admin, &unheld, KEPT_TEXT).await;
             assert_invariants(&admin).await;
             {
                 let log = log.lock().unwrap();
@@ -1098,7 +1102,10 @@ async fn a_sentence_the_model_wrote_while_its_name_was_erased_is_read_and_writte
         queued.wait = false;
         let stated = pipeline.add_episode(&caller, queued).await.unwrap().episode;
         let run_one = || pipeline.run_queue(&caller, w.tenant, Duration::from_secs(60), 1);
-        assert_eq!(run_one().await.unwrap().succeeded, 1);
+        // Its Passage's stage, and then its graph stage.
+        for _ in 0..2 {
+            assert_eq!(run_one().await.unwrap().succeeded, 1);
+        }
         let before = log.lock().unwrap().chat.len();
 
         let due = (Writes::Sentences, w.clone(), naming.episode);

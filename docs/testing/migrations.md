@@ -14,10 +14,10 @@
   no gnomon table or function, and that no schema PostgREST exposes holds what the files created.
 - `crates/gnomon/tests/install.rs` installs the files into a second database on the server, as a
   role that owns it and did not create the gnomon roles. The last file fails to hand the definer
-  functions to `gnomon_definer`, `gnomon_writer` and `gnomon_eraser` until a role with ADMIN on all
-  three grants the migrating role ADMIN on all three too, with neither SET nor INHERIT: ADMIN on
-  `gnomon_definer` alone still fails on `gnomon_writer`, and ADMIN on both still fails on
-  `gnomon_eraser`. Then the migrating role keeps no SET on any of them, the owner roles' default
+  functions to `gnomon_definer`, `gnomon_writer`, `gnomon_eraser` and `gnomon_scheduler` until a
+  role with ADMIN on all four grants the migrating role ADMIN on all four too, with neither SET nor
+  INHERIT: ADMIN on `gnomon_definer` alone still fails on `gnomon_writer`, then on
+  `gnomon_eraser`, then on `gnomon_scheduler`. Then the migrating role keeps no SET on any of them, the owner roles' default
   privileges are those the last file gives them, and the Store accepts the schema. Then, as
   the same migrating role, it applies the upgrade test's seventh file, checks what it left with
   `support::upgrade::check_what_the_seventh_file_left`, and the migrating role holds no SET on an

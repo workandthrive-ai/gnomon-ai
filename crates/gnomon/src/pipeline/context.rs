@@ -37,7 +37,6 @@ use serde_json::{Map, Value};
 use super::format::{Format, Formatter};
 use super::{Pipeline, PipelineError};
 use crate::child_span::{self, child_span};
-use crate::embed::InputKind;
 use crate::model::attempt::{Failed, Model, Task, attempt};
 use crate::model::for_tenant;
 use crate::{
@@ -137,7 +136,8 @@ pub struct Context {
     /// by Kind, and keeps rank order within each group.
     pub text: String,
     /// Whether the query was embedded. When it is not, because there is no
-    /// embedder or its call failed, Search used the text alone.
+    /// embedder, its call failed or its vector is not one the Store can
+    /// search by, Search used the text alone.
     pub embedded: bool,
     /// Whether the reranker ordered the rows. When it did not, because there
     /// is none, its call failed, or fewer than two candidates were found, the
@@ -368,11 +368,14 @@ struct Gather<'a> {
 
 /// Searches and reads what each hit says, in Search's fused order.
 async fn gather(tx: &mut Transaction, g: &Gather<'_>) -> Result<Vec<Candidate>, Error> {
-    let mut search = SearchRequest::text(&g.request.query, g.as_of).seeds(&g.request.center_nodes);
+    // Context shows no Passage yet, so it asks for no Episode.
+    let mut search = SearchRequest::text(&g.request.query, g.as_of)
+        .seeds(&g.request.center_nodes)
+        .episode_limit(0);
     if let Some(embedding) = g.embedding {
         search = search.with_embedding(embedding);
     }
-    let mut results = tx.search(&search, g.candidates as i32).await?;
+    let mut results = tx.search(&search, g.candidates as i32).await?.results;
     results.sort_by_key(|r| r.rank);
 
     enum Found {
@@ -645,29 +648,7 @@ impl Pipeline {
             probe.rollback().await?;
             share = read?;
         }
-        let mut embedding = None;
-        if let Some(embedder) = &self.embedder {
-            let texts = [request.query.clone()];
-            // The call itself runs inside `for_tenant`, so an embedder or a
-            // reranker that reads the Tenant before its future starts sees it.
-            let model = Model::of_embedder(embedder.as_ref());
-            let embed = async {
-                let call = embedder.embed(&texts, InputKind::Query);
-                attempt(Task::Embeddings, &model, 1, call).await
-            };
-            let span = child_span!(target: "gnomon::pipeline", "pipeline.embed_query");
-            let step = for_tenant(share, embed);
-            let done = child_span::within(span, step, |done| match done {
-                Ok(done) if done.vectors.len() == 1 => "ok".into(),
-                Ok(_) => "embedder.unexpected_response".into(),
-                Err(error) => error.outcome().into(),
-            });
-            if let Ok(mut done) = done.await
-                && done.vectors.len() == 1
-            {
-                embedding = done.vectors.pop();
-            }
-        }
+        let embedding = self.embed_query(caller, share, &request.query).await?;
         let embedded = embedding.is_some();
 
         let g = Gather {

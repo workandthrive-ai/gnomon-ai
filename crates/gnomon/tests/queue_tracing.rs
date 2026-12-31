@@ -12,9 +12,10 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gnomon::StageWrite;
 use gnomon::model::{ModelClient, ModelFuture, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline, Stop, WorkerSettings};
-use support::erasure::World;
+use support::erasure::{World, at};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -24,7 +25,7 @@ struct NoModel;
 
 impl ModelClient for NoModel {
     fn complete<'a>(&'a self, _: &'a ModelRequest) -> ModelFuture<'a> {
-        unreachable!("no stage is due")
+        unreachable!("no stage is claimed")
     }
 }
 
@@ -126,6 +127,12 @@ async fn first_warning(w: &World) -> EventFields {
 async fn a_failed_queue_call_logs_its_code_and_sqlstate_and_no_text() {
     let w = World::new().await;
     let message = ("message", "the queue call failed".to_owned());
+    // A claim updates a record only when there is one to take.
+    let episode = w.episode(at(2024, 1, 1), None).await;
+    w.caller()
+        .write_stages(w.tenant, &[StageWrite::pending(episode, "graph")])
+        .await
+        .unwrap();
 
     // gnomon's own SQLSTATE: the Store error's text is the raised message.
     refuse_claims(

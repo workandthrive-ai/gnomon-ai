@@ -16,8 +16,14 @@ gnomon is one Rust library with five ways in.
 
 The bindings and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
 
-- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`.
+- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`. The bindings add [`run_due`](#running-the-queue-with-no-server), which is no operation.
 - The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`), Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
+
+Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the bindings or HTTP, where your application sets them:
+
+- `evidence: false` for an agent's reply. It is kept and read as background, and nothing is derived from it. With an embedder its one stage is `passage_embeddings`, which stores a vector for each of its Passages, by which `search` finds it. Without an embedder, the call returns `stages: []` with `complete: true`.
+- `from_person: true` for a person's own message.
+- `authority` to rank a document or a tool result you trust. What people say has 0 and a Note -1.
 
 Neither the bindings nor the HTTP API expose the Store's direct writes, such as `create_node`, `write_edge` or `correct_node`, or `set_merge_rule`. Every Node and Edge they write comes from an Episode through the Pipeline. A deployment that needs the direct writes or merge rules uses the Rust crate.
 
@@ -199,26 +205,77 @@ Each long call has a deadline of its own, and these hold whatever the language d
 
 - `run_queue` stops claiming stages at its `deadline_ms`. `deadline_ms` defaults to 25000 and may be at most 120000. See the next section for a stage still running then.
 - `maintain` ends with `unavailable` at its `deadline_ms`, which has the same default and limit.
+- In a binding, `context`, `search` and an `add_episode` that does not wait take a `deadline_ms` of their own ([below](#a-deadline-on-context-search-and-add_episode)).
 - Each stage of `add_episode` fails at `[pipeline] stage_deadline` and is retried later after a backoff. `stage_deadline` defaults to 300 seconds and `lease_margin` to 60.
 - Each attempt on a chat model, the embedder or the reranker gives up after `[models] request_timeout_seconds`, which defaults to 120. In a stage it gets no longer than the time the stage has left. The configuration is refused unless this is less than `[pipeline] stage_deadline`, so set it too when you set a `stage_deadline` of 120 or less. It does not apply to a callback, which has the binding's callback deadline ([below](#model-callbacks-and-their-cost)). A Rust consumer who builds an adapter with `embed::embedder` or `rerank::reranker` gets 120 seconds, and `Roles::from_config` applies the configured value.
 - `max_output_tokens`, under `[models.main]` or `[models.small]`, is the most tokens one reply of that role can have. It is optional and at least 1. When it is unset, the `anthropic` adapter sends 16,000 as `max_tokens`, and the `openai` adapter sends no limit, so the vendor's applies. When it is set, the `openai` adapter sends it as `max_completion_tokens`, which an endpoint that knows only `max_tokens` may ignore or refuse. It does not apply to a callback. gnomon does not stream, so a reply must arrive whole within one attempt: with a much larger limit, raise `request_timeout_seconds` above its default of 120 too.
-- A chat reply that the limit cut off is not sent again inside the call, because the same limit would likely cut it off again. The call fails. In a stage, the stage record's error code is `model.cut_off`, and the stage is retried later after its backoff and fails for good when its attempts run out. A later attempt succeeds only if its reply fits, which a higher `max_output_tokens` in the process that retries it makes possible. An OpenAI-compatible endpoint can report a reply as cut off when it filled the model's context window or reached a limit of the endpoint's own, and then a higher `max_output_tokens` does not help.
-- A chat model call, or an embedder call of the embeddings stage or `maintain`, that fails with a network error, a timeout, a 429 or a 5xx is sent again up to 3 times. Each wait is a random time of up to 1, 2 and then 4 seconds, so workers that failed together do not retry together. When the response has a `Retry-After`, in seconds or as an HTTP date, the wait is the longer of the two. In a stage, a wait that would not end before the stage does is not slept: the call fails at once with the last error. Outside a stage, such as in `maintain`, the same happens to a wait over 30 seconds. A reranker call, and the embedder call of a search or of Resolution, is not retried. A Rust consumer sets the chat budget with `Models::with_budget` and the embedder's with `Pipeline::with_embed_budget`.
-- A 429 whose code reports a spend or quota cap is not retried: `insufficient_quota`, `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded` or `organization_usage_limit_exceeded`. The stage record's error code names it, such as `model.insufficient_quota` or `embedder.project_spend_limit_exceeded`, in place of `model.status` or `embedder.status`, and its status is 429. The stage is still retried later after its backoff, and fails for good when its attempts run out, so it finishes by itself only if you raise the cap before then. A callback reports no code, so its 429 is always retried.
+- A chat reply that the limit cut off is not sent again inside the call, because the same limit would likely cut it off again. The call fails. In a stage, the stage record's error code is `model.cut_off`, and the stage is retried later after its backoff until it reaches the retry limit ([Running the queue](#running-the-queue)). A later attempt succeeds only if its reply fits, which a higher `max_output_tokens` in the process that retries it makes possible. An OpenAI-compatible endpoint can report a reply as cut off when it filled the model's context window or reached a limit of the endpoint's own, and then a higher `max_output_tokens` does not help.
+- A chat model call, or an embedder call of the `passage_embeddings` stage, the embeddings stage or `maintain`, that fails with a network error, a timeout, a 429 or a 5xx is sent again up to 3 times. Each wait is a random time of up to 1, 2 and then 4 seconds, so workers that failed together do not retry together. When the response has a `Retry-After`, in seconds or as an HTTP date, the wait is the longer of the two. In a stage, a wait that would not end before the stage does is not slept: the call fails at once with the last error. Outside a stage, such as in `maintain`, the same happens to a wait over 30 seconds. A reranker call, and the embedder call of a search or of Resolution, is not retried. A Rust consumer sets the chat budget with `Models::with_budget` and the embedder's with `Pipeline::with_embed_budget`.
+- A 429 whose code reports a spend or quota cap is not retried: `insufficient_quota`, `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded` or `organization_usage_limit_exceeded` from OpenAI and the servers that copy it, or `enforced_spend_limit_reached` from Anthropic. The stage record's error code names it, such as `model.insufficient_quota` or `embedder.project_spend_limit_exceeded`, in place of `model.status` or `embedder.status`, and its status is 429. In a stage it fails for good on that attempt, and the stage does not run again when you raise the cap. A callback reports no code, so its 429 is always retried.
 - A response from a model or a reranker is read up to 4 MiB. A response from an embedder is read up to 64 KiB, plus, for each of `max_batch` texts, 1 KiB and 32 bytes for each of `dimensions` numbers (16,000 when `dimensions` is unset). A larger success fails as a response that cannot be read, and is not retried. A larger error response is still the error its status says, so a 429 or a 5xx is retried.
 - The `jina` and `vllm` reranker adapters ask the endpoint not to echo the documents (`return_documents: false`). vLLM 0.34.0 and older ignore that and echo each one, so there a large batch can pass the 4 MiB cap. Lower `max_documents` under `[models.reranker]` to avoid that.
 
 The server ends every other call, the reads, `search`, `context`, Kind registration, `retract_episode` and `count_due` among them, after `server.request_deadline_seconds` (60 by default). The caller gets `unavailable` and can call again, and what the call had not committed is rolled back. A commit already in flight when the deadline falls may still land, so check before you repeat a write that is not safe to repeat. Each Operation's entry in `gnomon::api::REGISTRY` names its deadline class, and the list above is the one that holds today. The server applies no such deadline to `maintain`, `run_queue`, `add_episode` or the four Erasures.
 
-`add_episode` has no deadline of its own beyond its stages. In Node, to bound it, pass `wait: false` and run the stages with `runQueue` and a `deadline_ms`.
+A waiting `add_episode` has no deadline of its own beyond its stages. To bound it, pass `wait=False` (`wait: false` in Node) with a `deadline_ms`, and run the stages from the queue.
 
-A stage that stops part way, because its call was cancelled or its process froze, keeps its lease until `stage_deadline` plus `lease_margin` has passed, 360 seconds with the defaults. Until then no other call takes it: `add_episode` again with the same `episode_id` waits for it, and `run_queue` skips it. The work is not lost. It runs again once the lease ends.
+### A deadline on context, search and add_episode
+
+In a binding, `context`, `search` and an `add_episode` that does not wait take an optional `deadline_ms`, so that a slow database cannot hold an agent's turn. It is at least 1 and is cut to 120000. Left out, the call has no deadline of its own. It is an option of the binding and no field of the request, so the HTTP API and MCP do not take it.
+
+```python
+async def recall(caller):
+    return await caller.context("billing", deadline_ms=3000)
+```
+
+```js
+const found = await caller.context({ query: 'billing' }, { deadline_ms: 3000 })
+```
+
+A call still running at its deadline is dropped and fails with `unavailable`. The deadline covers the whole call: the wait for a free connection, opening one, every statement, and the call to the embedder or the reranker. A callback of yours that is running then is not stopped.
+
+The drop frees the call's place in the pool. A connection with an unfinished transaction is closed rather than returned, and the pool opens another when a later call needs one, so the call after a missed deadline can pay for a new connection. PostgreSQL may run the abandoned statement on until it sees the connection gone, which `connection_check_interval` sets on a direct connection, or until `statement_timeout`.
+
+A deadline can pass during the COMMIT of an `add_episode`, so after `unavailable` the Episode may or may not have been stored. Pass `episode_id` and call again with it and the same values: it is stored once, whichever happened. Without one, the call makes an ID and the error's message names it.
+
+A stage that stops part way, because its call was cancelled or its process froze, keeps its lease until `stage_deadline` plus `lease_margin` has passed, 360 seconds with the defaults. Until then no other call takes it: `add_episode` again with the same `episode_id` waits for it, and `run_queue` skips it. The work is not lost. It runs again once the lease ends, unless the stage has reached the retry limit ([below](#running-the-queue)).
 
 ## Running the queue
 
 `add_episode` waits for its stages by default. With `wait: false` it returns once the Episode is stored, and the stages wait in the queue.
 
-The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_queue` on a worker caller from a scheduled function or job, or run the server's worker (`[server.worker]`). `count_due` says how many stages and Maintain runs are due.
+The queue runs Extraction for the Episodes of a Scope one at a time, in the order they were stored, however many workers run. An Extraction that waits for a retry holds back the later Episodes of its Scope and of no other. One that failed for good holds nothing back. An `add_episode` that waits is outside this order. When it names an Episode that is queued behind another, it still runs the `passage_embeddings` stage, and returns Extraction and the stages after it as `pending`.
+
+A stage that fails in a way that can pass with time, such as a network error, a rate limit or a 5xx, is retried for 24 hours. The queue waits 5 seconds after the first failed attempt, twice as long after each one that follows, and at most an hour. A stage that cannot succeed fails for good on that attempt: a refusal, a 429 that reports a spend or quota cap, or another 4xx from a chat model or an embedder, except 408, 409 and 425. A failed stage does not run again.
+
+The retry limit ends a stage once it has had 34 attempts and was queued 24 hours ago or longer. An `add_episode` that waits, repeated with the same `episode_id`, takes attempts without a wait between them, so it can use up the 34 early. The stage is then still retried until the 24 hours have passed, and a retry set before then runs even when it falls due later. A stage whose worker stops on every attempt, for example because the process runs out of memory, reaches the limit too. The claim after that marks it failed, with `stage.abandoned` as its error code, and goes on to the next one. No attempt ran, so the `failed` count of `run_queue` does not include it. The Episode's stage record shows it.
+
+The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_due` on the client from a scheduled function or job ([below](#running-the-queue-with-no-server)), or run the server's worker. `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
+
+The server's worker needs no list of Scopes. It finds the Tenant and Scope pairs with due work and runs each as a worker of that pair alone. It runs `server.worker.concurrent_stages` stages at once, 4 by default, and hands each free place to the Tenants in turn, and within a Tenant to its Scopes in turn, so a busy Tenant does not hold back another. It looks for new pairs at most once a second. `server.worker.tenant` and `server.worker.scopes` restrict it, each on its own:
+
+| Set | The worker claims |
+|---|---|
+| neither | every Scope of every Tenant |
+| `scopes` | those Scope keys in every Tenant, which in a single-tenant deployment is those Scopes of the default Tenant |
+| `tenant` | every Scope of that Tenant |
+| both | those Scopes of that Tenant |
+
+An earlier release's worker claimed nothing without `scopes`. To keep a process from claiming work, start it with `--no-worker`. MCP's `add_episode` returns without waiting when the server's own worker claims the Episode's Scope, which with no list is every Scope.
+
+### Running the queue with no server
+
+An application with no server needs no list of its Scopes. `client.run_due()` in Python, or `client.runDue()` in Node, finds the Tenant and Scope pairs with due work and runs their stages and `maintain` requests one at a time, in the same turns as the server's worker. It acts on each pair as a worker of that pair alone. It is a call on the client, not on a caller, and neither the HTTP API nor MCP offers it. The database login it uses can find work in every Tenant, so call it from a job of your own and not on behalf of a user.
+
+One call ends when no pair is left, after `max_stages` stages and `maintain` runs (100 by default, at most 1000), or once `deadline_ms` passes (25000 by default, at most 120000). `tenant` restricts it to one Tenant. It returns what it ran, and `stopped` says which of the three ended it. `work_left` is true when a pair still has due work, when the call gave up on a stage at its deadline, when `errors` is not 0, or when the call could not find out, as when its deadline passed. Call again then, or on your next schedule. A stage waiting for a retry is not due and does not count. The call reads the pairs once, when it starts. `errors` counts the pairs whose claim or stage ended in an error: each is logged, and the other pairs still run.
+
+`queue_grace` applies to a stage still running at the deadline, as it does for [`run_queue`](#one-scope-at-a-time). It is 0 in a binding, so `run_due` returns by its deadline, also when the database does not answer.
+
+The client remembers where the turn stopped, so the next call on it goes on from there. A call with `tenant` does not move the turn between Tenants. A new process starts the turn again.
+
+With the Rust crate, `Pipeline::run_due` is the same call, and `Store::due_pairs` lists the pairs. A Scope key can name a person, so do not log one.
+
+### One Scope at a time
 
 `run_queue` claims due stages and runs them one after another until the queue is empty, `max_stages` have run, or `deadline_ms` passes. A stage still running at the deadline gets `[pipeline] queue_grace` seconds to finish. After that it is abandoned: its lease must end before another worker retries it, and the model calls it made are spent again.
 
@@ -269,8 +326,26 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 - Each call crosses from Rust to your language and back, with its arguments and result passed as JSON. That cost is small beside the network round trip a model call makes, but it has not been measured.
 - A callback runs on your language's event loop. A slow or blocking callback holds up the other work on that loop, and the stage that called it.
 - Every callback call runs under a deadline. A callback that has not returned by then is cut off and counts as a timeout, which the Pipeline retries within its attempt budget. Neither binding can stop your function: it runs to its end, and its result is not read. So make the function stop its own work, for example with its HTTP client's timeout.
-- What a callback raises becomes a typed error by the same rules as a built-in adapter's failure: an error with HTTP status 429 or 5xx is retried, and other statuses and refusals are not.
+- What a callback raises becomes a typed error by the same rules as a built-in adapter's failure: an error with HTTP status 429 or 5xx is retried within the call, and other statuses and refusals are not. [Running the queue](#running-the-queue) says which of them a stage retries later.
 - What a model says about why it refused can repeat the Episode, so gnomon stores it nowhere: the stage record holds the code `model.refused`. Printing a `ModelError`, with `Display` or `Debug`, leaves those words out, and so does the `Debug` output of a `CallbackError`. `ModelError::Refused` shows the vendor's category, such as `cyber`, when it is an identifier. A Rust caller that holds the error can read the words from its `words` field. A reason you give `ModelRefused` in a binding is dropped with the error.
+
+## Finding what was said
+
+`search` returns Episodes in `episodes`, a list apart from `results`, best first. Each hit holds the Episode's ID and Scope, its Speaker (`null` when it names none), its Reference time, whether it is evidence, and the Passage of it that matched best, with where that Passage starts. The words of an Episode and its Speaker are searchable as soon as `add_episode` returns, with `wait: false` too.
+
+- `episode_limit` is the most Episodes to return, at most 200. Left out, it is 10, and 0 returns none.
+- `conversation` keeps one Conversation's Episodes, `{"type": "only", "conversation": "thread-1"}`, or leaves them out, `{"type": "all_but", "conversation": "thread-1"}`. All but one includes the Episodes in no Conversation. It filters no other result.
+- `known_at` leaves out an Episode recorded after it, or retracted by then. `valid_at` does not apply to an Episode.
+- With an embedder, Episodes are found by vector too, so one worded differently from the query is found. The Passage shown is the one that matched, and a hit says where each way of matching ranked it, in `vector` and `full_text`. An Episode stored while the deployment had no embedder has no vectors, and only its words find it. A vector is stored some time after `add_episode` with `wait: false` returns.
+- `context` shows no Episode yet.
+
+### The query's embedding
+
+With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries, Communities and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, or its reply is not one vector of the Store's embedding dimension, finite and not all zeros, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
+
+A call with no [deadline](#a-deadline-on-context-search-and-add_episode) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. Over HTTP and MCP the server's `server.request_deadline_seconds`, 60 by default, ends the whole call before that, with `unavailable` and no search by text. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
+
+In the Rust crate, `Pipeline::search` does this. `Caller::search` searches with what it is given and makes no model call.
 
 ## Search on a Node with many Edges
 
@@ -369,7 +444,7 @@ Send a W3C `traceparent` header with a call over the HTTP API or MCP, and the Op
 - The span holds `operation`; `surface`, `http` or `mcp`; `tenant`, the ID of the Tenant the call ran in; `outcome`, `ok`, the error code, or `cancelled` for a call dropped before it answered; and `duration`, in seconds.
 - When a call ends before the database runs it, `tenant` is the one the token holds at the issuer's `tenant_claim`, and it is left out when the token holds none. It is never a Tenant that only the request names.
 - A call refused before its Operation runs, such as one with a refused token, has no span. `a call was refused`, `a call ended at the request deadline` and `a call failed` are logged outside the span, so they are in the log only.
-- The queue worker has no Operation span yet. The Store calls and model attempts of the stages it runs, and its `maintain` runs, have spans of their own, which have no parent, and an event it logs outside them is in the log only. The Store calls by which it looks for work and claims it have no span, whether or not they find any, so an idle worker exports none. A poll that fails logs `the queue call failed`. `run_queue` over the HTTP API polls the same way, so its Operation span has beneath it only the work it claimed.
+- The queue worker has no Operation span yet. The Store calls and model attempts of the stages it runs, and its `maintain` runs, have spans of their own, which have no parent, and an event it logs outside them is in the log only. The Store calls by which it looks for work and claims it have no span, whether or not they find any, so an idle worker exports none. A poll that fails logs `the queue call failed`. `run_queue` over the HTTP API polls the same way, so its Operation span has beneath it only the work it claimed. A binding's `run_due` is no Operation and has no span of its own.
 - `RUST_LOG` filters the export as well as the log. At `warn` or `error`, the spans, the usage events and the [Erasure events](#erasure-events) are dropped from both. `RUST_LOG=info,gnomon::store=warn` drops only the Store spans.
 
 [Spans beneath an Operation](#spans-beneath-an-operation) show where a slow call spent its time.
@@ -384,7 +459,7 @@ Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for o
 | `store.transaction` | A Store transaction that its holder starts and ends, whether it makes one call or several, from the wait for a connection until it ends. The Pipeline reads and writes a stage's work in these. It is `ok` when it committed or was rolled back with no call failed, and `rolled_back` when a call in it failed or it was dropped between two statements, even at the request deadline. One dropped while a statement was unanswered is `cancelled`, or `unavailable` at the deadline. The calls in it have no span of their own, apart from Search |
 | `store.search`, under `store.transaction` | A Search inside a transaction, as `context` runs it |
 | `pipeline.context` | A request for Context |
-| `pipeline.embed_query` | The embedding of the query, with the embedder's attempt beneath it |
+| `pipeline.embed_query` | The embedding of the query of `context` or `search`, with the embedder's attempt beneath it |
 | `pipeline.rerank` | The reranking, with the reranker's attempt beneath it |
 | `pipeline.maintain` | A `maintain` run, with its Store calls and model attempts beneath it |
 
@@ -403,6 +478,8 @@ context
    └─ pipeline.rerank
       └─ rerank <model>
 ```
+
+A `search` that embeds its query has the same `pipeline.embed_query` directly under its own span, after the `store.transaction` that checks the Tenant.
 
 A `maintain` run has one span for each transaction and each attempt it makes, so a large Scope makes many.
 
@@ -471,7 +548,7 @@ The Python and Node packages set up no tracing subscriber, so gnomon's events an
 - **Errors.** An exception carries its `code`, which is safe to count. Its full text is on `private_detail` ([Errors](#errors)). Log that on purpose, knowing that it can name a host, a table or a value and that your log is outside Erasure.
 - **Usage.** `maintain` returns `usage`, by model, and lists the codes of what failed in `failures` and `failed_permanently`. `add_episode` returns each stage's `status` with no Usage or error code, and `context` returns no Usage.
 - **Stage records.** They hold the Usage of each stage and the code of its latest failure. Python and Node have no call that reads them. Query `gnomon.read_stage_records(tenant, episode)` and `gnomon.read_stage_usage(tenant, episode)` in SQL, as the caller's role with its claims.
-- **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work waits.
+- **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work a worker could take now.
 
 ```python
 import logging
@@ -518,8 +595,8 @@ So keep logs and traces for the shortest time that still lets you find a fault, 
 
 ### What stage rows cost
 
-An Episode gets one stage record for each stage it reaches: `graph`, `sentences` and, with an embedder configured, `embeddings`. Each stage also has one usage row for each model it called, and the `graph` stage can call more than one.
+An Episode gets one stage record for each stage it reaches: `graph` and `sentences` when it is evidence, and with an embedder configured `passage_embeddings` and, when it is evidence, `embeddings`. Each stage also has one usage row for each model it called, and the `graph` stage can call more than one.
 
 Nothing prunes these rows. They live as long as their Episode, and only an Erasure removes them.
 
-Count about 200 bytes for a stage record with its index, and 350 bytes for a usage row with its two indexes. An Episode with three stages and one model each then holds about 1.7 kB of them, or 1.7 GB for a million Episodes. These figures are worked out from the column widths with a Scope name of about 40 characters. They are not measured, and leave out the dead rows that autovacuum has yet to reclaim.
+Count about 200 bytes for a stage record with its index, and 350 bytes for a usage row with its two indexes. An Episode with four stages and one model each then holds about 2.2 kB of them, or 2.2 GB for a million Episodes. These figures are worked out from the column widths with a Scope name of about 40 characters. They are not measured, and leave out the dead rows that autovacuum has yet to reclaim.

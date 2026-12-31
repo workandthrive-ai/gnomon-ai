@@ -2,7 +2,8 @@
 //! surface reaches its model over HTTP: a binding or a server in another
 //! process. It speaks OpenAI's Chat Completions API, which gnomon's
 //! `openai` adapter sends, and answers every request with
-//! [`scripted_reply`], so every surface writes the same graph.
+//! [`scripted_reply`], so every surface writes the same graph. It speaks
+//! OpenAI's Embeddings API too, and answers it with [`scripted_embedding`].
 //!
 //! The endpoint uses plain threads and the standard library's sockets, so a
 //! runner needs no async runtime to start one. It answers one request per
@@ -16,7 +17,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use crate::script::scripted_reply;
+use crate::script::{EMBEDDING_DIMENSIONS, scripted_embedding, scripted_reply};
 
 /// A running fake chat endpoint. Dropping it stops it.
 pub struct ScriptedEndpoint {
@@ -57,6 +58,20 @@ impl ScriptedEndpoint {
             json!({ "adapter": "openai", "base_url": self.base_url(), "model": "scripted" });
         json!({ "models": { "main": model, "small": model } })
     }
+
+    /// [`config`](Self::config), with this endpoint as the embedder too.
+    pub fn config_with_embedder(&self) -> Value {
+        let mut config = self.config();
+        config["models"]["embedder"] = json!({
+            "adapter": "openai",
+            "base_url": self.base_url(),
+            "model": "scripted-embedder",
+            "dimensions": EMBEDDING_DIMENSIONS,
+            "max_batch": 100,
+            "max_input_tokens": 8000,
+        });
+        config
+    }
 }
 
 impl Drop for ScriptedEndpoint {
@@ -72,6 +87,8 @@ fn answer(stream: TcpStream) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut length = 0;
     let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let embeddings = line.contains("/embeddings ");
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
@@ -89,15 +106,25 @@ fn answer(stream: TcpStream) -> io::Result<()> {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let (status, reply) = match reply(&body) {
-        Some(text) => (
-            "200 OK",
-            json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }),
-        ),
-        None => (
-            "400 Bad Request",
-            json!({ "error": { "message": "not a chat request" } }),
-        ),
+    let (status, reply) = if embeddings {
+        match vectors(&body) {
+            Some(data) => ("200 OK", json!({ "data": data })),
+            None => (
+                "503 Service Unavailable",
+                json!({ "error": { "message": "the scripted embedder is down" } }),
+            ),
+        }
+    } else {
+        match reply(&body) {
+            Some(text) => (
+                "200 OK",
+                json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }),
+            ),
+            None => (
+                "400 Bad Request",
+                json!({ "error": { "message": "not a chat request" } }),
+            ),
+        }
     };
     let reply = reply.to_string();
     let mut stream = stream;
@@ -107,6 +134,21 @@ fn answer(stream: TcpStream) -> io::Result<()> {
         reply.len()
     )?;
     stream.flush()
+}
+
+/// The data of the reply to an Embeddings body: the scripted vector of each
+/// input, or `None` when the embedder fails for one.
+fn vectors(body: &[u8]) -> Option<Vec<Value>> {
+    let body: Value = serde_json::from_slice(body).ok()?;
+    body["input"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let embedding = scripted_embedding(text.as_str()?)?;
+            Some(json!({ "index": index, "embedding": embedding }))
+        })
+        .collect()
 }
 
 /// The text of the reply to a Chat Completions body: the scripted answer to

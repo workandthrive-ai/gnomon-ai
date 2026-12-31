@@ -42,7 +42,7 @@ An adapter can run gnomon inside the application's process, through a binding, o
 
 ## Consequences
 
-The HTTP clients and the macOS builds are built. The adapters, the bindings' call that finds due work and the deadline on their calls are not.
+The HTTP clients, the macOS builds, the bindings' call that finds due work, `run_due`, and the deadline on the bindings' calls are built. The adapters are not. A call that passes its deadline is dropped, so a connection with an unfinished transaction is closed and the pool opens another.
 
 - An outage longer than 10 seconds leaves a gap in memory. The framework's own history still has those messages while it keeps them.
 - Each adapter is tested on two transports.

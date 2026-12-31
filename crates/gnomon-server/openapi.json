@@ -26,7 +26,7 @@
             ]
           },
           "background": {
-            "description": "Earlier Episodes the model reads as background.",
+            "description": "Earlier Episodes the model reads as background, for an Episode with no\nConversation. One with a Conversation gets the Episodes just before it\nthere, and a call that passes both a `conversation` and this list fails\nwith the code `invalid_request`.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -37,13 +37,30 @@
             "description": "The Episode's text.",
             "type": "string"
           },
+          "conversation": {
+            "description": "The key of the Conversation the Episode belongs to, if any. It is\nopaque to gnomon.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "episode_id": {
-            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time and Authority\nresumes at the first unfinished stage, and with other values it fails\nwith the code `episode_id_reused`.",
+            "description": "The Episode's ID, a UUID. Left out, the call makes one. An ID that\nexists with the same content, Scope, Reference time, Authority,\nSpeaker, Conversation, evidence mark and person mark resumes at the\nfirst unfinished stage, and with other values it fails with the code\n`episode_id_reused`.",
             "format": "uuid",
             "type": [
               "string",
               "null"
             ]
+          },
+          "evidence": {
+            "default": true,
+            "description": "Whether Versions may be derived from the Episode. An agent's reply is\nnot evidence: gnomon keeps it and reads it as background, and derives\nnothing from it. Its one stage embeds its Passages, and it has none\nwithout an embedder. Left out, it is `true`.",
+            "type": "boolean"
+          },
+          "from_person": {
+            "default": false,
+            "description": "Whether the Episode is a person's own message. Only the application or\nits adapter sets it, never a model. Left out, it is `false`.",
+            "type": "boolean"
           },
           "reference_time": {
             "description": "When the source was produced, as an RFC 3339 time.",
@@ -53,6 +70,13 @@
           "scope": {
             "description": "The Scope of the Episode.",
             "type": "string"
+          },
+          "speaker": {
+            "description": "Who said the Episode's text, if the consumer names them.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tenant": {
             "description": "The Tenant to write in. Left out, it is the caller's, or the default\nTenant of a single-tenant deployment when the claims carry none.",
@@ -64,7 +88,7 @@
           },
           "wait": {
             "default": true,
-            "description": "`false` stores the Episode and returns its ID without running the\nstages. Left out, it is `true`.",
+            "description": "`false` stores the Episode and returns its ID without running the\nstages. The queue then runs Extraction for such Episodes of a Scope\none at a time, in the order they were stored. A call that waits runs\nits own stages outside that order, unless its Episode is already\nqueued in it. Left out, it is `true`.",
             "type": "boolean"
           }
         },
@@ -79,7 +103,7 @@
         "description": "The Episode `add_episode` stored, and how each stage stands.",
         "properties": {
           "complete": {
-            "description": "Whether every stage is committed.",
+            "description": "Whether every stage is committed. It is `true` for an Episode that has\nno stages.",
             "type": "boolean"
           },
           "episode_id": {
@@ -88,7 +112,7 @@
             "type": "string"
           },
           "stages": {
-            "description": "One entry for each stage, in order.",
+            "description": "One entry for each stage, in order. An Episode that is not evidence\nhas only `passage_embeddings`, and none without an embedder.",
             "items": {
               "$ref": "#/components/schemas/StageView"
             },
@@ -764,6 +788,49 @@
           }
         ]
       },
+      "ConversationFilterView": {
+        "description": "Which Episodes of a Search to keep by their Conversation.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Only the Episodes of this Conversation.",
+            "properties": {
+              "conversation": {
+                "description": "The Conversation's key.",
+                "type": "string"
+              },
+              "type": {
+                "const": "only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "conversation"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "All but the Episodes of this Conversation, those in no Conversation\namong them.",
+            "properties": {
+              "conversation": {
+                "description": "The Conversation's key.",
+                "type": "string"
+              },
+              "type": {
+                "const": "all_but",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "conversation"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "CountDueRequest": {
         "additionalProperties": false,
         "description": "Asks how much queued work is due in the caller's writable Scopes.",
@@ -809,7 +876,7 @@
             "type": "integer"
           },
           "stages": {
-            "description": "Stage records that are pending, due for a retry or running with an\nexpired lease.",
+            "description": "Stage records that are pending, due for a retry or running with an\nexpired lease. Of the Extractions a Scope has queued in arrival order\nit counts one at most, the one a claim would take. The Episodes behind\nthat one are not counted, so zero does not mean that every queued\nEpisode is done.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -980,6 +1047,82 @@
         ],
         "type": "object"
       },
+      "EpisodeHitView": {
+        "description": "One Episode a Search found.",
+        "properties": {
+          "episode": {
+            "description": "The Episode's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Whether Versions may be derived from it.",
+            "type": "boolean"
+          },
+          "full_text": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_double"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The BM25 score and rank of the full-text branch."
+          },
+          "passage": {
+            "$ref": "#/components/schemas/PassageView",
+            "description": "Its best Passage."
+          },
+          "rank": {
+            "description": "The place among the Episodes, from 1.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reference_time": {
+            "description": "When it was said.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "scope": {
+            "description": "The Episode's Scope.",
+            "type": "string"
+          },
+          "score": {
+            "description": "The reciprocal rank fusion score, with k = 60.",
+            "format": "double",
+            "type": "number"
+          },
+          "speaker": {
+            "description": "Who said it, or `null` when the Episode names no Speaker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vector": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_double"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cosine distance of its nearest Passage and its rank in the vector\nbranch."
+          }
+        },
+        "required": [
+          "episode",
+          "scope",
+          "reference_time",
+          "evidence",
+          "passage",
+          "score",
+          "rank"
+        ],
+        "type": "object"
+      },
       "EpisodeView": {
         "description": "An Episode as the surfaces show it.",
         "properties": {
@@ -994,6 +1137,21 @@
           "content": {
             "description": "The Episode's text.",
             "type": "string"
+          },
+          "conversation": {
+            "description": "The key of the Conversation the Episode belongs to, or `null`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "description": "Whether Versions may be derived from the Episode.",
+            "type": "boolean"
+          },
+          "from_person": {
+            "description": "Whether the Episode is a person's own message.",
+            "type": "boolean"
           },
           "id": {
             "description": "The Episode's ID.",
@@ -1032,6 +1190,13 @@
             "description": "The Episode's Scope.",
             "type": "string"
           },
+          "speaker": {
+            "description": "Who said the Episode's text, or `null`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tenant": {
             "description": "The Tenant's ID.",
             "format": "uuid",
@@ -1044,6 +1209,8 @@
           "scope",
           "content",
           "reference_time",
+          "evidence",
+          "from_person",
           "recorded_at"
         ],
         "type": "object"
@@ -1264,7 +1431,7 @@
           },
           {
             "const": "episode_id_reused",
-            "description": "An Episode ID that exists with other content, Scope, Reference time\nor Authority.",
+            "description": "An Episode ID that exists with other content, Scope, Reference time,\nAuthority, Speaker, Conversation, evidence mark or person mark.",
             "type": "string"
           },
           {
@@ -2118,6 +2285,31 @@
         ],
         "type": "object"
       },
+      "PassageView": {
+        "description": "One Passage of an Episode, and where it sits.",
+        "properties": {
+          "content": {
+            "description": "Its text, without the Speaker.",
+            "type": "string"
+          },
+          "ordinal": {
+            "description": "Its place among the Episode's Passages, from 0.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "starts_at": {
+            "description": "The character of the Episode's content it starts at, from 0.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ordinal",
+          "starts_at",
+          "content"
+        ],
+        "type": "object"
+      },
       "PrecisionView": {
         "description": "A bound's precision. `unknown` is a bound the source did not state, and\nhas no `at`.",
         "oneOf": [
@@ -2455,6 +2647,17 @@
         "additionalProperties": false,
         "description": "A Search by text, an embedding or both, As-of a valid-at and a known-at\ninstant (ADR-0010).",
         "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationFilterView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which Conversations' Episodes to return. Left out, those of all of\nthem, and those in none. It filters no other result."
+          },
           "depth": {
             "description": "How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.",
             "format": "int32",
@@ -2464,13 +2667,22 @@
             ]
           },
           "embedding": {
-            "description": "Searched by vector, of the deployment's embedding dimension. Left\nout, no vector branch runs.",
+            "description": "Searched by vector, of the deployment's embedding dimension. Left\nout, `search` embeds `text`, and with no embedder, or one that fails,\nno vector branch runs.",
             "items": {
               "format": "float",
               "type": "number"
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "episode_limit": {
+            "description": "The most Episodes, at most 200. Left out, it is 10, and 0 returns\nnone.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -2531,8 +2743,19 @@
       "SearchResponse": {
         "description": "A Search's results, best first.",
         "properties": {
+          "embedded": {
+            "description": "Whether gnomon embedded the text for this Search. False with an\nembedding of the caller's own.",
+            "type": "boolean"
+          },
+          "episodes": {
+            "description": "The Episodes, in a list and a ranking of their own, best first.",
+            "items": {
+              "$ref": "#/components/schemas/EpisodeHitView"
+            },
+            "type": "array"
+          },
           "results": {
-            "description": "The results, best first.",
+            "description": "The Versions, Summaries and Communities, best first.",
             "items": {
               "$ref": "#/components/schemas/SearchResultView"
             },
@@ -2540,7 +2763,9 @@
           }
         },
         "required": [
-          "results"
+          "results",
+          "episodes",
+          "embedded"
         ],
         "type": "object"
       },
@@ -2706,7 +2931,7 @@
           },
           {
             "const": "pending",
-            "description": "The stage has not finished: the call did not wait, or another call\nholds it.",
+            "description": "The stage has not finished: the call did not wait, another call holds\nit, or the Episode is queued behind an earlier one of its Scope.",
             "type": "string"
           }
         ]
@@ -3805,5 +4030,127 @@
     {
       "bearer": []
     }
-  ]
+  ],
+  "x-gnomon-binding-schemas": {
+    "QueueStopView": {
+      "description": "Why `run_queue` returned.",
+      "oneOf": [
+        {
+          "const": "empty",
+          "description": "Nothing was due.",
+          "type": "string"
+        },
+        {
+          "const": "deadline",
+          "description": "The deadline passed.",
+          "type": "string"
+        },
+        {
+          "const": "stage_limit",
+          "description": "The call ran as many stages as it was allowed.",
+          "type": "string"
+        }
+      ]
+    },
+    "RunDueRequest": {
+      "additionalProperties": false,
+      "description": "Finds the Tenant and Scope pairs with due work and runs their stages and\n`maintain` requests, in turn, until the deadline passes, the stage limit\nis reached or no pair is left.",
+      "properties": {
+        "deadline_ms": {
+          "description": "How long the call may claim new stages, in milliseconds. Left out, it\nis 25000; at most 120000. A stage running when it passes gets the\n`pipeline.queue_grace` setting to finish: unless set, 0 in a binding.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_stages": {
+          "description": "The most stages and `maintain` runs to make. Left out, it is 100; at\nmost 1000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tenant": {
+          "description": "Runs the work of this Tenant alone. Left out, it is every Tenant's.",
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunDueResponse": {
+      "description": "What a `run_due` call did.",
+      "properties": {
+        "abandoned": {
+          "description": "The stages and `maintain` runs it gave up on at the deadline, and a\nclaim that had not answered by then. Another call claims them when\ntheir lease ends.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errors": {
+          "description": "The pairs whose claim or stage ended in an error. Each error was\nlogged, and the other pairs still ran.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Of those, how many failed for the last time.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maintained": {
+          "description": "The `maintain` runs it made.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retried": {
+          "description": "Of those, how many failed and are due again after a backoff.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stages": {
+          "description": "The stages it ran to the end of an attempt.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "$ref": "#/components/schemas/QueueStopView",
+          "description": "Why the call returned."
+        },
+        "succeeded": {
+          "description": "Of those, how many committed.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "work_left": {
+          "description": "Whether work remains: a pair still had due work when the call\nreturned, or the call abandoned a stage or `errors` is not 0. It is\ntrue too when the call could not find out, as when its deadline\npassed. A stage waiting for a retry is not due, and is not counted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stages",
+        "succeeded",
+        "retried",
+        "failed",
+        "maintained",
+        "abandoned",
+        "errors",
+        "work_left",
+        "stopped"
+      ],
+      "type": "object"
+    }
+  }
 }

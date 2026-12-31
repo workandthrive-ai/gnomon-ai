@@ -17,6 +17,7 @@ from .api import (
     CitationsResponse,
     ContextFormat,
     ContextResponse,
+    ConversationFilterView,
     DirectionView,
     DueView,
     EraseEpisodeResponse,
@@ -170,8 +171,8 @@ class DatabaseError(GnomonError):
 
 class EpisodeIdReusedError(GnomonError):
     """
-    An Episode ID that exists with other content, Scope, Reference time
-    or Authority.
+    An Episode ID that exists with other content, Scope, Reference time,
+    Authority, Speaker, Conversation, evidence mark or person mark.
     """
 
     code = "episode_id_reused"
@@ -272,13 +273,13 @@ class Methods(ABC):
     def call_sync(self, operation: str, request: Mapping[str, object] | None = None) -> Json:
         """The sync form of `call`."""
 
-    async def add_episode(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, episode_id: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
+    async def add_episode(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, conversation: str | None = None, episode_id: str | None = None, evidence: bool | None = None, from_person: bool | None = None, speaker: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
         """Stores an Episode and runs the Pipeline's stages on it (ADR-0011)."""
-        return cast(AddEpisodeResponse, await self.call("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "episode_id": episode_id, "tenant": tenant, "wait": wait})))
+        return cast(AddEpisodeResponse, await self.call("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "conversation": conversation, "episode_id": episode_id, "evidence": evidence, "from_person": from_person, "speaker": speaker, "tenant": tenant, "wait": wait})))
 
-    def add_episode_sync(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, episode_id: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
+    def add_episode_sync(self, scope: str, content: str, reference_time: str, *, authority: int | None = None, background: list[str] | None = None, conversation: str | None = None, episode_id: str | None = None, evidence: bool | None = None, from_person: bool | None = None, speaker: str | None = None, tenant: str | None = None, wait: bool | None = None) -> AddEpisodeResponse:
         """The sync form of `add_episode`, for a plain script."""
-        return cast(AddEpisodeResponse, self.call_sync("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "episode_id": episode_id, "tenant": tenant, "wait": wait})))
+        return cast(AddEpisodeResponse, self.call_sync("add_episode", _body({"scope": scope, "content": content, "reference_time": reference_time, "authority": authority, "background": background, "conversation": conversation, "episode_id": episode_id, "evidence": evidence, "from_person": from_person, "speaker": speaker, "tenant": tenant, "wait": wait})))
 
     async def citations(self, version_id: str, *, cursor: str | None = None, limit: int | None = None, tenant: str | None = None) -> CitationsResponse:
         """Lists the Citations of a Version."""
@@ -433,16 +434,16 @@ class Methods(ABC):
         """The sync form of `run_queue`, for a plain script."""
         return cast(RunQueueResponse, self.call_sync("run_queue", _body({"deadline_ms": deadline_ms, "max_stages": max_stages, "tenant": tenant})))
 
-    async def search(self, *, depth: int | None = None, embedding: list[float] | None = None, known_at: str | None = None, limit: int | None = None, seeds: list[str] | None = None, tenant: str | None = None, text: str | None = None, valid_at: str | None = None, weights: SearchWeightsView | None = None) -> SearchResponse:
+    async def search(self, *, conversation: ConversationFilterView | None = None, depth: int | None = None, embedding: list[float] | None = None, episode_limit: int | None = None, known_at: str | None = None, limit: int | None = None, seeds: list[str] | None = None, tenant: str | None = None, text: str | None = None, valid_at: str | None = None, weights: SearchWeightsView | None = None) -> SearchResponse:
         """
         A Search by text, an embedding or both, As-of a valid-at and a known-at
         instant (ADR-0010).
         """
-        return cast(SearchResponse, await self.call("search", _body({"depth": depth, "embedding": embedding, "known_at": known_at, "limit": limit, "seeds": seeds, "tenant": tenant, "text": text, "valid_at": valid_at, "weights": weights})))
+        return cast(SearchResponse, await self.call("search", _body({"conversation": conversation, "depth": depth, "embedding": embedding, "episode_limit": episode_limit, "known_at": known_at, "limit": limit, "seeds": seeds, "tenant": tenant, "text": text, "valid_at": valid_at, "weights": weights})))
 
-    def search_sync(self, *, depth: int | None = None, embedding: list[float] | None = None, known_at: str | None = None, limit: int | None = None, seeds: list[str] | None = None, tenant: str | None = None, text: str | None = None, valid_at: str | None = None, weights: SearchWeightsView | None = None) -> SearchResponse:
+    def search_sync(self, *, conversation: ConversationFilterView | None = None, depth: int | None = None, embedding: list[float] | None = None, episode_limit: int | None = None, known_at: str | None = None, limit: int | None = None, seeds: list[str] | None = None, tenant: str | None = None, text: str | None = None, valid_at: str | None = None, weights: SearchWeightsView | None = None) -> SearchResponse:
         """The sync form of `search`, for a plain script."""
-        return cast(SearchResponse, self.call_sync("search", _body({"depth": depth, "embedding": embedding, "known_at": known_at, "limit": limit, "seeds": seeds, "tenant": tenant, "text": text, "valid_at": valid_at, "weights": weights})))
+        return cast(SearchResponse, self.call_sync("search", _body({"conversation": conversation, "depth": depth, "embedding": embedding, "episode_limit": episode_limit, "known_at": known_at, "limit": limit, "seeds": seeds, "tenant": tenant, "text": text, "valid_at": valid_at, "weights": weights})))
 
     async def traverse(self, node_id: str, *, cursor: str | None = None, direction: DirectionView | None = None, kinds: list[str] | None = None, known_at: str | None = None, limit: int | None = None, tenant: str | None = None, valid_at: str | None = None) -> TraverseResponse:
         """Traverses the Edges of a Node As-of a valid-at and a known-at instant."""

@@ -23,6 +23,10 @@
 //! - `add_episode` takes no `wait`: it returns at once when a worker will
 //!   run its stages, this process's worker or one elsewhere
 //!   (`server.worker.elsewhere`), and waits for them otherwise;
+//! - `add_episode` records a Note (ADR-0034): evidence, Authority -1, with
+//!   `agent` as its Speaker and no person mark. It takes no `authority`,
+//!   `speaker`, `evidence` or `from_person`, so nothing a model sends can
+//!   raise the rank of what it notes. It takes a `conversation`;
 //! - `context` returns only the text, because its reader is a model
 //!   (ADR-0016).
 //!
@@ -292,8 +296,12 @@ const CONTEXT_DESCRIPTION: &str = "Returns Context for a query, as text: the Nod
 
 const SEARCH_DESCRIPTION: &str = "Returns the Versions of Nodes and Edges, the Summaries and \
     the Communities that match a text, best first, with each one's ID, Scope and score but not \
-    its properties: read a Version's properties with `get_as_of`. It searches as of `valid_at` \
-    and `known_at`, each now when left out, and only what the signed-in caller may read.";
+    its properties: read a Version's properties with `get_as_of`. In a list of their own it \
+    returns the Episodes that match, what was said, each with its Speaker, Reference time, \
+    whether it is evidence and the passage of it that matched. With an embedder the text is \
+    embedded, so what is worded differently matches too. It searches as of \
+    `valid_at` and `known_at`, each now when left out, except that `valid_at` does not apply to \
+    an Episode, and only what the signed-in caller may read.";
 
 const GET_AS_OF_DESCRIPTION: &str = "Returns one Episode, Node or Edge as it stood at an As-of \
     read: an Episode with its content and Reference time, or the Version of a Node or an Edge \
@@ -313,9 +321,10 @@ const CITATIONS_DESCRIPTION: &str = "Returns the Citations of a Version of a Nod
     stated, and when it was recorded. Pass `next_cursor` back as `cursor` for the next page; it \
     is null on the last page.";
 
-const ADD_EPISODE_DESCRIPTION: &str = "Returns the ID of an Episode it records in a Scope, from \
+const ADD_EPISODE_DESCRIPTION: &str = "Returns the ID of a Note it records in a Scope, from \
     its content and Reference time, and how each Pipeline stage that derives Nodes and Edges \
-    from it stands. When a worker runs for the deployment, it returns at once with the stages \
+    from it stands. A Note is an Episode you record on your own judgment, to remember \
+    something; what people say outranks it. When a worker runs for the deployment, it returns at once with the stages \
     pending and the worker runs them; otherwise it waits for them. Sending an `episode_id` \
     again with the same values resumes that Episode's stages.";
 
@@ -336,6 +345,47 @@ const ERASE_EPISODE_DESCRIPTION: &str = "Returns what an Erasure of an Episode r
 /// left-out Tenant with the token's (`App::invoke`).
 const TENANT_DESCRIPTION: &str =
     "The Tenant, by ID. Left out, it is the Tenant of the signed-in caller's token.";
+
+/// The Speaker of a Note: the agent that records it (ADR-0034).
+const NOTE_SPEAKER: &str = "agent";
+
+/// The Authority of a Note, below the 0 of what people say (ADR-0034).
+const NOTE_AUTHORITY: i32 = -1;
+
+/// The arguments of the `add_episode` Operation that the tool does not take:
+/// the server sets them on every Note ([`note`]).
+const NOTE_ARGUMENTS: [&str; 4] = ["authority", "speaker", "evidence", "from_person"];
+
+/// What the tool's `episode_id` argument means over MCP, which takes fewer
+/// values than the Operation's.
+const EPISODE_ID_DESCRIPTION: &str = "The Note's ID, a UUID. Left out, the call makes one. The ID \
+    of a Note with the same content, Scope, Reference time and Conversation resumes at the first \
+    unfinished stage. The ID of any other Episode fails with the code `episode_id_reused`.";
+
+/// The body of the `add_episode` Operation for the tool's `arguments`: the
+/// Note they describe. An argument the tool does not take is refused.
+fn note(mut arguments: Value) -> Result<Value, ApiError> {
+    if arguments.get("wait").is_some() {
+        return Err(ApiError::InvalidRequest(
+            "`wait` is not an argument of the MCP tool: whether add_episode \
+             waits is the deployment's choice"
+                .into(),
+        ));
+    }
+    if let Some(argument) = NOTE_ARGUMENTS
+        .iter()
+        .find(|argument| arguments.get(argument).is_some())
+    {
+        return Err(ApiError::InvalidRequest(format!(
+            "`{argument}` is not an argument of the MCP tool: it records a Note of the agent's"
+        )));
+    }
+    arguments["authority"] = NOTE_AUTHORITY.into();
+    arguments["speaker"] = NOTE_SPEAKER.into();
+    arguments["evidence"] = true.into();
+    arguments["from_person"] = false.into();
+    Ok(arguments)
+}
 
 /// The text of the description an entry's exposure names.
 fn description(of: McpDescription) -> &'static str {
@@ -383,8 +433,17 @@ fn tool(name: &'static str, exposure: McpTool) -> Tool {
         "the input schema of {name}"
     );
     if let Some(Value::Object(properties)) = input.get_mut("properties") {
-        // The deployment decides whether `add_episode` waits.
-        properties.remove("wait");
+        // The deployment decides whether `add_episode` waits, and the server
+        // decides what kind of Episode a model records (ADR-0034).
+        if name == api::ADD_EPISODE {
+            properties.remove("wait");
+            for argument in NOTE_ARGUMENTS {
+                properties.remove(argument);
+            }
+            if let Some(Value::Object(id)) = properties.get_mut("episode_id") {
+                id.insert("description".into(), EPISODE_ID_DESCRIPTION.into());
+            }
+        }
         if let Some(Value::Object(tenant)) = properties.get_mut("tenant") {
             tenant.insert("description".into(), TENANT_DESCRIPTION.into());
         }
@@ -441,30 +500,19 @@ impl Tools {
     /// Whether a worker will run the stages of an Episode in `scope` and
     /// `tenant`, so `add_episode` need not wait: one runs in another
     /// process (`server.worker.elsewhere`), or this process runs its worker
-    /// and the worker claims the Scope. A worker that names no Tenant works
-    /// in the default Tenant, which in a single-tenant deployment is every
-    /// caller's; one that names a Tenant claims only that Tenant's stages.
+    /// and the worker claims the Scope
+    /// ([`WorkerConfig::claims`](gnomon::config::WorkerConfig::claims)).
     fn worker_claims(&self, tenant: Option<Uuid>, scope: &str) -> bool {
         let worker = &self.app.worker;
-        worker.elsewhere
-            || (self.worker
-                && worker.scopes.iter().any(|s| s == scope)
-                && worker.tenant.is_none_or(|t| Some(t) == tenant))
+        worker.elsewhere || (self.worker && worker.claims(tenant, scope))
     }
 
-    /// Whether an `add_episode` with these arguments runs its stages before
-    /// it returns. The tool takes no `wait` of its own (ADR-0019): a
+    /// Whether the `add_episode` of this body runs its stages before it
+    /// returns. The tool takes no `wait` of its own (ADR-0019): a
     /// model-driven client does not wait on stages a worker will run, and
     /// with no worker the call runs them.
-    fn waits(&self, arguments: &Value) -> Result<bool, ApiError> {
-        if arguments.get("wait").is_some() {
-            return Err(ApiError::InvalidRequest(
-                "`wait` is not an argument of the MCP tool: whether add_episode \
-                 waits is the deployment's choice"
-                    .into(),
-            ));
-        }
-        let request: api::AddEpisodeRequest = read(arguments.clone())?;
+    fn waits(&self, body: &Value) -> Result<bool, ApiError> {
+        let request: api::AddEpisodeRequest = read(body.clone())?;
         Ok(!self.worker_claims(request.tenant, &request.scope))
     }
 
@@ -501,8 +549,9 @@ impl Handler for ToolCall<'_> {
     }
 
     /// Runs the operation and returns its answer as structured content.
-    /// `context` returns only its text, and `add_episode` refuses `wait` and
-    /// decides it from the deployment (the module docs).
+    /// `context` returns only its text. `add_episode` records a Note, refuses
+    /// the arguments the tool does not take and decides `wait` from the
+    /// deployment (the module docs).
     async fn run(
         &self,
         app: &App,
@@ -517,12 +566,9 @@ impl Handler for ToolCall<'_> {
                 CallToolResult::success(vec![ContentBlock::text(text)])
             }
             api::ADD_EPISODE => {
-                let mut body = body;
-                body["wait"] = self
-                    .tools
-                    .waits(&body)
-                    .map_err(|error| self.operation.refused(caller, error))?
-                    .into();
+                let refused = |error| self.operation.refused(caller, error);
+                let mut body = note(body).map_err(refused)?;
+                body["wait"] = self.tools.waits(&body).map_err(refused)?.into();
                 structured(self.operation.run(&app.pipeline, caller, body).await?)
             }
             _ => structured(self.operation.run(&app.pipeline, caller, body).await?),

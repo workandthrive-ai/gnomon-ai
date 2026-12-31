@@ -75,10 +75,11 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("an Episode from {reference_time}"),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("an Episode from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()
@@ -347,10 +348,7 @@ async fn creating_a_reserved_edge_again_addresses_its_own_edge_among_others_of_a
     let shared_episode = user
         .record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new("shared"),
-            content: "an Episode in shared".into(),
-            reference_time: day(2),
-            authority: None,
+            ..NewEpisode::new(Scope::new("shared"), "an Episode in shared", day(2))
         })
         .await
         .unwrap();

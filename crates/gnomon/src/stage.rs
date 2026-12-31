@@ -174,6 +174,10 @@ pub enum StageWrite {
         episode: EpisodeId,
         /// The stage's name.
         stage: String,
+        /// Whether the record is in the arrival order of its Scope, which
+        /// [`Caller::claim_stage`](crate::Caller::claim_stage) keeps
+        /// (ADR-0060).
+        in_order: bool,
     },
     /// Finishes a record this caller claimed, by the id its claim returned,
     /// and adds the usage of the attempt. It fails with
@@ -199,6 +203,18 @@ impl StageWrite {
         StageWrite::Pending {
             episode,
             stage: stage.into(),
+            in_order: false,
+        }
+    }
+
+    /// As [`StageWrite::pending`], and the record is in the arrival order of
+    /// its Scope. The Pipeline writes the Extraction stage of an
+    /// `add_episode` that does not wait this way.
+    pub fn pending_in_order(episode: EpisodeId, stage: impl Into<String>) -> StageWrite {
+        StageWrite::Pending {
+            episode,
+            stage: stage.into(),
+            in_order: true,
         }
     }
 
@@ -254,12 +270,24 @@ pub enum MaintainOutcome {
     },
 }
 
+/// A Tenant and Scope with due work, as [`Store::due_pairs`](crate::Store::due_pairs)
+/// gives it. The Scope key can name a person, so do not log it (ADR-0051).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct DuePair {
+    /// The Tenant.
+    pub tenant: TenantId,
+    /// The Scope.
+    pub scope: Scope,
+}
+
 /// What a claim would take now in the caller's writable Scopes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct DueCount {
     /// Stage records that are pending, retry-due or running with an expired
-    /// lease.
+    /// lease. Of a Scope's records in arrival order it counts one at most, the
+    /// one a claim would take (ADR-0060).
     pub stages: u64,
     /// Scopes with a `maintain` request that is due and not leased.
     pub maintains: u64,

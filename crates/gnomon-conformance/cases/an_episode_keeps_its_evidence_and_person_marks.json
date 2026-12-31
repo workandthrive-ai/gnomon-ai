@@ -1,0 +1,150 @@
+{
+  "name": "an Episode keeps its evidence and person marks, and one that is not evidence has no stages",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[Ada] knows [Grace].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "evidence": false,
+        "from_person": true
+      },
+      "expect": {
+        "ok": {
+          "complete": true,
+          "stages": []
+        }
+      },
+      "save": {
+        "reply": "/episode_id"
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "${reply}"
+        }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "evidence": false,
+            "from_person": true
+          }
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "The office is in Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "authority": 7
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      },
+      "save": {
+        "document": "/episode_id"
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "${document}"
+        }
+      },
+      "expect": {
+        "ok": {
+          "episode": {
+            "authority": 7,
+            "evidence": true,
+            "from_person": false
+          }
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000051",
+        "evidence": false,
+        "from_person": true
+      },
+      "expect": {
+        "ok": {
+          "complete": true,
+          "stages": []
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000051",
+        "from_person": true
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000051",
+        "evidence": false
+      },
+      "expect": {
+        "error": "episode_id_reused"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I moved to Berlin.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000051",
+        "evidence": false,
+        "from_person": true
+      },
+      "expect": {
+        "ok": {
+          "episode_id": "0192e5a0-0000-7000-8000-000000000051",
+          "complete": true,
+          "stages": []
+        }
+      }
+    }
+  ]
+}

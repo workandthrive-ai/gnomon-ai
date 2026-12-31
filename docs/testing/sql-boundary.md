@@ -12,16 +12,18 @@
   `gnomon.require_writable_scope`, as the four Erasures do, and the gap reads ask
   `gnomon.require_visible_scope`. Both refuse a Scope that is not known to be among the caller's,
   as with a JSON `null` in the claim, as they refuse an absent one (ADR-0024). The write functions
-  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the four
+  are definers owned by `gnomon_writer`, and Kind registration, the merge-rule setter and the five
   search index trigger functions are owned by `gnomon_definer`. The four Erasures are definers owned by
-  `gnomon_eraser` (#83). The three roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
+  `gnomon_eraser` (#83). The function that finds due work is owned by `gnomon_scheduler`
+  (ADR-0060). The four roles are NOLOGIN and NOINHERIT, cannot bypass RLS, own no table
   and are members of no role, and no caller role belongs to any of them. `gnomon_definer` holds no
   write privilege on the Episodes, Versions, Citations, Contributions, statements, bound statements
-  or Episode Retractions. Every policy reads only the caller's Tenant and allowed Scopes, but two
-  kinds: the eraser's, which check the Tenant alone, and the search index trigger's on the BM25
-  counts of its own transaction. Every gnomon function sets a search path that starts with
-  `pg_catalog` and ends with `pg_temp`. `gnomon.search`, `search_full_text`, `search_vector` and
-  `resolve_full_text` set `jit = off` as well (#122, and #86 for `search_vector`), and the catalog
+  or Episode Retractions. Every policy reads only the caller's Tenant and allowed Scopes, but three
+  kinds: the eraser's, which check the Tenant alone, the search index trigger's on the BM25
+  counts of its own transaction, and the scheduler's two, which read every row of the stage records
+  and the `maintain` requests. Every gnomon function sets a search path that starts with
+  `pg_catalog` and ends with `pg_temp`. `gnomon.search`, `search_episodes`,
+  `search_episodes_full_text`, `search_episodes_vector`, `search_full_text`, `search_vector` and `resolve_full_text` set `jit = off` as well (#122, and #86 for `search_vector`), and the catalog
   test fails if one of them does not. Temporary domains a caller names like built-in types run
   nothing of the caller's as `gnomon_definer`, `gnomon_writer` or `gnomon_eraser`, through Kind
   registration, the merge-rule setter, recording an Episode, creating and writing a Node, which
@@ -108,11 +110,11 @@
   Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).
   `gnomon.delete_unused_vector`, `gnomon.apply_search_count_delta`,
-  `gnomon.record_search_count_delta` and `gnomon.index_changed_search_texts`, the four search index
-  trigger functions, one for each job, are definers owned by `gnomon_definer` that no role may
-  execute, so no caller attaches one to a table. The same test lists each trigger that calls a
-  function of `gnomon_definer`, with its table and the function of its job, and the caller roles
-  hold SELECT on the five tables and nothing else. The catalog test names the definer's two policies
+  `gnomon.record_search_count_delta`, `gnomon.index_changed_search_texts` and
+  `gnomon.index_episode_passages`, the five search index trigger functions, one for each job, are
+  definers owned by `gnomon_definer` that no role may execute, so no caller attaches one to a table.
+  The same test lists each trigger that calls a function of `gnomon_definer`, with its table and the
+  function of its job, and the caller roles hold SELECT on the seven tables and nothing else. The catalog test names the definer's two policies
   on the counts: it changes the counts only of a Scope whose changes its own transaction recorded,
   and records only its own transaction's changes, and every writer policy needs the Scope in both
   the allowed and the writable Scopes. The three commit-time cleanups that read their rows under the

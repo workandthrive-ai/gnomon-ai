@@ -68,7 +68,11 @@ impl ChatApi for Anthropic {
         body: &Value,
     ) -> Result<ModelReply, ModelError> {
         if !(200..300).contains(&status) {
-            return Err(status_error(status, [&body["error"]["type"]]));
+            // The spend cap has the type of a rate limit, and only the code in
+            // the details tells them apart.
+            let error = &body["error"];
+            let codes = [&error["type"], &error["details"]["error_code"]];
+            return Err(status_error(status, codes));
         }
         match body["stop_reason"].as_str() {
             Some("end_turn" | "stop_sequence") => {}

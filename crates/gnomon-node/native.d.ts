@@ -13,12 +13,13 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class Caller {
   /**
    * Runs `operation` with `request`, the body the HTTP route takes.
-   * Settles with `{ ok: <response> }` or `{ error: <code>, message,
+   * `options` is null or `{ deadline_ms }`, which `context`, `search` and
+   * an `add_episode` that does not wait take (ADR-0040). Settles with `{ ok: <response> }` or `{ error: <code>, message,
    * privateDetail }`, the public detail and the full text of the error:
    * napi-rs rejects an async call with a fixed `code`, so `index.js`
    * turns the second into a rejected `GnomonError`.
    */
-  call(operation: string, request: any): Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>
+  call(operation: string, request: any, options: any): Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>
 }
 
 /**
@@ -32,6 +33,12 @@ export declare class Client {
    * object.
    */
   constructor(config?: any | undefined | null, options?: ClientOptions | undefined | null)
+  /**
+   * Finds the Tenant and Scope pairs with due work and runs them in turn,
+   * within the bounds `request` names. It settles as a `Caller`'s `call`
+   * does.
+   */
+  runDue(request: any): Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>
   /**
    * A caller that runs each call as the user `claims` names, under
    * row-level security. `claims` are the verified claims of the user,

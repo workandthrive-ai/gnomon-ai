@@ -89,6 +89,7 @@ fn fast() -> Timing {
         lease_margin: Duration::from_secs(20),
         poll_interval: Duration::from_millis(20),
         max_attempts: 5,
+        retry_for: Duration::ZERO,
         conflict_reruns: 3,
         conflict_backoff: Duration::from_millis(5),
     }
@@ -656,11 +657,7 @@ async fn a_failed_attempt_is_recorded_without_usage_when_the_store_refuses_the_c
         if r.schema["properties"].get("mentions").is_some() {
             Ok(canned(r, used(Some("m1"), 100, 10, Some(0.5))))
         } else {
-            Err(ModelError::Status {
-                status: 400,
-                code: None,
-                retry_after: None,
-            })
+            Err(ModelError::CutOff)
         }
     });
 

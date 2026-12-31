@@ -349,6 +349,8 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
         "community_citation",
         "contribution",
         "episode_retraction",
+        "passage",
+        "passage_token",
         "retracted_version_episode",
         "stage_record",
         "stage_usage",
@@ -1582,10 +1584,7 @@ async fn a_node_an_edge_in_a_scope_the_caller_cannot_see_still_joins_stays_bare(
     let f = billing
         .record_episode(&NewEpisode {
             tenant: Some(w.tenant),
-            scope: Scope::new("billing"),
-            content: "billing's Episode".into(),
-            reference_time: at(2024, 1, 2),
-            authority: None,
+            ..NewEpisode::new(Scope::new("billing"), "billing's Episode", at(2024, 1, 2))
         })
         .await
         .unwrap();

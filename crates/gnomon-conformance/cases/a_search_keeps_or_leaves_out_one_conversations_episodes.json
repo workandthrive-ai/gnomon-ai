@@ -1,0 +1,83 @@
+{
+  "name": "a Conversation filter keeps only one Conversation's Episodes, or all but them",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel was said in this thread.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": { "ok": {} },
+      "save": { "here": "/episode_id" }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel was said in another one.",
+        "reference_time": "2026-03-02T09:00:00Z",
+        "speaker": "Priya",
+        "conversation": "thread-2",
+        "wait": false
+      },
+      "expect": { "ok": {} },
+      "save": { "there": "/episode_id" }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel was said outside any.",
+        "reference_time": "2026-03-03T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": { "ok": {} },
+      "save": { "loose": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel",
+        "conversation": { "type": "only", "conversation": "thread-1" }
+      },
+      "expect": { "ok": { "episodes": [{ "episode": "${here}" }] } }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel",
+        "conversation": { "type": "all_but", "conversation": "thread-1" }
+      },
+      "expect": { "ok": { "episodes": [{ "episode": "${loose}" }, { "episode": "${there}" }] } }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel",
+        "conversation": { "type": "only", "conversation": "thread-9" }
+      },
+      "expect": { "ok": { "episodes": [] } }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel",
+        "conversation": { "type": "only", "conversation": "thread-1", "also": "x" }
+      },
+      "expect": { "error": "invalid_request" }
+    }
+  ]
+}

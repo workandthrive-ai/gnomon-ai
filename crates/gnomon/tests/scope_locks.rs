@@ -319,6 +319,14 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             ),
         ),
         (
+            "store_passage_embedding",
+            None,
+            format!(
+                "select gnomon.store_passage_embedding('{t}', '{f}', 0, \
+                 array_fill(0.1::real, array[gnomon.embedding_dimension()]))"
+            ),
+        ),
+        (
             "store_sentence",
             None,
             format!("select gnomon.store_sentence('{t}', '{edge_version}', 'Acme is owned', 0)"),
@@ -454,10 +462,11 @@ async fn what_is_written_while_a_scope_is_erased_waits_and_lands_after_it() {
             let late = worker
                 .record_episode(&gnomon::NewEpisode {
                     tenant: Some(tenant),
-                    scope: Scope::new("billing"),
-                    content: "recorded during the Erasure".into(),
-                    reference_time: at(2024, 1, 2),
-                    authority: None,
+                    ..gnomon::NewEpisode::new(
+                        Scope::new("billing"),
+                        "recorded during the Erasure",
+                        at(2024, 1, 2),
+                    )
                 })
                 .await?;
             let (node, _) = worker

@@ -84,11 +84,12 @@ pub use node::{
 };
 pub use resolution::{FullTextNameMatch, Mention, ResolutionCandidate, VectorNameMatch};
 pub use search::{
-    BranchRank, SearchHit, SearchRequest, SearchResult, SearchWeights, SignalRank, Versioned,
+    BranchRank, ConversationFilter, EpisodeHit, Passage, SearchHit, SearchRequest, SearchResult,
+    SearchResults, SearchWeights, SignalRank, UnembeddedPassage, Versioned,
 };
 pub use stage::{
-    DueCount, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord, StageStatus,
-    StageUsage, StageWrite,
+    DueCount, DuePair, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord,
+    StageStatus, StageUsage, StageWrite,
 };
 pub use store::{Caller, Store};
 pub use summary::{
@@ -173,7 +174,8 @@ impl fmt::Display for TenantId {
 }
 
 /// An opaque key below the Tenant that partitions its graph. gnomon gives it
-/// no meaning of its own.
+/// no meaning of its own. It is 1 to 1,024 bytes, and a write to any other
+/// fails with [`Error::InvalidWrite`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scope(String);
 
@@ -190,6 +192,29 @@ impl Scope {
 }
 
 impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The key of the exchange an Episode was said in, such as a chat thread.
+/// gnomon gives it no meaning of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Conversation(String);
+
+impl Conversation {
+    /// The Conversation whose key is `key`.
+    pub fn new(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    /// The key.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Conversation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -227,6 +252,37 @@ pub struct NewEpisode {
     pub reference_time: Timestamp,
     /// The rank the consumer gives this Episode, if any.
     pub authority: Option<i32>,
+    /// Who said it, such as a person's display name, if the source has one.
+    pub speaker: Option<String>,
+    /// The exchange it was said in, if any.
+    pub conversation: Option<Conversation>,
+    /// Whether Versions may be derived from it. An agent's reply is not
+    /// evidence: gnomon keeps it and reads it as background, and the Store
+    /// refuses any Contribution, statement or Citation of it (ADR-0034).
+    pub evidence: bool,
+    /// Whether it is a person's own message (ADR-0043). Only the application
+    /// or its adapter sets it, never a model.
+    pub from_person: bool,
+}
+
+impl NewEpisode {
+    /// An Episode that is evidence and not marked as a person's own message,
+    /// with no Tenant, Authority, Speaker or Conversation. Set those with
+    /// struct update syntax, `..NewEpisode::new(...)`, so that a field added
+    /// later does not change the caller.
+    pub fn new(scope: Scope, content: impl Into<String>, reference_time: Timestamp) -> Self {
+        NewEpisode {
+            tenant: None,
+            scope,
+            content: content.into(),
+            reference_time,
+            authority: None,
+            speaker: None,
+            conversation: None,
+            evidence: true,
+            from_person: false,
+        }
+    }
 }
 
 /// A recorded Episode.
@@ -245,6 +301,15 @@ pub struct Episode {
     pub reference_time: Timestamp,
     /// The rank the consumer gave this Episode, if any.
     pub authority: Option<i32>,
+    /// Who said it, as the consumer recorded it, or `None`.
+    pub speaker: Option<String>,
+    /// The exchange it was said in, or `None`.
+    pub conversation: Option<Conversation>,
+    /// Whether Versions may be derived from it
+    /// ([`NewEpisode::evidence`]).
+    pub evidence: bool,
+    /// Whether it is a person's own message ([`NewEpisode::from_person`]).
+    pub from_person: bool,
     /// When gnomon recorded the Episode.
     pub recorded_at: Timestamp,
     /// Who recorded the Episode, as the deployment's `gnomon.user_id()`

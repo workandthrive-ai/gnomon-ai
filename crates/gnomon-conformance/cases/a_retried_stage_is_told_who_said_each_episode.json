@@ -1,0 +1,134 @@
+{
+  "name": "a retried stage is told who said each Episode",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{I} wrote about the delivery.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "conversation": "thread-1",
+        "speaker": "Priya"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "[I] will chase it, and it fails once.",
+        "reference_time": "2026-03-01T10:00:00Z",
+        "conversation": "thread-1",
+        "speaker": "Omar"
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Omar",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Priya",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "failed": 0,
+          "stopped": "empty",
+          "left_due": {
+            "stages": 0,
+            "maintains": 0
+          }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Omar",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Priya",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

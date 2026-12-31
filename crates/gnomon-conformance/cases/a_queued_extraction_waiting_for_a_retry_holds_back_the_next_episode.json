@@ -1,0 +1,101 @@
+{
+  "name": "a queued Extraction waiting for a retry holds back the next Episode of its Scope",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000104",
+        "content": "[Gil] reported a problem to [Hal], and it always fails.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000105",
+        "content": "[Ivy] reported a problem to [Jan].",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "run_queue",
+      "input": {
+        "tenant": "${tenant}"
+      },
+      "expect": {
+        "ok": {
+          "stages": 1,
+          "succeeded": 0,
+          "retried": 1,
+          "failed": 0,
+          "stopped": "empty",
+          "left_due": {
+            "stages": 0,
+            "maintains": 0
+          }
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Ivy",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "episode_id": "0192e5a0-0000-7000-8000-000000000105",
+        "content": "[Ivy] reported a problem to [Jan].",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": {
+        "ok": {
+          "complete": false,
+          "stages": [
+            {
+              "stage": "graph",
+              "status": "pending"
+            },
+            {
+              "stage": "sentences",
+              "status": "pending"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

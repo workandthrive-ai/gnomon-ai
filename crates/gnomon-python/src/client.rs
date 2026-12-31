@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gnomon::api::{self, ApiError, Surface};
 use gnomon::callback::{DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH};
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
-use gnomon::pipeline::{Callbacks, Pipeline, Roles};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, WorkerConfig, process_env};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles, Turns};
 use gnomon::{Scope, Store, TenantId};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::PyStaticExpr;
@@ -31,6 +31,9 @@ use crate::runtime;
 struct Inner {
     store: Store,
     pipeline: Pipeline,
+    /// Where `run_due`'s turn over the Tenants and Scopes has got to, kept
+    /// between calls.
+    turns: Turns,
     /// Whether a role is a Python function, whose coroutines a sync call
     /// needs an event loop for.
     callbacks: bool,
@@ -178,9 +181,50 @@ impl Client {
             inner: Arc::new(Inner {
                 store,
                 pipeline,
+                turns: Turns::new(WorkerConfig::default()),
                 callbacks: any_callback,
             }),
         })
+    }
+
+    /// Finds the Tenant and Scope pairs with due work and runs their stages,
+    /// in turn, until no pair is left, `deadline_ms` passes or `max_stages`
+    /// have run. It needs no list of Scopes, and acts on each pair as its
+    /// worker alone. Call it from your own schedule when you run no server,
+    /// and again while `work_left` is true. `tenant` restricts it to one
+    /// Tenant's work. A stage still running at the deadline is treated as
+    /// `run_queue` treats it.
+    #[pyo3(signature = (*, tenant = None, deadline_ms = None, max_stages = None))]
+    fn run_due<'py>(
+        &self,
+        py: Python<'py>,
+        tenant: Option<Text<'py>>,
+        deadline_ms: Option<Count<'py>>,
+        max_stages: Option<Count<'py>>,
+    ) -> PyResult<Awaitable<'py, hints::RunDueResponse>> {
+        let body = request(&[
+            ("tenant", tenant.as_ref().map(|a| &a.0)),
+            ("deadline_ms", deadline_ms.as_ref().map(|a| &a.0)),
+            ("max_stages", max_stages.as_ref().map(|a| &a.0)),
+        ])?;
+        start(py, run_due(self.inner.clone(), body)).map(Awaitable::new)
+    }
+
+    /// The sync form of `run_due`, for a plain script.
+    #[pyo3(signature = (*, tenant = None, deadline_ms = None, max_stages = None))]
+    fn run_due_sync<'py>(
+        &self,
+        py: Python<'py>,
+        tenant: Option<Text<'py>>,
+        deadline_ms: Option<Count<'py>>,
+        max_stages: Option<Count<'py>>,
+    ) -> PyResult<Response<hints::RunDueResponse>> {
+        let body = request(&[
+            ("tenant", tenant.as_ref().map(|a| &a.0)),
+            ("deadline_ms", deadline_ms.as_ref().map(|a| &a.0)),
+            ("max_stages", max_stages.as_ref().map(|a| &a.0)),
+        ])?;
+        finish(py, self.inner.callbacks, run_due(self.inner.clone(), body)).map(Response::new)
     }
 
     /// A caller that runs each call as the user `claims` names, under
@@ -251,6 +295,7 @@ async fn execute(
     who: Who,
     operation: &'static str,
     request: Value,
+    options: Value,
 ) -> Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims),
@@ -261,7 +306,12 @@ async fn execute(
         } => inner.store.as_worker(tenant, scope, user.as_deref()),
     }
     .on_surface(Surface::Python);
-    api::call(&inner.pipeline, &caller, operation, request).await
+    api::call_within(&inner.pipeline, caller, operation, request, options).await
+}
+
+/// Runs one bounded call over the pairs with due work.
+async fn run_due(inner: Arc<Inner>, request: Value) -> Result<Value, ApiError> {
+    api::run_due(&inner.pipeline, &inner.store, &inner.turns, request).await
 }
 
 /// A request body from the arguments a method was given. An argument left
@@ -279,21 +329,18 @@ fn request(fields: &[(&str, Option<&Bound<'_, PyAny>>)]) -> PyResult<Value> {
     Ok(Value::Object(body))
 }
 
-/// The awaitable of one operation. Dropping it, as cancelling the awaiting
+/// The awaitable of one call. Dropping it, as cancelling the awaiting
 /// task does, drops the Rust future, which stops its work.
-fn start<'py>(
-    py: Python<'py>,
-    caller: &Caller,
-    operation: &'static str,
-    request: Value,
-) -> PyResult<Bound<'py, PyAny>> {
-    let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
+fn start(
+    py: Python<'_>,
+    call: impl Future<Output = Result<Value, ApiError>> + Send + 'static,
+) -> PyResult<Bound<'_, PyAny>> {
     runtime::future_into_py(py, async move {
         call.await.map(Json).map_err(|e| to_py_err(&e))
     })
 }
 
-/// Runs one operation to its end on the binding's runtime, with the GIL
+/// Runs one call to its end on the binding's runtime, with the GIL
 /// released, for a plain script. It refuses to run in a thread that has a
 /// running event loop, because it would block the loop: use the async form
 /// there. When a role is a Python function, the call runs on an event loop
@@ -301,9 +348,8 @@ fn start<'py>(
 /// coroutines run.
 fn finish(
     py: Python<'_>,
-    caller: &Caller,
-    operation: &'static str,
-    request: Value,
+    callbacks: bool,
+    call: impl Future<Output = Result<Value, ApiError>> + Send + 'static,
 ) -> PyResult<Json> {
     if py
         .import("asyncio")?
@@ -314,8 +360,7 @@ fn finish(
             "a sync call would block the running event loop: await the async form instead",
         ));
     }
-    let call = execute(caller.inner.clone(), caller.who.clone(), operation, request);
-    if caller.inner.callbacks {
+    if callbacks {
         return runtime::run(py, async move {
             call.await.map(Json).map_err(|e| to_py_err(&e))
         });
@@ -340,40 +385,54 @@ macro_rules! operations {
         $method:ident, $sync:ident = $operation:path => $response:ident;
         required($($required:ident: $rty:ident),*);
         optional($($optional:ident: $oty:ident),*);
+        // What the call takes beside its request: `deadline_ms`.
+        $(@binding($($option:ident: $bty:ident),*);)?
     )*) => {
         #[pymethods]
         impl Caller {
             $(
                 $(#[doc = $doc])*
-                #[pyo3(signature = ($($required,)* *, $($optional = None),*))]
+                #[pyo3(signature = ($($required,)* *, $($optional = None,)* $($($option = None),*)?))]
                 #[allow(clippy::too_many_arguments)]
                 fn $method<'py>(
                     &self,
                     py: Python<'py>,
                     $($required: $rty<'py>,)*
                     $($optional: Option<$oty<'py>>,)*
+                    $($($option: Option<$bty<'py>>,)*)?
                 ) -> PyResult<Awaitable<'py, hints::$response>> {
                     let body = request(&[
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    start(py, self, $operation, body).map(Awaitable::new)
+                    let options = request(&[
+                        $($((stringify!($option), $option.as_ref().map(|a| &a.0)),)*)?
+                    ])?;
+                    let call =
+                        execute(self.inner.clone(), self.who.clone(), $operation, body, options);
+                    start(py, call).map(Awaitable::new)
                 }
 
                 #[doc = concat!("The sync form of `", stringify!($method), "`, for a plain script.")]
-                #[pyo3(signature = ($($required,)* *, $($optional = None),*))]
+                #[pyo3(signature = ($($required,)* *, $($optional = None,)* $($($option = None),*)?))]
                 #[allow(clippy::too_many_arguments)]
                 fn $sync<'py>(
                     &self,
                     py: Python<'py>,
                     $($required: $rty<'py>,)*
                     $($optional: Option<$oty<'py>>,)*
+                    $($($option: Option<$bty<'py>>,)*)?
                 ) -> PyResult<Response<hints::$response>> {
                     let body = request(&[
                         $((stringify!($required), Some(&$required.0)),)*
                         $((stringify!($optional), $optional.as_ref().map(|a| &a.0)),)*
                     ])?;
-                    finish(py, self, $operation, body).map(Response::new)
+                    let options = request(&[
+                        $($((stringify!($option), $option.as_ref().map(|a| &a.0)),)*)?
+                    ])?;
+                    let call =
+                        execute(self.inner.clone(), self.who.clone(), $operation, body, options);
+                    finish(py, self.inner.callbacks, call).map(Response::new)
                 }
             )*
         }
@@ -385,10 +444,20 @@ macro_rules! operations {
 operations! {
     /// Stores an Episode and runs its stages. `wait` defaults to true: the
     /// call returns when every stage has run. With `wait=False` it returns
-    /// once the Episode is stored and `run_queue` runs the stages.
+    /// once the Episode is stored and `run_queue` runs the stages. With
+    /// `evidence=False`, as for an agent's reply, nothing is derived from it.
+    /// Its one stage embeds its Passages, and it has none without an embedder.
+    /// `from_person` marks a person's own message.
+    ///
+    /// With `wait=False`, `deadline_ms` bounds the call: see `context`. The
+    /// Episode may or may not have been stored when it fails this way, so
+    /// pass `episode_id` and call again with it and the same values. Left out,
+    /// the call makes one and the error names it. A waiting call takes no
+    /// deadline.
     add_episode, add_episode_sync = api::ADD_EPISODE => AddEpisodeResponse;
     required(scope: Text, content: Text, reference_time: Text);
-    optional(tenant: Text, authority: Count, episode_id: Text, wait: Flag, background: Texts);
+    optional(tenant: Text, authority: Count, speaker: Text, conversation: Text, evidence: Flag, from_person: Flag, episode_id: Text, wait: Flag, background: Texts);
+    @binding(deadline_ms: Count);
 
     /// Repairs a Scope: fills the Sentences, embeddings, Node summaries and
     /// Communities that are missing or stale, as of `valid_at` (default now).
@@ -400,9 +469,14 @@ operations! {
     /// The rows the caller may read that answer `query`, within a token
     /// budget, as of a valid time and a known time, with the rows rendered as
     /// `text` for a model's context.
+    ///
+    /// A call still running after `deadline_ms` milliseconds (at most 120000)
+    /// ends with `UnavailableError` and frees its place in the pool. Left out,
+    /// it has no deadline of its own.
     context, context_sync = api::CONTEXT => ContextResponse;
     required(query: Text);
     optional(tenant: Text, valid_at: Text, known_at: Text, limit: Count, max_tokens: Count, center_nodes: Texts, include_citations: Flag, format: ContextFormat);
+    @binding(deadline_ms: Count);
 
     /// Runs queued stages until the queue is empty, `deadline_ms` passes or
     /// `max_stages` have run. Call it on a caller from `Client.as_worker`.
@@ -432,10 +506,16 @@ operations! {
     optional(tenant: Text, direction: Direction, kinds: Texts, valid_at: Text, known_at: Text, limit: Count, cursor: Text);
 
     /// Searches the graph by `text`, an `embedding`, or `seeds` and their
-    /// neighbourhood, with the signals weighted by `weights`.
+    /// neighbourhood, with the signals weighted by `weights`. The Episodes
+    /// come in a list of their own, at most `episode_limit` of them.
+    /// `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
+    /// With an embedder and no `embedding`, `text` is embedded first.
+    /// `deadline_ms` bounds the call as it does `context`, the embedder call
+    /// with it.
     search, search_sync = api::SEARCH => SearchResponse;
     required();
-    optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count);
+    optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count, episode_limit: Count, conversation: TextMap);
+    @binding(deadline_ms: Count);
 
     /// The Episodes a Node or Edge Version cites, a page at a time.
     citations, citations_sync = api::CITATIONS => CitationsResponse;

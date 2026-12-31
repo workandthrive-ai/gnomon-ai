@@ -14,6 +14,7 @@ const { test } = require('node:test')
 const vm = require('node:vm')
 const { Caller, Client, GnomonError, OPERATIONS, errorCodes, operations, schemaVersions, version } = require('gnomon-ai')
 const { FakeModel } = require('./fake-model.js')
+const { SlowDatabase } = require('./slow-database.js')
 
 const DATABASE_URL = process.env.GNOMON_TEST_NODE_DATABASE_URL
 
@@ -621,5 +622,95 @@ test('a stage abandoned at the deadline is finished by another worker after its 
       found.results.map((r) => r.hit.of),
       ['node'],
     )
+  })
+})
+
+// The deadline that context, search and a non-waiting addEpisode take
+// (#428, ADR-0040), against a database that stops answering.
+
+const EPISODE = {
+  scope: 'support',
+  content: 'Jo reported a billing problem.',
+  reference_time: '2026-03-01T09:00:00Z',
+}
+
+// A caller of a Tenant of its own, on a client with one connection that
+// reaches the database through a proxy.
+async function withSlowDatabase(body) {
+  const database = await new SlowDatabase(needsDatabase()).start()
+  try {
+    await withModel({}, async (model) => {
+      const config = { ...model.config(), pool: { max: 1 } }
+      const client = new Client(config, { databaseUrl: database.url, tls: 'plaintext' })
+      const tenant = crypto.randomUUID()
+      await body(client.asUser(claims(tenant, ['support'])), tenant, database)
+    })
+  } finally {
+    database.close()
+  }
+}
+
+for (const [method, request] of [
+  ['context', { query: 'billing' }],
+  ['search', { text: 'billing' }],
+  ['addEpisode', { ...EPISODE, wait: false }],
+]) {
+  test(`${method} ends at its deadline and frees its connection`, async () => {
+    await withSlowDatabase(async (caller, tenant, database) => {
+      const call = (options) => caller[method]({ ...request, tenant }, options)
+      await call({ deadline_ms: 20000 })
+
+      database.stall()
+      const started = Date.now()
+      await assert.rejects(call({ deadline_ms: 500 }), (e) => {
+        assert.equal(e.code, 'unavailable')
+        assert.match(e.message, /did not end within its deadline of 500ms/)
+        return true
+      })
+      const took = Date.now() - started
+      assert.ok(took >= 450 && took < 5000, `the call outlived its deadline: ${took} ms`)
+
+      // The pool keeps one connection, so this call runs only if the slot of
+      // the call that was dropped is free. That call's connection is closed,
+      // and this one opens another.
+      database.resume()
+      await call()
+      assert.equal(database.connections, 2)
+    })
+  })
+}
+
+test('a deadline passed during COMMIT names the Episode to call again with', async () => {
+  await withSlowDatabase(async (caller, tenant, database) => {
+    await caller.search({ tenant, text: 'billing' })
+
+    database.stallAtCommit()
+    const request = { ...EPISODE, tenant, wait: false }
+    const failed = await caller.addEpisode(request, { deadline_ms: 1000 }).then(
+      () => assert.fail('the COMMIT was answered'),
+      (e) => e,
+    )
+    assert.equal(failed.code, 'unavailable')
+    const [, episode_id] = /Episode ([0-9a-f-]{36}) may or may not have been stored/.exec(failed.message)
+
+    const target = { type: 'episode', id: episode_id }
+    const stored = (await caller.getAsOf({ tenant, target })).episode
+    assert.equal(stored.content, EPISODE.content, 'the COMMIT had reached the server')
+    const again = await caller.addEpisode({ ...request, episode_id })
+    assert.equal(again.episode_id, episode_id)
+    assert.deepEqual((await caller.getAsOf({ tenant, target })).episode, stored)
+  })
+})
+
+test('a deadline is refused where it does not apply', async () => {
+  await withSlowDatabase(async (caller, tenant, database) => {
+    const refused = (promise, message) =>
+      assert.rejects(promise, (e) => e.code === 'invalid_request' && message.test(e.message))
+    const options = { deadline_ms: 500 }
+    await refused(caller.addEpisode({ ...EPISODE, tenant }, options), /wait false/)
+    await refused(caller.maintain({ tenant, scope: 'support' }, options), /wait false/)
+    await refused(caller.search({ tenant }, { deadline_ms: 0 }), /at least 1/)
+    await refused(caller.search({ tenant }, { deadlineMs: 5 }), /deadlineMs/)
+    assert.equal(database.connections, 0)
   })
 })

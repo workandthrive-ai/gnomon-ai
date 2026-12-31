@@ -14,6 +14,12 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   with it. A finish of an erased Episode's claim is refused when an Episode is
   recorded again under the same id and claimed at the same attempt. A claim takes a pending record, a retry due now and a running record whose lease expired,
   and no retry due later, no running record under a live lease, and no succeeded or failed record.
+  Of a Scope's records in arrival order it takes only the running one or else the first unfinished
+  one (ADR-0060). A record past the retry limit a claim is given is marked failed and not taken.
+  `queue.rs` holds the tests of the order and of the limit. Finding due work (ADR-0060) reads the
+  unfinished records by their index, as a claim and a count do, and
+  `tests/sql_boundary/due_pairs.rs` holds it to the claim's rule over every two records a Scope can
+  hold, to the worker alone, and to the columns its owner role is granted.
   Eight Stores claiming twenty-four records at once never get the same record. A claim on its own
   connection skips the record another claimer holds under its lock and takes the next. Without SKIP
   LOCKED it waits for the lock, and once the holder commits a plain FOR UPDATE skips the record and

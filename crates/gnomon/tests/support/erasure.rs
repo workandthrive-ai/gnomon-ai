@@ -145,10 +145,12 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("{content} from {reference_time}"),
-                reference_time,
                 authority,
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("{content} from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()
@@ -365,10 +367,7 @@ impl World {
         self.worker_in(scope)
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(scope),
-                content: content.into(),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(Scope::new(scope), content, reference_time)
             })
             .await
             .unwrap()
@@ -888,17 +887,24 @@ pub struct Residue<'a> {
 
 /// Checks, past RLS, that no row of any gnomon table but those of `kept`
 /// holds one of `texts`, and that no full vector is left of one. Every table
-/// comes from the catalog.
+/// comes from the catalog. Where `kept` names `passage_token`, the BM25 counts
+/// of its words are kept too (ADR-0061).
 pub async fn assert_held_nowhere(admin: &Client, texts: &[&str], kept: &[&str]) {
     for table in gnomon_tables(admin).await {
         if kept.contains(&table.as_str()) {
             continue;
         }
+        let counted = if table == "search_token_frequency" && kept.contains(&"passage_token") {
+            "not x.passage and"
+        } else {
+            ""
+        };
         let n: i64 = admin
             .query_typed(
                 &format!(
                     "select count(*) from gnomon.{table} x
-                     where exists (select from unnest($1::text[]) s where strpos(x::text, s) > 0)"
+                     where {counted}
+                       exists (select from unnest($1::text[]) s where strpos(x::text, s) > 0)"
                 ),
                 &[(&texts, Type::TEXT_ARRAY)],
             )
@@ -1152,7 +1158,8 @@ async fn assert_search_texts_derived_anew(admin: &Client, residue: &Residue<'_>)
 /// Checks that the BM25 counts, read past RLS, are those the token rows give
 /// when counted again: each Scope's texts per word, and its texts and words,
 /// counted separately for each Tenant's Scope. The texts are Versions',
-/// Summaries' and Communities'. No committed transaction leaves a change to them behind.
+/// Summaries' and Communities', and, counted apart, Passages. No committed
+/// transaction leaves a change to them behind.
 pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
     let left: i64 = admin
         .query_typed("select count(*) from gnomon.search_count_delta", &[])
@@ -1163,7 +1170,7 @@ pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
     for (stored, recounted, what) in [
         (
             "select format('%s %s', tenant_id, scope), token, versions
-             from gnomon.search_token_frequency",
+             from gnomon.search_token_frequency where not passage",
             "select format('%s %s', tenant_id, scope), token, count(*)
              from gnomon.search_token
              group by tenant_id, scope, token",
@@ -1171,7 +1178,7 @@ pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
         ),
         (
             "select format('%s %s', tenant_id, scope), versions::text, words
-             from gnomon.search_scope_length",
+             from gnomon.search_scope_length where not passage",
             "select format('%s %s', tenant_id, scope), count(*)::text, sum(dl)::bigint
              from (select distinct tenant_id, scope, text_id, dl from gnomon.search_token) d
              group by tenant_id, scope",
@@ -1179,11 +1186,27 @@ pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
         ),
         (
             "select format('%s %s', tenant_id, scope), versions::text, words
-             from gnomon.search_scope_length",
+             from gnomon.search_scope_length where not passage",
             "select format('%s %s', tenant_id, scope), count(*)::text, sum(words)::bigint
              from gnomon.search_text where words > 0
              group by tenant_id, scope",
             "the Scope totals, from the search texts",
+        ),
+        (
+            "select format('%s %s', tenant_id, scope), token, versions
+             from gnomon.search_token_frequency where passage",
+            "select format('%s %s', tenant_id, scope), token, count(*)
+             from gnomon.passage_token
+             group by tenant_id, scope, token",
+            "the document frequencies of Passages",
+        ),
+        (
+            "select format('%s %s', tenant_id, scope), versions::text, words
+             from gnomon.search_scope_length where passage",
+            "select format('%s %s', tenant_id, scope), count(*)::text, sum(words)::bigint
+             from gnomon.passage where words > 0
+             group by tenant_id, scope",
+            "the Scope totals of Passages",
         ),
     ] {
         let read = |sql: &'static str| async move {

@@ -74,10 +74,11 @@ async fn run_caller(
         let id = caller
             .record_episode(&NewEpisode {
                 tenant: Some(me.tenant),
-                scope: Scope::new(&me.scope),
-                content: content.clone(),
-                reference_time: "2026-01-01T00:00:00Z".parse().unwrap(),
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(&me.scope),
+                    content.clone(),
+                    "2026-01-01T00:00:00Z".parse().unwrap(),
+                )
             })
             .await
             .map_err(|e| format!("caller {i} round {round}: record: {}", support::chain(&e)))?;

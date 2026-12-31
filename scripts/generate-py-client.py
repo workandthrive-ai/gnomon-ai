@@ -43,7 +43,8 @@ crates/gnomon-server/openapi.json. Do not edit it: run
 def types(temporary: Path) -> str:
     """The binding's TypedDicts, under this package's docstring."""
     written = temporary / "api.py"
-    subprocess.run([sys.executable, str(TYPES), str(INPUT), str(written)], check=True)
+    command = [sys.executable, str(TYPES), str(INPUT), str(written), "--routes-only"]
+    subprocess.run(command, check=True)
     text = written.read_text()
     body = text[text.index("from __future__") :]
     return f'"""The request and response types of every operation, as TypedDicts.\n\n{NOTE}\n"""\n\n{body}'

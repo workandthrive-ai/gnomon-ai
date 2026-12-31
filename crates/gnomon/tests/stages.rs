@@ -21,6 +21,7 @@ use gnomon::{
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at, values};
+use support::texts::{reads_of_call, vacuum_until_clean};
 use tokio::sync::Barrier;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -51,6 +52,23 @@ impl World {
             .write_stages(self.tenant, &[StageWrite::pending(episode, stage)])
             .await
             .unwrap();
+    }
+
+    async fn queued(&self, episode: gnomon::EpisodeId) {
+        self.caller()
+            .write_stages(
+                self.tenant,
+                &[StageWrite::pending_in_order(episode, "graph")],
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The Store of another worker, with a connection pool of its own.
+    async fn second_worker(&self) -> Store {
+        Store::connect(&self.db.login_url(), &support::connect_options())
+            .await
+            .unwrap()
     }
 
     async fn claim(
@@ -503,10 +521,11 @@ async fn every_call_that_stores_a_stages_output_commits_it_with_the_stage_record
                     let e = tx
                         .record_episode(&gnomon::NewEpisode {
                             tenant: Some(w.tenant),
-                            scope: Scope::new(support::erasure::SCOPE),
-                            content: what.clone(),
-                            reference_time: at(2024, 1, 1),
-                            authority: None,
+                            ..gnomon::NewEpisode::new(
+                                Scope::new(support::erasure::SCOPE),
+                                what.clone(),
+                                at(2024, 1, 1),
+                            )
                         })
                         .await
                         .unwrap();
@@ -1071,16 +1090,519 @@ async fn no_column_of_the_stage_tables_can_hold_model_output_or_episode_text() {
     tx.rollback().await.unwrap();
 }
 
+/// The Episode and stage a claim of `worker` took, or `None`.
+async fn claimed_by(
+    worker: &gnomon::Caller<'_>,
+    tenant: gnomon::TenantId,
+    episode: Option<gnomon::EpisodeId>,
+    lease: Duration,
+) -> Option<(gnomon::EpisodeId, String)> {
+    worker
+        .claim_stage(tenant, episode, lease)
+        .await
+        .unwrap()
+        .map(|c| (c.episode, c.stage))
+}
+
+#[tokio::test]
+async fn a_scope_in_arrival_order_runs_one_record_at_a_time_across_two_claimers() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    w.queued(first).await;
+    w.queued(second).await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    let claim = w.claim(None, HOUR).await.unwrap();
+    assert_eq!(claim.episode, first);
+    assert_eq!(claimed_by(&other, w.tenant, None, HOUR).await, None);
+    assert_eq!(claimed_by(&other, w.tenant, Some(second), HOUR).await, None);
+
+    w.caller()
+        .write_stages(
+            w.tenant,
+            &[StageWrite::finish(&claim, StageOutcome::Succeeded, vec![])],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        claimed_by(&other, w.tenant, None, HOUR).await,
+        Some((second, "graph".to_owned()))
+    );
+}
+
+/// Two claims can each see a different first record when one record commits
+/// between them, so the claim holds a lock of the Scope's queue (ADR-0060).
+#[tokio::test]
+async fn a_record_that_commits_late_is_not_claimed_beside_a_claim_that_holds_the_scopes_queue() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    let billing = w.episode_in("billing", at(2024, 1, 3), "billing").await;
+    w.worker_in("billing")
+        .write_stages(w.tenant, &[StageWrite::pending_in_order(billing, "graph")])
+        .await
+        .unwrap();
+
+    // The first record is written first and commits last.
+    let caller = w.caller();
+    let mut early = caller.transaction(w.tenant).await.unwrap();
+    early
+        .write_stages(&[StageWrite::pending_in_order(first, "graph")])
+        .await
+        .unwrap();
+    w.queued(second).await;
+    let mut claiming = caller.transaction(w.tenant).await.unwrap();
+    let claim = claiming.claim_stage(None, HOUR).await.unwrap().unwrap();
+    assert_eq!(claim.episode, second);
+    early.commit().await.unwrap();
+
+    assert_eq!(claimed_by(&other, w.tenant, None, HOUR).await, None);
+    assert_eq!(claimed_by(&other, w.tenant, Some(first), HOUR).await, None);
+    // The lock is of one Scope's queue, so another Scope's record is claimed.
+    assert_eq!(
+        claimed_by(&w.worker_in("billing"), w.tenant, None, HOUR).await,
+        Some((billing, "graph".to_owned()))
+    );
+    claiming.commit().await.unwrap();
+    assert_eq!(claimed_by(&other, w.tenant, None, HOUR).await, None);
+}
+
+/// Finishes `claim` as `outcome`.
+async fn finish(w: &World, claim: &StageRecord, outcome: StageOutcome) {
+    w.caller()
+        .write_stages(w.tenant, &[StageWrite::finish(claim, outcome, vec![])])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_record_waiting_for_a_retry_holds_back_its_scope_and_no_other() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    let billing = w.episode_in("billing", at(2024, 1, 3), "billing").await;
+    w.queued(first).await;
+    w.queued(second).await;
+    w.worker_in("billing")
+        .write_stages(w.tenant, &[StageWrite::pending_in_order(billing, "graph")])
+        .await
+        .unwrap();
+    let both = w.seeing(&[SCOPE, "billing"]);
+
+    let claim = w.claim(None, HOUR).await.unwrap();
+    assert_eq!(claim.episode, first);
+    finish(
+        &w,
+        &claim,
+        StageOutcome::Retry {
+            error: error("rate_limited", Some(429)),
+            after: HOUR,
+        },
+    )
+    .await;
+
+    // Another claimer, of both Scopes.
+    assert_eq!(claimed_by(&both, w.tenant, Some(second), HOUR).await, None);
+    assert_eq!(
+        claimed_by(&both, w.tenant, None, HOUR).await,
+        Some((billing, "graph".to_owned()))
+    );
+    assert_eq!(claimed_by(&both, w.tenant, None, HOUR).await, None);
+}
+
+#[tokio::test]
+async fn a_record_that_failed_for_good_holds_nothing_back() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    w.queued(first).await;
+    w.queued(second).await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    let claim = w.claim(None, HOUR).await.unwrap();
+    assert_eq!(claimed_by(&other, w.tenant, None, HOUR).await, None);
+    finish(
+        &w,
+        &claim,
+        StageOutcome::Failed {
+            error: error("refused", None),
+        },
+    )
+    .await;
+
+    assert_eq!(
+        claimed_by(&other, w.tenant, None, HOUR).await,
+        Some((second, "graph".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_lease_that_ended_gives_the_same_record_again_and_refuses_its_old_claim() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    w.queued(first).await;
+    w.queued(second).await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    let abandoned = w.claim(None, Duration::ZERO).await.unwrap();
+    assert_eq!(claimed_by(&other, w.tenant, Some(second), HOUR).await, None);
+    let again = other
+        .claim_stage(w.tenant, None, HOUR)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((again.episode, again.attempts), (first, 2));
+
+    let refused = w
+        .caller()
+        .write_stages(
+            w.tenant,
+            &[StageWrite::finish(
+                &abandoned,
+                StageOutcome::Succeeded,
+                vec![],
+            )],
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(Error::StageClaimLost(_))),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_running_record_is_first_even_when_an_earlier_one_commits_after_it_was_claimed() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    let caller = w.caller();
+    let mut early = caller.transaction(w.tenant).await.unwrap();
+    early
+        .write_stages(&[StageWrite::pending_in_order(first, "graph")])
+        .await
+        .unwrap();
+    w.queued(second).await;
+    // A lease of zero, so the record is claimable again at once.
+    let claim = w.claim(None, Duration::ZERO).await.unwrap();
+    assert_eq!(claim.episode, second);
+    early.commit().await.unwrap();
+
+    assert_eq!(claimed_by(&other, w.tenant, Some(first), HOUR).await, None);
+    let again = other
+        .claim_stage(w.tenant, None, HOUR)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.episode, second);
+    assert_eq!(claimed_by(&w.caller(), w.tenant, None, HOUR).await, None);
+    finish(&w, &again, StageOutcome::Succeeded).await;
+    assert_eq!(
+        claimed_by(&other, w.tenant, None, HOUR).await,
+        Some((first, "graph".to_owned())),
+        "the late record is next"
+    );
+}
+
+#[tokio::test]
+async fn records_of_one_creation_time_are_in_order_of_their_episode_ids() {
+    let w = World::new().await;
+    let lower = w.episode(at(2024, 1, 2), None).await;
+    let higher = w.episode(at(2024, 1, 1), None).await;
+    assert!(lower.0 < higher.0);
+    // One transaction, so one creation time.
+    w.caller()
+        .write_stages(
+            w.tenant,
+            &[
+                StageWrite::pending_in_order(higher, "graph"),
+                StageWrite::pending_in_order(lower, "graph"),
+            ],
+        )
+        .await
+        .unwrap();
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    assert_eq!(
+        claimed_by(&w.caller(), w.tenant, None, HOUR).await,
+        Some((lower, "graph".to_owned()))
+    );
+    assert_eq!(claimed_by(&other, w.tenant, None, HOUR).await, None);
+}
+
+#[tokio::test]
+async fn writing_a_record_again_keeps_its_place_and_its_mark() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    w.queued(first).await;
+    w.queued(second).await;
+    // A retry of the call that queued the first, and a waiting call that
+    // names the second, which writes its record outside the order.
+    w.queued(first).await;
+    w.pending(second, "graph").await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    assert_eq!(
+        claimed_by(&w.caller(), w.tenant, None, HOUR).await,
+        Some((first, "graph".to_owned()))
+    );
+    assert_eq!(claimed_by(&other, w.tenant, None, HOUR).await, None);
+    assert_eq!(claimed_by(&other, w.tenant, Some(second), HOUR).await, None);
+}
+
+/// A record outside the arrival order neither waits for the Scope's order
+/// nor for its queue's lock: a waiting call's stages, a Sentence stage and an
+/// embedding stage are such records (ADR-0060).
+#[tokio::test]
+async fn a_record_outside_the_order_is_claimed_beside_a_claim_that_holds_the_scopes_queue() {
+    let w = World::new().await;
+    let queued = w.episode(at(2024, 1, 1), None).await;
+    let waited = w.episode(at(2024, 1, 2), None).await;
+    w.queued(queued).await;
+    w.pending(waited, "graph").await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    let caller = w.caller();
+    let mut claiming = caller.transaction(w.tenant).await.unwrap();
+    let claim = claiming.claim_stage(None, HOUR).await.unwrap().unwrap();
+    assert_eq!(claim.episode, queued);
+    assert_eq!(
+        claimed_by(&other, w.tenant, None, HOUR).await,
+        Some((waited, "graph".to_owned()))
+    );
+    claiming.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pending_record_outside_the_order_holds_no_record_of_it_back() {
+    let w = World::new().await;
+    let earlier = w.episode(at(2024, 1, 1), None).await;
+    let queued = w.episode(at(2024, 1, 2), None).await;
+    w.pending(earlier, "sentences").await;
+    w.queued(queued).await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+
+    assert_eq!(
+        claimed_by(&w.caller(), w.tenant, None, HOUR).await,
+        Some((earlier, "sentences".to_owned()))
+    );
+    assert_eq!(
+        claimed_by(&other, w.tenant, None, HOUR).await,
+        Some((queued, "graph".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn the_count_of_due_work_is_what_claims_would_take() {
+    let w = World::new().await;
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    let waited = w.episode(at(2024, 1, 3), None).await;
+    w.queued(first).await;
+    w.queued(second).await;
+    w.pending(waited, "graph").await;
+    let store = w.second_worker().await;
+    let other = store.as_worker(w.tenant, Scope::new(SCOPE), None);
+    let due = async || other.count_due(w.tenant).await.unwrap().stages;
+
+    assert_eq!(due().await, 2, "the first in order and the one outside it");
+    w.claim(None, HOUR).await.unwrap();
+    assert_eq!(due().await, 1, "a running record holds the second back");
+}
+
+/// Finished records stay, one or more for every Episode, so a claim, a count
+/// and the search for due pairs read the unfinished ones by their index and no
+/// other.
+#[tokio::test]
+async fn a_claim_a_count_and_the_due_pairs_read_no_finished_record() {
+    const FINISHED: i64 = 5_000;
+    let w = World::new().await;
+    let mut admin = w.db.admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
+        .await
+        .unwrap();
+    tx.execute_typed(
+        "with e as (
+           insert into gnomon.episode (tenant_id, scope, id, content, reference_time)
+           select $1, $2, gnomon.uuid_v7(), 'an Episode', now() from generate_series(1, $3)
+           returning tenant_id, scope, id)
+         insert into gnomon.stage_record (tenant_id, scope, episode_id, stage, status, in_order)
+         select e.tenant_id, e.scope, e.id, 'graph', 'succeeded', true from e",
+        &[
+            (&w.tenant.0, Type::UUID),
+            (&SCOPE, Type::TEXT),
+            (&FINISHED, Type::INT8),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let first = w.episode(at(2024, 1, 1), None).await;
+    let second = w.episode(at(2024, 1, 2), None).await;
+    let waited = w.episode(at(2024, 1, 3), None).await;
+    w.queued(first).await;
+    w.queued(second).await;
+    w.pending(waited, "graph").await;
+    vacuum_until_clean(&w.db, "gnomon.stage_record").await;
+
+    for (what, call, expected) in [
+        (
+            "a claim",
+            "select count(*) from gnomon.claim_stage($1, null, interval '1 hour')",
+            1,
+        ),
+        (
+            "a claim of a named Episode",
+            "select count(*) from gnomon.claim_stage($1, $2, interval '1 hour')",
+            1,
+        ),
+        ("a count", "select stages from gnomon.count_due($1)", 2),
+        (
+            "the due pairs",
+            "select count(*) from gnomon.due_pairs()",
+            1,
+        ),
+    ] {
+        let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] = if call.contains("$2") {
+            &[(&w.tenant.0, Type::UUID), (&waited.0, Type::UUID)]
+        } else if call.contains("$1") {
+            &[(&w.tenant.0, Type::UUID)]
+        } else {
+            &[]
+        };
+        for (setting, r, found) in reads_of_call(&w, "gnomon.stage_record", call, params).await {
+            assert_eq!(found, expected, "{what} {setting}");
+            assert_eq!(r.sequential_scans, 0, "{what} {setting}: {r:?}");
+            assert!(
+                r.rows_fetched + r.index_entries < 100,
+                "{what} {setting}: {r:?}"
+            );
+        }
+    }
+}
+
+/// The advisory lock a claim of [`paused_claim`] waits for.
+const PAUSE: i64 = 680;
+
+/// A claim by another worker that stops after it has read the records and
+/// before it locks the one it chose, until the holder's transaction ends.
+/// A policy of the test's own does it: Postgres asks an update policy about a
+/// row as a statement that locks rows reads it.
+async fn paused_claim(w: &World) -> (Client, tokio::task::JoinHandle<Option<uuid::Uuid>>) {
+    w.db.admin()
+        .await
+        .batch_execute(&format!(
+            "create function public.pause_claim() returns boolean language plpgsql as $$
+               begin
+                 if current_setting('test.pause', true) = 'on' then
+                   perform pg_advisory_xact_lock({PAUSE});
+                 end if;
+                 return true;
+               end $$;
+             create policy pause_claim on gnomon.stage_record as restrictive
+               for update to gnomon_writer using (public.pause_claim())"
+        ))
+        .await
+        .unwrap();
+    let holder = w.db.admin().await;
+    holder
+        .batch_execute(&format!("begin; select pg_advisory_xact_lock({PAUSE})"))
+        .await
+        .unwrap();
+    let mut client = w.db.login().await;
+    let (tenant, claims) = (w.tenant, w.claims());
+    let claim = tokio::spawn(async move {
+        let tx = client.transaction().await.unwrap();
+        tx.batch_execute("set local role gnomon_worker; set local test.pause = 'on'")
+            .await
+            .unwrap();
+        tx.query_typed(
+            "select set_config('request.jwt.claims', $1, true)",
+            &[(&claims, Type::TEXT)],
+        )
+        .await
+        .unwrap();
+        let taken = tx
+            .query_typed(
+                "select episode_id from gnomon.claim_stage($1, null, interval '1 hour')",
+                &[(&tenant.0, Type::UUID)],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.get(0));
+        tx.commit().await.unwrap();
+        taken
+    });
+    let admin = w.db.admin().await;
+    for _ in 0..200 {
+        if waiting_on_a_lock(&admin, &w.db.name).await {
+            return (holder, claim);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the claim did not reach its row lock");
+}
+
+#[tokio::test]
+async fn a_record_finished_while_another_claim_is_choosing_it_is_not_claimed_again() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    w.queued(e).await;
+    // The lease has ended, so another claim may choose the record.
+    let abandoned = w.claim(None, Duration::ZERO).await.unwrap();
+    let (holder, other) = paused_claim(&w).await;
+
+    finish(&w, &abandoned, StageOutcome::Succeeded).await;
+    holder.batch_execute("commit").await.unwrap();
+
+    assert_eq!(other.await.unwrap(), None);
+    assert_eq!(w.stages(e).await[0].status, StageStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_record_claimed_while_another_claim_is_choosing_it_is_not_claimed_twice() {
+    let w = World::new().await;
+    let e = w.episode(at(2024, 1, 1), None).await;
+    w.pending(e, "graph").await;
+    w.claim(None, Duration::ZERO).await.unwrap();
+    let (holder, other) = paused_claim(&w).await;
+
+    let claim = w.claim(None, HOUR).await.unwrap();
+    assert_eq!((claim.episode, claim.attempts), (e, 2));
+    holder.batch_execute("commit").await.unwrap();
+
+    assert_eq!(other.await.unwrap(), None);
+    assert_eq!(w.stages(e).await[0].attempts, 2);
+}
+
 #[tokio::test]
 async fn a_claim_of_an_erased_episodes_stage_cannot_finish_the_stage_of_one_recorded_again() {
     let w = World::new().await;
     let id = gnomon::EpisodeId(uuid::Uuid::new_v4());
     let new = gnomon::NewEpisode {
         tenant: Some(w.tenant),
-        scope: Scope::new(SCOPE),
-        content: "an Episode under the client's own ID".into(),
-        reference_time: at(2024, 1, 1),
-        authority: None,
+        ..gnomon::NewEpisode::new(
+            Scope::new(SCOPE),
+            "an Episode under the client's own ID",
+            at(2024, 1, 1),
+        )
     };
     let claim_of_a_recording = async || {
         w.caller().record_episode_with_id(id, &new).await.unwrap();

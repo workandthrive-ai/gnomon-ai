@@ -53,10 +53,7 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: "an Episode".into(),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(Scope::new(SCOPE), "an Episode", reference_time)
             })
             .await
             .unwrap()

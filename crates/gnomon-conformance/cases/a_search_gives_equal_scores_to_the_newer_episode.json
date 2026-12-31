@@ -1,0 +1,127 @@
+{
+  "name": "Search gives Episodes of equal scores to the newer one",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel ships soon.",
+        "reference_time": "2026-03-02T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "middle": "/episode_id"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel ships soon.",
+        "reference_time": "2026-03-03T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "newest": "/episode_id"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel ships soon.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "oldest": "/episode_id"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel ships soon.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "oldest_recorded_later": "/episode_id"
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel"
+      },
+      "expect": {
+        "ok": {
+          "episodes": [
+            {
+              "episode": "${newest}",
+              "rank": 1
+            },
+            {
+              "episode": "${middle}",
+              "rank": 2
+            },
+            {
+              "episode": "${oldest_recorded_later}",
+              "rank": 3
+            },
+            {
+              "episode": "${oldest}",
+              "rank": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel",
+        "episode_limit": 2
+      },
+      "expect": {
+        "ok": {
+          "episodes": [
+            {
+              "episode": "${newest}"
+            },
+            {
+              "episode": "${middle}"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

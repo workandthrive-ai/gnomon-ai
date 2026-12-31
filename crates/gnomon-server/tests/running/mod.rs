@@ -29,6 +29,13 @@ impl ModelClient for Scripted {
     }
 }
 
+/// Every component but the worker.
+const NO_WORKER: Components = Components {
+    api: true,
+    mcp: true,
+    worker: false,
+};
+
 /// A running server and the issuer whose tokens it accepts.
 pub struct Running {
     pub base: String,
@@ -53,26 +60,30 @@ pub struct Reply {
 }
 
 impl Running {
-    /// A server on the database at `url`, with `components` on and a worker
-    /// that claims nothing.
+    /// A server on the database at `url`, with `components` on and no
+    /// worker.
     pub async fn start(url: &str, components: Components) -> Running {
+        let components = Components {
+            worker: false,
+            ..components
+        };
         Running::start_with(url, components, WorkerConfig::default()).await
     }
 
     /// A server whose worker, when it is on, claims what `worker` says.
     pub async fn start_with(url: &str, components: Components, worker: WorkerConfig) -> Running {
-        Running::launch(url, components, worker, McpConfig::default(), None).await
+        Running::launch(url, components, worker, McpConfig::default(), None, None).await
     }
 
-    /// A server with every component on that asks `limiter` before each call.
+    /// A server with no worker that asks `limiter` before each call.
     pub async fn start_with_limiter(url: &str, limiter: Arc<dyn RateLimiter>) -> Running {
         let (worker, mcp) = (WorkerConfig::default(), McpConfig::default());
-        Running::launch(url, Components::all(), worker, mcp, Some(limiter)).await
+        Running::launch(url, NO_WORKER, worker, mcp, Some(limiter), None).await
     }
 
-    /// A server with every component on and these MCP settings.
+    /// A server with no worker and these MCP settings.
     pub async fn start_with_mcp(url: &str, mcp: McpConfig) -> Running {
-        Running::launch(url, Components::all(), WorkerConfig::default(), mcp, None).await
+        Running::launch(url, NO_WORKER, WorkerConfig::default(), mcp, None, None).await
     }
 
     /// A server with `components` on, whose worker settings are `worker`
@@ -83,7 +94,19 @@ impl Running {
         worker: WorkerConfig,
         mcp: McpConfig,
     ) -> Running {
-        Running::launch(url, components, worker, mcp, None).await
+        Running::launch(url, components, worker, mcp, None, None).await
+    }
+
+    /// As [`start_configured`](Running::start_configured), with `embedder` as
+    /// the Pipeline's embedder when there is one.
+    pub async fn start_configured_with_embedder(
+        url: &str,
+        components: Components,
+        worker: WorkerConfig,
+        mcp: McpConfig,
+        embedder: Option<Arc<dyn Embedder>>,
+    ) -> Running {
+        Running::launch(url, components, worker, mcp, None, embedder).await
     }
 
     async fn launch(
@@ -92,6 +115,7 @@ impl Running {
         worker: WorkerConfig,
         mcp: McpConfig,
         limiter: Option<Arc<dyn RateLimiter>>,
+        embedder: Option<Arc<dyn Embedder>>,
     ) -> Running {
         let configure = move |app: App| {
             let app = app.with_worker(worker).with_mcp(mcp);
@@ -101,7 +125,8 @@ impl Running {
             }
         };
         let pending = std::future::pending();
-        Running::start_custom(url, components, Arc::new(Scripted), configure, pending).await
+        let model = Arc::new(Scripted);
+        Running::start_with_embedder(url, components, model, embedder, configure, pending).await
     }
 
     /// A server whose two model roles are `model`, whose App `configure`

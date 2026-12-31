@@ -2491,10 +2491,12 @@ async fn write_case(db: &TestDb, store: &Store, tenant: TenantId, case: &Case) -
             writer
                 .record_episode(&NewEpisode {
                     tenant: Some(tenant),
-                    scope: Scope::new(SCOPES[s.scope]),
-                    content: format!("Episode {i}: {s:?}"),
-                    reference_time: at(f64::from(s.reference_day)),
                     authority: Some(s.authority),
+                    ..NewEpisode::new(
+                        Scope::new(SCOPES[s.scope]),
+                        format!("Episode {i}: {s:?}"),
+                        at(f64::from(s.reference_day)),
+                    )
                 })
                 .await
                 .unwrap(),

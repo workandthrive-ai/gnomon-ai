@@ -1,0 +1,251 @@
+{
+  "name": "the background is the Episodes of a Conversation said just before, up to the limit",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Bruno} wrote.",
+        "reference_time": "2026-03-01T09:01:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Carla} wrote.",
+        "reference_time": "2026-03-01T09:02:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Dmitri} wrote.",
+        "reference_time": "2026-03-01T09:03:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Elena} wrote.",
+        "reference_time": "2026-03-01T09:04:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Farid} wrote.",
+        "reference_time": "2026-03-01T09:05:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "{Anna} wrote.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "conversation": "thread-1",
+        "wait": false
+      },
+      "expect": {
+        "ok": {
+          "complete": false
+        }
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Please do that today.",
+        "reference_time": "2026-03-01T10:00:00Z",
+        "conversation": "thread-1"
+      },
+      "expect": {
+        "ok": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Anna",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": []
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Bruno",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Carla",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Dmitri",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Elena",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Farid",
+        "weights": {
+          "neighbourhood": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "hit": {
+                "type": "version",
+                "of": "node"
+              },
+              "scope": "support"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

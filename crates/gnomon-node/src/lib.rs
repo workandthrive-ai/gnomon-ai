@@ -23,9 +23,9 @@ use gnomon::api::{self, ApiError, ErrorCode, Surface};
 use gnomon::callback::{
     Callback, CallbackError, CallbackFuture, DEFAULT_DEADLINE, DEFAULT_EMBED_BATCH,
 };
-use gnomon::config::{Config, DATABASE_URL_VARIABLE, process_env};
+use gnomon::config::{Config, DATABASE_URL_VARIABLE, WorkerConfig, process_env};
 use gnomon::model::RefusalWords;
-use gnomon::pipeline::{Callbacks, Pipeline, Roles};
+use gnomon::pipeline::{Callbacks, Pipeline, Roles, Turns};
 use gnomon::{Scope, Store, TenantId, Tls};
 use napi::bindgen_prelude::{Promise, block_on};
 use napi::threadsafe_function::ThreadsafeFunction;
@@ -195,6 +195,9 @@ fn callbacks(options: &mut ClientOptions) -> std::result::Result<Callbacks, Erro
 struct Inner {
     store: Store,
     pipeline: Pipeline,
+    /// Where `run_due`'s turn over the Tenants and Scopes has got to, kept
+    /// between calls.
+    turns: Turns,
 }
 
 /// The configuration, from a file path, an object or the environment alone,
@@ -276,8 +279,24 @@ impl Client {
         let store = block_on(Store::connect(&url, &connect))
             .map_err(|e| gnomon_error(&ApiError::Store(e)))?;
         Ok(Client {
-            inner: Arc::new(Inner { store, pipeline }),
+            inner: Arc::new(Inner {
+                store,
+                pipeline,
+                turns: Turns::new(WorkerConfig::default()),
+            }),
         })
+    }
+
+    /// Finds the Tenant and Scope pairs with due work and runs them in turn,
+    /// within the bounds `request` names. It settles as a `Caller`'s `call`
+    /// does.
+    #[napi(
+        ts_return_type = "Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>"
+    )]
+    pub async fn run_due(&self, request: Value) -> Result<Value> {
+        let inner = &self.inner;
+        let ran = api::run_due(&inner.pipeline, &inner.store, &inner.turns, request).await;
+        Ok(settled(ran))
     }
 
     /// A caller that runs each call as the user `claims` names, under
@@ -335,12 +354,25 @@ pub struct Caller {
     who: Who,
 }
 
+/// A call's outcome as `index.js` reads it.
+fn settled(outcome: std::result::Result<Value, ApiError>) -> Value {
+    match outcome {
+        Ok(body) => json!({ "ok": body }),
+        Err(e) => json!({
+            "error": e.code().as_str(),
+            "message": e.public_detail(),
+            "privateDetail": e.to_string(),
+        }),
+    }
+}
+
 /// Runs one operation on the Store and the Pipeline.
 async fn execute(
     inner: &Inner,
     who: &Who,
     operation: &str,
     request: Value,
+    options: Value,
 ) -> std::result::Result<Value, ApiError> {
     let caller = match who {
         Who::User(claims) => inner.store.as_user(claims.clone()),
@@ -355,28 +387,23 @@ async fn execute(
     .on_surface(Surface::Node);
     // A body the request type refuses, or an operation that does not
     // exist, is `invalid_request`, as the server answers it.
-    api::call(&inner.pipeline, &caller, operation, request).await
+    api::call_within(&inner.pipeline, caller, operation, request, options).await
 }
 
 #[napi]
 impl Caller {
     /// Runs `operation` with `request`, the body the HTTP route takes.
-    /// Settles with `{ ok: <response> }` or `{ error: <code>, message,
+    /// `options` is null or `{ deadline_ms }`, which `context`, `search` and
+    /// an `add_episode` that does not wait take (ADR-0040). Settles with `{ ok: <response> }` or `{ error: <code>, message,
     /// privateDetail }`, the public detail and the full text of the error:
     /// napi-rs rejects an async call with a fixed `code`, so `index.js`
     /// turns the second into a rejected `GnomonError`.
     #[napi(
         ts_return_type = "Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>"
     )]
-    pub async fn call(&self, operation: String, request: Value) -> Result<Value> {
-        let outcome = execute(&self.inner, &self.who, &operation, request).await;
-        Ok(match outcome {
-            Ok(body) => json!({ "ok": body }),
-            Err(e) => json!({
-                "error": e.code().as_str(),
-                "message": e.public_detail(),
-                "privateDetail": e.to_string(),
-            }),
-        })
+    pub async fn call(&self, operation: String, request: Value, options: Value) -> Result<Value> {
+        Ok(settled(
+            execute(&self.inner, &self.who, &operation, request, options).await,
+        ))
     }
 }

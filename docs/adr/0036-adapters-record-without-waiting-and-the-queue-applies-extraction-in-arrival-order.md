@@ -23,10 +23,10 @@ status: accepted
 
 ## The queue
 
-- Embedding an Episode's Passages is a stage of its own, run ahead of Extraction and outside the arrival order. An Episode that is not evidence has only this stage.
+- Embedding an Episode's Passages is a stage of its own, run ahead of Extraction and outside the arrival order. An attempt after its first has no priority over Extraction (ADR-0060). An Episode that is not evidence has only this stage.
 - A temporary failure, such as a provider outage or a rate limit, is retried for 24 hours, with waits growing to at most one hour. A failure that cannot succeed fails at once. A new Operation requeues failed stages, for any caller who may write the Scope, over HTTP and the bindings and not over MCP.
 - A write to a Scope schedules `maintain` for that Scope after a delay the deployment sets, one hour by default.
-- The worker finds due work through a Store function that only the worker role can call. It returns Tenant and Scope pairs and no content. The worker then processes each pair under row-level security, with claims for that pair alone. A configured Tenant and Scope list is an optional restriction. A scheduled `run_queue` in Node or Python can use the same function.
+- The worker finds due work through a Store function that only the worker role can call. It returns Tenant and Scope pairs and no content. The worker then processes each pair under row-level security, with claims for that pair alone. A configured Tenant and Scope list is an optional restriction. A scheduled `run_due` in Node or Python uses the same function.
 - The worker runs a configured number of stages at once and takes turns between Tenants.
 
 ## Considered options
@@ -42,7 +42,7 @@ status: accepted
 
 ## Consequences
 
-None of this is built yet. It amends ADR-0011.
+It amends ADR-0011. When this was recorded none of it was built. The arrival order, the Store function that finds due work and the server's worker that uses it are now built, as ADR-0060 records. So is the bindings' scheduled call, `run_due`: one bounded call on the client that finds the pairs itself. It is no Operation, so HTTP and MCP offer no call across Tenants. So are the words of an Episode, written in the transaction that stores it, and the stage that embeds its Passages (ADR-0061). Full-text Search finds the Episode by them on every Surface of `search` (ADR-0035).
 
 - A waiting `add_episode` runs its own stages and is outside the arrival order.
 - A requeued stage runs after later Episodes of its Scope, so the order promise does not cover it.

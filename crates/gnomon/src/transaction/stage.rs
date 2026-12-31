@@ -9,8 +9,8 @@ use tokio_postgres::types::Type;
 use super::Transaction;
 use super::columns::{ColumnSource, Columns, only_row};
 use crate::{
-    DueCount, EpisodeId, Error, MaintainClaim, MaintainOutcome, Scope, StageError, StageOutcome,
-    StageRecord, StageStatus, StageUsage, StageWrite, TenantId,
+    DueCount, DuePair, EpisodeId, Error, MaintainClaim, MaintainOutcome, Scope, StageError,
+    StageOutcome, StageRecord, StageStatus, StageUsage, StageWrite, TenantId,
 };
 
 /// Stage records (ADR-0011).
@@ -38,17 +38,34 @@ impl Transaction {
         episode: Option<EpisodeId>,
         lease: Duration,
     ) -> Result<Option<StageRecord>, Error> {
+        self.claim_stage_within(episode, lease, None, None).await
+    }
+
+    /// As [`claim_stage`](Self::claim_stage), and with a `limit` it marks a
+    /// record past it failed and goes on to the next (ADR-0060). It passes
+    /// over the records of the stage `skip`.
+    pub(crate) async fn claim_stage_within(
+        &mut self,
+        episode: Option<EpisodeId>,
+        lease: Duration,
+        limit: Option<RetryLimit>,
+        skip: Option<&str>,
+    ) -> Result<Option<StageRecord>, Error> {
         let call = self.call();
         let rows = self
             .query(
                 &format!(
-                    "select {} from gnomon.claim_stage($1, $2, $3 * interval '1 second')",
+                    "select {} from gnomon.claim_stage($1, $2, $3 * interval '1 second', \
+                     $4, $5 * interval '1 second', $6)",
                     STAGE_RECORD.join(", ")
                 ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&episode.map(|e| e.0), Type::UUID),
                     (&lease.as_secs_f64(), Type::FLOAT8),
+                    (&limit.map(|l| l.attempts), Type::INT4),
+                    (&limit.map(|l| l.span.as_secs_f64()), Type::FLOAT8),
+                    (&skip, Type::TEXT),
                 ],
             )
             .await?;
@@ -190,6 +207,26 @@ impl Transaction {
     }
 }
 
+/// When a stage that keeps failing is not claimed again: it has had
+/// `attempts`, and was queued `span` ago or longer (ADR-0060).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RetryLimit {
+    pub(crate) attempts: i32,
+    pub(crate) span: Duration,
+}
+
+impl RetryLimit {
+    /// Whether the attempt `claim` holds, which took `ran`, is the last one.
+    /// The time is counted to the end of the attempt, as `gnomon.claim_stage`
+    /// counts it. The claim's time is the record's `updated_at`, so the time
+    /// before the attempt is the database's.
+    pub(crate) fn passed_by(&self, claim: &StageRecord, ran: Duration) -> bool {
+        let queued = claim.updated_at.duration_since(claim.created_at);
+        let queued = u128::try_from(queued.as_nanos()).unwrap_or(0) + ran.as_nanos();
+        claim.attempts >= self.attempts && queued >= self.span.as_nanos()
+    }
+}
+
 /// The columns of a stage record, as `gnomon.claim_stage` and
 /// `gnomon.read_stage_records` return it, in the order [`stage_record`] reads
 /// them.
@@ -226,6 +263,21 @@ const MAINTAIN_CLAIM: [&str; 3] = ["scope", "attempts", "claim_id"];
 
 /// The columns of `gnomon.count_due`, in the order [`due_count`] reads them.
 const DUE_COUNT: [&str; 2] = ["stages", "maintains"];
+
+/// The statement of [`Store::due_pairs`](crate::Store::due_pairs).
+pub(crate) const DUE_PAIRS: &str = "select tenant_id, scope from gnomon.due_pairs()";
+
+/// The columns of [`DUE_PAIRS`], in the order [`due_pair`] reads them.
+const DUE_PAIR: [&str; 2] = ["tenant_id", "scope"];
+
+/// The pair of a row of [`DUE_PAIRS`].
+pub(crate) fn due_pair<R: ColumnSource>(row: &R) -> Result<DuePair, Error> {
+    let columns = Columns::new(row, 0, &DUE_PAIR, "gnomon.due_pairs");
+    Ok(DuePair {
+        tenant: TenantId(columns.get(0)?),
+        scope: Scope::new(columns.get::<String>(1)?),
+    })
+}
 
 /// A stage record from `columns`, a shape of [`STAGE_RECORD`], with no usage
 /// counts, which another function returns.
@@ -315,13 +367,18 @@ async fn read_stage_usage(
 async fn write_stage(tx: &Transaction, write: &StageWrite) -> Result<(), Error> {
     let tenant = tx.tenant;
     match write {
-        StageWrite::Pending { episode, stage } => {
+        StageWrite::Pending {
+            episode,
+            stage,
+            in_order,
+        } => {
             tx.query(
-                "select gnomon.stage_pending($1, $2, $3)",
+                "select gnomon.stage_pending($1, $2, $3, $4)",
                 &[
                     (&tenant.0, Type::UUID),
                     (&episode.0, Type::UUID),
                     (stage, Type::TEXT),
+                    (in_order, Type::BOOL),
                 ],
             )
             .await?;
@@ -547,6 +604,24 @@ mod tests {
             &[],
             decode,
         );
+    }
+
+    #[test]
+    fn a_due_pair_decodes_and_refuses_a_row_that_does_not_match() {
+        let tenant = uuid::Uuid::from_u128(7);
+        let row = FakeRow::default()
+            .with(&tenant, Type::UUID)
+            .with(&"people", Type::TEXT);
+        let decode = |row: &FakeRow| due_pair(row);
+
+        assert_eq!(
+            decode(&row).unwrap(),
+            DuePair {
+                tenant: TenantId(tenant),
+                scope: Scope::new("people"),
+            }
+        );
+        assert_refuses(&row, "gnomon.due_pairs", &DUE_PAIR, &[], &[], decode);
     }
 
     #[test]

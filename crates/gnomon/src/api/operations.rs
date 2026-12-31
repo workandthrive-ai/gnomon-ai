@@ -325,7 +325,7 @@ pub static REGISTRY: &[Operation] = &[
             output_schema: true,
             erasure_gated: false
         },
-        store search(SearchRequest) -> SearchResponse
+        pipeline search(SearchRequest) -> SearchResponse
     ),
     operation!(
         CITATIONS, Api, Bounded, {

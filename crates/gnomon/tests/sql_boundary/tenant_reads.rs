@@ -46,6 +46,10 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select r.* from pg_catalog.unnest($5) e(id), gnomon.read_episode($1, e.id) r",
         ),
         (
+            "read_background",
+            "select r.* from pg_catalog.unnest($5) e(id), gnomon.read_background($1, e.id, 5) r",
+        ),
+        (
             "read_node",
             "select r.* from pg_catalog.unnest($3) n(id),
                              gnomon.read_node($1, n.id, '2024-06-01', null) r",
@@ -138,6 +142,18 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select * from gnomon.search_full_text($1, 'engine', '2024-06-01', null, 10)",
         ),
         (
+            "search_episodes",
+            "select * from gnomon.search_episodes($1, 'engines', $2, null, null, null, 1, 1, 10)",
+        ),
+        (
+            "search_episodes_full_text",
+            "select * from gnomon.search_episodes_full_text($1, 'engines', null, null, null, 1, 10)",
+        ),
+        (
+            "search_episodes_vector",
+            "select * from gnomon.search_episodes_vector($1, $2, null, null, null, 10)",
+        ),
+        (
             "search_vector",
             "select * from gnomon.search_vector($1, $2, '2024-06-01', null, 10)",
         ),
@@ -187,6 +203,12 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select g.* from pg_catalog.unnest($5) e(id),
                              gnomon.list_episode_gaps($1, 'support', e.id, 100) g",
         ),
+        // An Episode's Passages that have no vector.
+        (
+            "passages_without_embedding",
+            "select p.* from pg_catalog.unnest($5) e(id),
+                             gnomon.passages_without_embedding($1, e.id) p",
+        ),
         (
             "read_gap_failures",
             "select * from gnomon.read_gap_failures($1, 'support')",
@@ -198,7 +220,8 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
 /// `product` Nodes, whose Kind marks `tagline` and ranks its merge, each
 /// named with the word "engine", a Correction of the first, an Edge each
 /// way between them, a Summary of the first and a Community of both, all
-/// cited by one Episode, which has stage records. Every text of the Nodes has `embedding`. The Edges'
+/// cited by one Episode, which has stage records and follows another in its
+/// Conversation. Every text of the Nodes has `embedding`. The Edges'
 /// Versions have no Sentence, so they are gaps, and one has a failure
 /// recorded.
 struct Readable {
@@ -230,13 +253,34 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
         .set_merge_rule(t, "product", gnomon::MergeRule::LatestWins)
         .await
         .unwrap();
+    let conversation = Some(gnomon::Conversation::new("engines"));
+    let embedded = caller
+        .record_episode(&NewEpisode {
+            tenant: Some(t),
+            conversation: conversation.clone(),
+            ..NewEpisode::new(
+                scope.clone(),
+                "which engines",
+                "2023-12-31T00:00:00Z".parse().unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    // A vector for the vector branch of Episode Search to find. The other
+    // Episode's Passage stays a gap, for the reads of those.
+    caller
+        .store_passage_embedding(t, embedded, 0, embedding)
+        .await
+        .unwrap();
     let episode = caller
         .record_episode(&NewEpisode {
             tenant: Some(t),
-            scope: scope.clone(),
-            content: "two engines".into(),
-            reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-            authority: None,
+            conversation,
+            ..NewEpisode::new(
+                scope.clone(),
+                "two engines",
+                "2024-01-01T00:00:00Z".parse().unwrap(),
+            )
         })
         .await
         .unwrap();

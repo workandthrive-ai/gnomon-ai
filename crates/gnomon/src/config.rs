@@ -52,6 +52,8 @@
 //! listen = "0.0.0.0:8080"
 //!
 //! [server.worker]
+//! concurrent_stages = 8
+//! # Optional. Without it the worker claims every Scope with due work.
 //! scopes = ["support"]
 //! ```
 //!
@@ -601,21 +603,36 @@ impl DatabaseTls {
     }
 }
 
-/// What the server's queue worker claims. It runs one polling loop for each
-/// Scope, as `as_worker(tenant, scope)` (ADR-0011). With no Scopes it claims
-/// nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// What the server's queue worker claims, and how much at once (ADR-0036,
+/// ADR-0060).
+///
+/// The worker finds the Tenant and Scope pairs with due work itself
+/// ([`Store::due_pairs`](crate::Store::due_pairs)), and works each as
+/// `as_worker(tenant, scope)` (ADR-0011). `tenant` and `scopes` restrict it,
+/// each on its own:
+///
+/// - neither: every Scope of every Tenant;
+/// - `scopes` alone: those Scope keys in every Tenant, which in a
+///   single-tenant deployment is those Scopes of the default Tenant;
+/// - `tenant` alone: every Scope of that Tenant;
+/// - both: those Scopes of that Tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "input: the deployment's configuration, which a consumer may build"
 )]
 pub struct WorkerConfig {
-    /// The Tenant to work in. Left out, it is the default Tenant of a
-    /// single-tenant deployment.
+    /// The one Tenant to work in. Left out, the worker is not restricted to a
+    /// Tenant.
     pub tenant: Option<uuid::Uuid>,
-    /// The Scopes the worker claims work in.
+    /// The only Scopes to claim work in. Empty, the worker is not restricted
+    /// to any.
     pub scopes: Vec<String>,
+    /// The most stages and `maintain` runs the worker runs at once. A free
+    /// place goes to the Tenants in turn, and within a Tenant to its Scopes in
+    /// turn. It defaults to 4.
+    pub concurrent_stages: std::num::NonZeroUsize,
     /// Whether a worker runs in another process, such as a worker-only
     /// replica, and claims the Scopes this replica's callers write. An
     /// API-only replica (`gnomon serve --no-worker`) sets it, so MCP's
@@ -624,6 +641,32 @@ pub struct WorkerConfig {
     /// Episode's Scope (ADR-0019). Off, the default, MCP's `add_episode`
     /// waits for the stages unless this replica's own worker claims them.
     pub elsewhere: bool,
+}
+
+/// [`WorkerConfig::concurrent_stages`] when the configuration sets none. It
+/// leaves most of the pool's default 10 connections to requests.
+const DEFAULT_CONCURRENT_STAGES: std::num::NonZeroUsize =
+    std::num::NonZeroUsize::new(4).expect("4 is not zero");
+
+impl Default for WorkerConfig {
+    fn default() -> WorkerConfig {
+        WorkerConfig {
+            tenant: None,
+            scopes: Vec::new(),
+            concurrent_stages: DEFAULT_CONCURRENT_STAGES,
+            elsewhere: false,
+        }
+    }
+}
+
+impl WorkerConfig {
+    /// Whether this worker claims the work of `scope` in `tenant`. A `tenant`
+    /// of `None` is a caller that names no Tenant, which only an unrestricted
+    /// Tenant allows.
+    pub fn claims(&self, tenant: Option<uuid::Uuid>, scope: &str) -> bool {
+        self.tenant.is_none_or(|only| Some(only) == tenant)
+            && (self.scopes.is_empty() || self.scopes.iter().any(|s| s == scope))
+    }
 }
 
 /// The Pipeline's settings.
@@ -637,8 +680,9 @@ pub struct PipelineConfig {
     /// One string appended to the prompt of each stage, to add rules without
     /// replacing the Pipeline's prompts.
     pub instructions: Option<String>,
-    /// The most earlier Episodes one `add_episode` call may pass as
-    /// background.
+    /// The most earlier Episodes the model reads as background: those of the
+    /// Episode's Conversation, or those one `add_episode` call passes for an
+    /// Episode with none.
     pub max_background_episodes: usize,
     /// Whether the Pipeline may write a Retraction because the model labelled
     /// a current Edge `retracted_by_source`. A deployment with sources it does

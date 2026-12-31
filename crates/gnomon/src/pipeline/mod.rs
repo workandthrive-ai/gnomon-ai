@@ -16,8 +16,11 @@
 //! Contradiction between Edges: the rules are in the module doc of
 //! `contradict.rs` (#33).
 //!
-//! Stages so far: `graph`, which extracts mentions, resolves each to an
-//! existing Node or a new one, extracts Edges and writes them. Then
+//! Stages so far: `passage_embeddings`, which stores a vector for each Passage
+//! of the Episode, evidence or not, when the Pipeline has an embedder
+//! (ADR-0061). An Episode that is evidence goes on to `graph`, which extracts
+//! mentions, resolves each to an existing Node or a new one, extracts Edges
+//! and writes them. Then
 //! `sentences`, which writes the Sentence of each Edge Version that has
 //! none, from the Version as the Store holds it (ADR-0013). Then
 //! `embeddings`, which stores a vector for each text of the Scope that has
@@ -39,8 +42,10 @@ mod repeats;
 mod rerun;
 mod resolve;
 mod roles;
+mod search;
 mod sentences;
 mod summaries;
+mod turns;
 mod usage;
 pub mod valid_time;
 
@@ -60,10 +65,12 @@ pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
 pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, WorkerSettings};
 pub use resolve::ResolutionSettings;
 pub use roles::{Callbacks, Roles};
+pub use search::Searched;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
+pub use turns::{DueReport, Slot, Turns};
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
@@ -71,9 +78,10 @@ use crate::config::PipelineConfig;
 use crate::embed::Embedder;
 use crate::model::{AttemptBudget, Models, deadline, for_tenant};
 use crate::rerank::Reranker;
+use crate::transaction::RetryLimit;
 use crate::{
-    Caller, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError, StageOutcome,
-    StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
+    Caller, Conversation, EdgeId, Episode, EpisodeId, Error, NewEpisode, NodeId, Scope, StageError,
+    StageOutcome, StageRecord, StageStatus, StageWrite, TenantId, VersionId, WriteStatus,
 };
 
 /// The name of the stage that extracts and writes the graph.
@@ -85,6 +93,12 @@ pub const SENTENCE_STAGE: &str = "sentences";
 /// The name of the stage that stores embeddings. The Pipeline has it only
 /// when it has an embedder.
 pub const EMBEDDING_STAGE: &str = "embeddings";
+
+/// The name of the stage that embeds an Episode's Passages (ADR-0061). The
+/// Pipeline has it only when it has an embedder, for every Episode, evidence
+/// or not. It runs outside the arrival order, and its first attempt before any
+/// other stage.
+pub const PASSAGE_EMBEDDING_STAGE: &str = "passage_embeddings";
 
 /// A stage of the Pipeline, in the order an Episode passes through them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,8 +184,17 @@ pub struct Timing {
     pub lease_margin: Duration,
     /// How often a call that waits for another call's stage looks again.
     pub poll_interval: Duration,
-    /// The attempts a stage gets before its record stays failed.
+    /// The attempts a stage gets, at the least, before a temporary failure
+    /// leaves its record failed. A failure that cannot succeed leaves it
+    /// failed at once.
     pub max_attempts: i32,
+    /// How long after it was queued a stage is still retried, however many
+    /// attempts it has had. Its record stays failed once both this has passed
+    /// and it has had [`max_attempts`](Self::max_attempts). A retry set before
+    /// it passed still runs, even when it falls due later. An attempt of a
+    /// waiting call leaves no wait before the next, so the count alone could
+    /// be used up in minutes.
+    pub retry_for: Duration,
     /// How often a stage's Store transaction runs again after a conflict. The
     /// Sentence stage, the Summary and Community refreshes and `maintain` read
     /// and call the model again at most as often, after the Store refuses a
@@ -188,7 +211,10 @@ impl Default for Timing {
             stage_deadline: Duration::from_secs(300),
             lease_margin: Duration::from_secs(60),
             poll_interval: Duration::from_millis(500),
-            max_attempts: 5,
+            // With the default waits of `QueueSettings`, 33 of them add up
+            // to 24 hours and 25 minutes (ADR-0036).
+            max_attempts: 34,
+            retry_for: Duration::from_secs(24 * 60 * 60),
             conflict_reruns: 3,
             conflict_backoff: Duration::from_millis(100),
         }
@@ -198,6 +224,13 @@ impl Default for Timing {
 impl Timing {
     fn lease(&self) -> Duration {
         self.stage_deadline + self.lease_margin
+    }
+
+    fn retry_limit(&self) -> RetryLimit {
+        RetryLimit {
+            attempts: self.max_attempts,
+            span: self.retry_for,
+        }
     }
 }
 
@@ -342,17 +375,38 @@ pub struct AddEpisode {
     pub reference_time: Timestamp,
     /// The rank the consumer gives this Episode, if any.
     pub authority: Option<i32>,
+    /// As [`NewEpisode::speaker`](crate::NewEpisode::speaker).
+    pub speaker: Option<String>,
+    /// As [`NewEpisode::conversation`](crate::NewEpisode::conversation).
+    pub conversation: Option<Conversation>,
+    /// As [`NewEpisode::evidence`](crate::NewEpisode::evidence). One that is
+    /// not evidence gets no Extraction, so its one stage embeds its
+    /// Passages, and it has none without an embedder.
+    pub evidence: bool,
+    /// As [`NewEpisode::from_person`](crate::NewEpisode::from_person).
+    pub from_person: bool,
     /// `false` stores the Episode and returns its ID without running the
-    /// stages.
+    /// stages. The queue then runs its Extraction in the Scope's arrival
+    /// order (ADR-0060).
     pub wait: bool,
     /// Earlier Episodes the model reads as background, to understand "she"
     /// and "the project". They are read-only: nothing the call writes cites
     /// them. At most [`PipelineConfig::max_background_episodes`].
+    ///
+    /// The list is for an Episode with no
+    /// [`conversation`](AddEpisode::conversation). One with a Conversation gets
+    /// the Episodes just before it in that Conversation and its Scope, of those
+    /// recorded by then, and a call that passes both is refused with
+    /// [`PipelineError::BackgroundWithConversation`] (ADR-0034). This call alone
+    /// reads the list: no stage record holds it, so a stage the queue runs reads
+    /// none.
     pub background: Vec<EpisodeId>,
 }
 
 impl AddEpisode {
-    /// A call that waits for its stages, with no ID, Tenant or Authority.
+    /// A call that waits for its stages, of an Episode that is evidence and
+    /// not marked as a person's own message, with no ID, Tenant, Authority,
+    /// Speaker or Conversation.
     pub fn new(scope: Scope, content: impl Into<String>, reference_time: Timestamp) -> Self {
         AddEpisode {
             tenant: None,
@@ -361,6 +415,10 @@ impl AddEpisode {
             content: content.into(),
             reference_time,
             authority: None,
+            speaker: None,
+            conversation: None,
+            evidence: true,
+            from_person: false,
             wait: true,
             background: Vec::new(),
         }
@@ -379,7 +437,9 @@ pub struct GraphWrite {
     pub nodes: Vec<(NodeId, WriteStatus)>,
     /// Each Edge written to, and whether its Versions changed.
     pub edges: Vec<(EdgeId, WriteStatus)>,
-    /// The background Episodes the model read, in the order given.
+    /// The background Episodes the model read: those
+    /// [`AddEpisode::background`] listed, in the order given, or else those
+    /// of the Conversation, oldest first.
     pub background_read: Vec<EpisodeId>,
 }
 
@@ -400,6 +460,14 @@ pub struct EmbeddingWrite {
     pub texts: Vec<String>,
 }
 
+/// What the Passage embedding stage wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct PassageEmbeddingWrite {
+    /// The ordinal of each Passage that gained a vector in this call.
+    pub passages: Vec<i32>,
+}
+
 /// How one stage stands after the call.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -410,12 +478,14 @@ pub enum StageReport {
     Sentences(SentenceWrite),
     /// This call ran the embeddings stage and committed what it lists.
     Embeddings(EmbeddingWrite),
+    /// This call ran the Passage embedding stage and committed what it lists.
+    PassageEmbeddings(PassageEmbeddingWrite),
     /// An earlier call committed the stage, so this call wrote nothing.
     Unchanged,
     /// The stage failed, with the error its record holds.
     Failed(StageError),
-    /// The stage has not finished: the call did not wait, or another call
-    /// holds it.
+    /// The stage has not finished: the call did not wait, another call holds
+    /// it, or the Episode is queued behind an earlier one of its Scope.
     Pending,
 }
 
@@ -435,7 +505,8 @@ pub struct StageResult {
 pub struct AddEpisodeResult {
     /// The Episode's ID.
     pub episode: EpisodeId,
-    /// One entry for each stage, in order.
+    /// One entry for each stage, in order. An Episode that is not evidence
+    /// has only the Passage embedding stage, and none without an embedder.
     pub stages: Vec<StageResult>,
 }
 
@@ -448,6 +519,7 @@ impl AddEpisodeResult {
                 StageReport::Written(_)
                     | StageReport::Sentences(_)
                     | StageReport::Embeddings(_)
+                    | StageReport::PassageEmbeddings(_)
                     | StageReport::Unchanged
             )
         })
@@ -462,9 +534,13 @@ pub enum PipelineError {
     /// A Store call failed.
     #[error(transparent)]
     Store(#[from] Error),
-    /// The Episode ID exists with other content, Scope, Reference time or
-    /// Authority. An Episode is immutable.
-    #[error("Episode {0} exists with different content, Scope, Reference time or Authority")]
+    /// The Episode ID exists with other content, Scope, Reference time,
+    /// Authority, Speaker, Conversation, evidence mark or person mark. An
+    /// Episode is immutable.
+    #[error(
+        "Episode {0} exists with different content, Scope, Reference time, Authority, Speaker, \
+         Conversation, evidence mark or person mark"
+    )]
     EpisodeMismatch(EpisodeId),
     /// A background Episode does not exist, or the caller cannot read it.
     #[error("background Episode {0} is not readable by the caller")]
@@ -480,6 +556,14 @@ pub enum PipelineError {
         /// How many the call gave.
         given: usize,
     },
+    /// The call passed both a Conversation and a list of background Episodes.
+    /// A stage the queue runs reads the Conversation and knows no list, so
+    /// the two could give one Episode different backgrounds (ADR-0034).
+    #[error(
+        "a call passes a Conversation or a list of background Episodes, not both: the \
+         background of an Episode with a Conversation is read from that Conversation"
+    )]
+    BackgroundWithConversation,
 }
 
 impl Pipeline {
@@ -610,10 +694,12 @@ impl Pipeline {
         self
     }
 
-    /// Gives the Pipeline an embedder, so `add_episode` ends with the
+    /// Gives the Pipeline an embedder, so `add_episode` embeds the Passages of
+    /// every Episode first, and for one that is evidence ends with the
     /// embeddings stage: a vector for each text of the Scope that has none.
-    /// Without one, no stage embeds anything, and Search finds only by text
-    /// until `maintain` runs with one.
+    /// Without one, no stage embeds anything, and Search finds only by text.
+    /// A `maintain` run with one embeds the other texts, and not the Passages
+    /// of Episodes already stored (ADR-0061).
     pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Pipeline {
         self.embedder = Some(embedder);
         self
@@ -647,17 +733,32 @@ impl Pipeline {
         self
     }
 
-    /// The stages this Pipeline runs, in order. Each stage's commit writes
-    /// the pending record of the next.
-    fn stages(&self) -> Vec<&'static str> {
-        let mut stages = vec![GRAPH_STAGE, SENTENCE_STAGE];
-        if self.embedder.is_some() {
-            stages.push(EMBEDDING_STAGE);
+    /// The stages this Pipeline runs for an Episode, in order. With an
+    /// embedder, every Episode has the Passage embedding stage, which is
+    /// queued with the Episode. One that is evidence has Extraction's stages
+    /// too, each of which writes the pending record of the next as it commits.
+    fn stages(&self, evidence: bool) -> Vec<&'static str> {
+        let embeds = self.embedder.is_some();
+        let mut stages = Vec::new();
+        if embeds {
+            stages.push(PASSAGE_EMBEDDING_STAGE);
+        }
+        if evidence {
+            stages.extend([GRAPH_STAGE, SENTENCE_STAGE]);
+            if embeds {
+                stages.push(EMBEDDING_STAGE);
+            }
         }
         stages
     }
 
     /// Stores the Episode and runs its stages as `caller`.
+    ///
+    /// A call that waits runs its stages outside the Scope's arrival order.
+    /// One that does not wait queues the Extraction in that order, and a
+    /// later call that waits for the same Episode reports its Extraction
+    /// and the stages after it as pending while an earlier Extraction of the
+    /// Scope is not done (ADR-0060). It still runs the Passage embedding stage.
     ///
     /// A call with an ID that exists resumes at the first unfinished stage.
     /// A second call that runs while another holds a stage waits for it, then
@@ -671,7 +772,8 @@ impl Pipeline {
     ) -> Result<AddEpisodeResult, PipelineError> {
         let mut request = request;
         request.background = self.check_background(caller, &request).await?;
-        let (episode, tenant, share) = store_episode(caller, &request).await?;
+        let embeds = self.embedder.is_some();
+        let (episode, tenant, share) = store_episode(caller, &request, embeds).await?;
         let mut wrote = Vec::new();
         if request.wait {
             let stages = self.run_stages(caller, tenant, episode, &request.background);
@@ -679,7 +781,7 @@ impl Pipeline {
         }
         let records = caller.stage_records(tenant, episode).await?;
         let stages = self
-            .stages()
+            .stages(request.evidence)
             .into_iter()
             .map(|stage| StageResult {
                 stage: stage.to_owned(),
@@ -695,13 +797,17 @@ impl Pipeline {
         Ok(AddEpisodeResult { episode, stages })
     }
 
-    /// The background IDs without repeats, once the call is known to be
-    /// within the limit and every Episode is readable by the caller.
+    /// The background IDs without repeats, once the call is known to have no
+    /// Conversation beside them and to be within the limit, and every Episode
+    /// is readable by the caller.
     async fn check_background(
         &self,
         caller: &Caller<'_>,
         request: &AddEpisode,
     ) -> Result<Vec<EpisodeId>, PipelineError> {
+        if request.conversation.is_some() && !request.background.is_empty() {
+            return Err(PipelineError::BackgroundWithConversation);
+        }
         let mut ids = Vec::new();
         for id in &request.background {
             if !ids.contains(id) {
@@ -739,7 +845,9 @@ impl Pipeline {
     }
 
     /// Runs due stages of the Episode until each is committed, failed, or
-    /// held by another call that has finished with it.
+    /// held by another call that has finished with it. A failed Passage
+    /// embedding stage is left to a later attempt and the call goes on, so an
+    /// embedder that fails holds back no Extraction (ADR-0036).
     async fn run_stages(
         &self,
         caller: &Caller<'_>,
@@ -748,14 +856,24 @@ impl Pipeline {
         background: &[EpisodeId],
     ) -> Result<Vec<Written>, PipelineError> {
         let mut wrote = Vec::new();
+        let mut skip = None;
         self.queue_embeddings(caller, tenant, episode).await?;
         loop {
             let claim = caller
-                .claim_stage(tenant, Some(episode), self.timing.lease())
+                .claim_stage_within(
+                    tenant,
+                    Some(episode),
+                    self.timing.lease(),
+                    self.timing.retry_limit(),
+                    skip,
+                )
                 .await?;
             let Some(claim) = claim else {
                 let records = caller.stage_records(tenant, episode).await?;
-                if records.iter().any(|r| r.status == StageStatus::Running) {
+                if records
+                    .iter()
+                    .any(|r| r.status == StageStatus::Running && Some(r.stage.as_str()) != skip)
+                {
                     // Another call holds a stage. Wait for it to commit, or
                     // for its lease to end.
                     tokio::time::sleep(self.timing.poll_interval).await;
@@ -764,6 +882,7 @@ impl Pipeline {
                 return Ok(wrote);
             };
             let metered = usage::Metered::new(&self.models);
+            let began = Instant::now();
             let run = deadline::within(
                 self.timing.stage_deadline,
                 self.run_stage(caller, tenant, episode, &claim, &metered, background),
@@ -778,10 +897,15 @@ impl Pipeline {
                 Some(Err(failure)) => failure,
                 None => graph::Failure::Deadline,
             };
+            let last = self.timing.retry_limit().passed_by(&claim, began.elapsed());
+            let after = (!last).then_some(Duration::ZERO);
             match self
-                .record_failure(caller, tenant, &claim, failure, &metered, Duration::ZERO)
+                .record_failure(caller, tenant, &claim, failure, &metered, after)
                 .await?
             {
+                Recorded::Recorded(_) if claim.stage == PASSAGE_EMBEDDING_STAGE => {
+                    skip = Some(PASSAGE_EMBEDDING_STAGE);
+                }
                 Recorded::Recorded(_) => return Ok(wrote),
                 // Another call took the stage after our lease ended.
                 Recorded::ClaimLost => continue,
@@ -790,8 +914,8 @@ impl Pipeline {
     }
 
     /// Records a failed attempt on its claim: retry after `retry_after`, or
-    /// failed for good when the failure is permanent or the attempts are
-    /// used up. The attempt's usage is recorded with it.
+    /// failed for good when the failure is permanent or `retry_after` is
+    /// `None`, because the attempt was the last one of the retry limit. The attempt's usage is recorded with it.
     async fn record_failure(
         &self,
         caller: &Caller<'_>,
@@ -799,16 +923,12 @@ impl Pipeline {
         claim: &StageRecord,
         failure: graph::Failure,
         metered: &usage::Metered<'_>,
-        retry_after: Duration,
+        retry_after: Option<Duration>,
     ) -> Result<Recorded, PipelineError> {
         let (error, permanent) = failure.record();
-        let outcome = if permanent || claim.attempts >= self.timing.max_attempts {
-            StageOutcome::Failed { error }
-        } else {
-            StageOutcome::Retry {
-                error,
-                after: retry_after,
-            }
+        let outcome = match retry_after {
+            Some(after) if !permanent => StageOutcome::Retry { error, after },
+            _ => StageOutcome::Failed { error },
         };
         let status = match outcome {
             StageOutcome::Failed { .. } => StageStatus::Failed,
@@ -886,6 +1006,7 @@ impl Pipeline {
                     scope_lock_timeout: self.scope_lock_timeout,
                     lock_stats: &self.lock_stats,
                     allow_source_retractions: self.allow_source_retractions,
+                    max_background: self.max_background,
                 },
                 caller,
                 tenant,
@@ -930,6 +1051,23 @@ impl Pipeline {
                 .await
                 .map(Written::Embeddings)
             }
+            PASSAGE_EMBEDDING_STAGE => {
+                let embedder = self.embedder.as_deref().ok_or(graph::Failure::NoEmbedder)?;
+                embeddings::run_passages(
+                    embeddings::Context {
+                        models,
+                        embedder,
+                        timing: &self.timing,
+                        budget: self.embed_budget,
+                    },
+                    caller,
+                    tenant,
+                    episode,
+                    claim,
+                )
+                .await
+                .map(Written::PassageEmbeddings)
+            }
             // Any caller may queue a stage of any name of the right shape
             // (`graph::Failure::UnknownStage`).
             _ => Err(graph::Failure::UnknownStage),
@@ -950,6 +1088,7 @@ enum Written {
     Graph(GraphWrite),
     Sentences(SentenceWrite),
     Embeddings(EmbeddingWrite),
+    PassageEmbeddings(PassageEmbeddingWrite),
 }
 
 impl Written {
@@ -958,6 +1097,7 @@ impl Written {
             Written::Graph(_) => GRAPH_STAGE,
             Written::Sentences(_) => SENTENCE_STAGE,
             Written::Embeddings(_) => EMBEDDING_STAGE,
+            Written::PassageEmbeddings(_) => PASSAGE_EMBEDDING_STAGE,
         }
     }
 }
@@ -971,6 +1111,7 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
             Some(Written::Graph(write)) => StageReport::Written(write),
             Some(Written::Sentences(write)) => StageReport::Sentences(write),
             Some(Written::Embeddings(write)) => StageReport::Embeddings(write),
+            Some(Written::PassageEmbeddings(write)) => StageReport::PassageEmbeddings(write),
             None => StageReport::Unchanged,
         },
         StageStatus::Failed | StageStatus::Retry => match &record.last_error {
@@ -982,17 +1123,26 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
 }
 
 /// Stores the Episode, or finds it again under its ID, and writes the
-/// pending record of the first stage, in one transaction.
+/// pending records of the stages it is queued for, in one transaction: the
+/// Passage embedding stage when the Pipeline `embeds`, and the graph stage
+/// when the Episode is evidence.
 async fn store_episode(
     caller: &Caller<'_>,
     request: &AddEpisode,
+    embeds: bool,
 ) -> Result<(EpisodeId, TenantId, Option<TenantId>), PipelineError> {
     let new = NewEpisode {
         tenant: request.tenant,
-        scope: request.scope.clone(),
-        content: request.content.clone(),
-        reference_time: request.reference_time,
         authority: request.authority,
+        speaker: request.speaker.clone(),
+        conversation: request.conversation.clone(),
+        evidence: request.evidence,
+        from_person: request.from_person,
+        ..NewEpisode::new(
+            request.scope.clone(),
+            request.content.clone(),
+            request.reference_time,
+        )
     };
     for _ in 0..3 {
         let mut tx = caller.transaction(request.tenant).await?;
@@ -1014,8 +1164,22 @@ async fn store_episode(
                 },
             },
         };
-        tx.write_stages(&[StageWrite::pending(id, Stage::Graph.name())])
-            .await?;
+        if embeds {
+            let passages = StageWrite::pending(id, PASSAGE_EMBEDDING_STAGE);
+            tx.write_stages(&[passages]).await?;
+        }
+        if new.evidence {
+            // The queue applies Extraction in arrival order, and a call that
+            // waits runs its own outside that order (ADR-0060). A record that
+            // exists keeps its mark.
+            let graph = Stage::Graph.name();
+            let pending = if request.wait {
+                StageWrite::pending(id, graph)
+            } else {
+                StageWrite::pending_in_order(id, graph)
+            };
+            tx.write_stages(&[pending]).await?;
+        }
         tx.commit().await?;
         return Ok((id, tenant, share));
     }
@@ -1037,6 +1201,10 @@ fn same(existing: &Episode, new: &NewEpisode) -> bool {
     existing.scope == new.scope
         && existing.content == new.content
         && existing.authority == new.authority
+        && existing.speaker == new.speaker
+        && existing.conversation == new.conversation
+        && existing.evidence == new.evidence
+        && existing.from_person == new.from_person
         && existing.reference_time == stored(new.reference_time)
 }
 

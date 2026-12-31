@@ -97,10 +97,12 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("an Episode from {reference_time}"),
-                reference_time,
                 authority,
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("an Episode from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()
@@ -1876,10 +1878,11 @@ async fn a_retraction_by_a_caller_of_two_scopes_takes_the_scope_of_its_own_episo
         .as_user(support::user(w.tenant, &["billing", SCOPE]));
     both.record_episode(&NewEpisode {
         tenant: Some(w.tenant),
-        scope: Scope::new("billing"),
-        content: "an Episode of billing".into(),
-        reference_time: at(2024, 1, 1),
-        authority: None,
+        ..NewEpisode::new(
+            Scope::new("billing"),
+            "an Episode of billing",
+            at(2024, 1, 1),
+        )
     })
     .await
     .unwrap();
@@ -2282,6 +2285,11 @@ const EPISODE_TABLES: &[(&str, bool)] = &[
     ("contribution", true),
     // The marker itself.
     ("episode_retraction", false),
+    // The Episode's own text and words, which Retract Episode keeps
+    // (ADR-0035).
+    ("passage", false),
+    ("passage_embedding", false),
+    ("passage_token", false),
     // Written by a Retraction from the retracted Version's Citations, which
     // may name a retracted Episode that the Version kept.
     ("retracted_version_episode", false),

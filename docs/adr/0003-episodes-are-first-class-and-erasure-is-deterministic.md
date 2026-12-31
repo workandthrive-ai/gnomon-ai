@@ -22,6 +22,7 @@ An Episode is an immutable record of its own, not a Node. A Version, Summary, Co
   - the search text, with its bits, of every Version it deletes or recomputes and every Summary and Community it deletes;
   - each full vector those texts, or the names below, used that no other row of the Scope uses;
   - the token rows and the BM25 counts they feed;
+  - the Passages of an erased Episode, with their words, BM25 counts and vectors (ADR-0061);
   - the name and Alias rows.
 
   A full vector whose text a reopened or replayed Version still has stays (#191). The Pipeline embeds a new recomputed text afterwards. There is no adjacency table to delete from: the neighbourhood branch of Search reads `gnomon.edge` and `gnomon.version` under RLS, through the `edge_source` and `edge_target` indexes, and the Search budgets are measured that way. ADR-0010 has the results, including two runs after #86 that missed one.

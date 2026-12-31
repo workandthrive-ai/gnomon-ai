@@ -8,7 +8,7 @@ The Store's Search returns candidates from three branches, each an invoker funct
 
 - The vector branch is exact over the rows the caller can see.
   - Each Node Version, Edge Version, Summary and Community has one search text row (#86), described below. It holds the `bit` form of its text's vector, from `binary_quantize`, and the four time columns, in a covering B-tree on `(tenant_id, scope)`.
-  - The full vector is stored once for each distinct text in a Scope, keyed by a hash of that text. Versions, Summaries, Communities, and Node names and Aliases share it.
+  - The full vector is stored once for each distinct text in a Scope, keyed by a hash of that text. Versions, Summaries, Communities, and Node names and Aliases share it. A Passage's vector is not among them: each Passage has its own (ADR-0061).
   - The top 400 by bit distance are re-ranked at full precision. They are one pool of candidates across Versions, Summaries and Communities, which therefore compete for its places.
 - The full-text branch reads a token table maintained by trigger in the write's transaction, through a B-tree on leakproof equality. One token table covers every search text. Its BM25 counts are kept per Scope and summed over the caller's allowed Scopes.
 - The full-text branch bounds the work it spends on common words. This is built (#87), in `gnomon.search_full_text`, whose comment gives the detail.
@@ -57,7 +57,7 @@ We chose this because, under RLS, only a leakproof condition can be an index con
 - The pgvector floor is 0.7.0. It becomes 0.8.0 if the HNSW path is added.
 - Embeddings arrive after the write commits. The Pipeline adds them, and the token table covers the gap because it is written in the write's own transaction.
 - Resolution searches a current-only partial index of Node names and Aliases.
-- Edge Versions are searched through their Sentence. Summaries and Communities are searched. Episodes are not searched; they are reached through Citations.
+- Edge Versions are searched through their Sentence. Summaries and Communities are searched. Episodes are searched by full text and by vector too, in a list of their own, with BM25 counts and a pool of vector candidates of their own, and the same bound on common words (ADR-0035, ADR-0061).
 - Search, its full-text and vector branches, `read_summaries` and `read_communities` refuse a valid-at of `infinity` or `-infinity` (#135). Only raw SQL can send these values, because no `Timestamp` holds them. Before #135, Search returned nothing at `infinity`, while the two reads still returned rows. A Summary's search text ends its Valid time there.
   - The SQLSTATE is 22023, `invalid_parameter_value`, the one Search already gives for a null valid-at. The message names the value sent: "a Search needs a finite valid-at instant, not infinity", or "a read of Summaries" or "a read of Communities" in place of "a Search".
   - Every finite instant behaves as before. The largest `Timestamp` finds the open Versions, the Summaries and the Communities. The smallest, in 10000 BC, is before the first instant a `timestamptz` holds, so Postgres refuses the parameter with 22008 before Search runs.

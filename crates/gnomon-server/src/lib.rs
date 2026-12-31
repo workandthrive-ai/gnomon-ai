@@ -59,8 +59,11 @@
 //!
 //! [`Components`] says which parts run, so an API-only replica and a
 //! worker-only replica share one configuration document. The worker runs
-//! [`Pipeline::work`](gnomon::pipeline::Pipeline::work) for each Scope of
-//! `server.worker` in the configuration.
+//! `server.worker.concurrent_stages` slots of
+//! [`Pipeline::work_due`](gnomon::pipeline::Pipeline::work_due), which find
+//! the Tenant and Scope pairs with due work and take turns between Tenants
+//! (ADR-0060). `server.worker.tenant` and `server.worker.scopes` restrict it
+//! ([`WorkerConfig`](gnomon::config::WorkerConfig)).
 //!
 //! # Operations
 //!

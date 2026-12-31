@@ -18,34 +18,56 @@ class AddEpisodeRequest(TypedDict):
     # The rank the consumer gives this Episode, if any. Ranked merge uses it
     # to choose between values that Episodes state for one property.
     authority: NotRequired[int | None]
-    # Earlier Episodes the model reads as background.
+    # Earlier Episodes the model reads as background, for an Episode with no
+    # Conversation. One with a Conversation gets the Episodes just before it
+    # there, and a call that passes both a `conversation` and this list fails
+    # with the code `invalid_request`.
     background: NotRequired[list[str]]
     # The Episode's text.
     content: str
+    # The key of the Conversation the Episode belongs to, if any. It is
+    # opaque to gnomon.
+    conversation: NotRequired[str | None]
     # The Episode's ID, a UUID. Left out, the call makes one. An ID that
-    # exists with the same content, Scope, Reference time and Authority
-    # resumes at the first unfinished stage, and with other values it fails
-    # with the code `episode_id_reused`.
+    # exists with the same content, Scope, Reference time, Authority,
+    # Speaker, Conversation, evidence mark and person mark resumes at the
+    # first unfinished stage, and with other values it fails with the code
+    # `episode_id_reused`.
     episode_id: NotRequired[str | None]
+    # Whether Versions may be derived from the Episode. An agent's reply is
+    # not evidence: gnomon keeps it and reads it as background, and derives
+    # nothing from it. Its one stage embeds its Passages, and it has none
+    # without an embedder. Left out, it is `true`.
+    evidence: NotRequired[bool]
+    # Whether the Episode is a person's own message. Only the application or
+    # its adapter sets it, never a model. Left out, it is `false`.
+    from_person: NotRequired[bool]
     # When the source was produced, as an RFC 3339 time.
     reference_time: str
     # The Scope of the Episode.
     scope: str
+    # Who said the Episode's text, if the consumer names them.
+    speaker: NotRequired[str | None]
     # The Tenant to write in. Left out, it is the caller's, or the default
     # Tenant of a single-tenant deployment when the claims carry none.
     tenant: NotRequired[str | None]
     # `false` stores the Episode and returns its ID without running the
-    # stages. Left out, it is `true`.
+    # stages. The queue then runs Extraction for such Episodes of a Scope
+    # one at a time, in the order they were stored. A call that waits runs
+    # its own stages outside that order, unless its Episode is already
+    # queued in it. Left out, it is `true`.
     wait: NotRequired[bool]
 
 
 class AddEpisodeResponse(TypedDict):
     """The Episode `add_episode` stored, and how each stage stands."""
-    # Whether every stage is committed.
+    # Whether every stage is committed. It is `true` for an Episode that has
+    # no stages.
     complete: bool
     # The Episode's ID.
     episode_id: str
-    # One entry for each stage, in order.
+    # One entry for each stage, in order. An Episode that is not evidence
+    # has only `passage_embeddings`, and none without an embedder.
     stages: list[StageView]
 
 
@@ -258,6 +280,23 @@ class ContextResponse(TypedDict):
     text: str
 
 
+class ConversationFilterViewOnly(TypedDict):
+    """Only the Episodes of this Conversation."""
+    # The Conversation's key.
+    conversation: str
+    type: Literal["only"]
+
+
+class ConversationFilterViewAllBut(TypedDict):
+    """
+    All but the Episodes of this Conversation, those in no Conversation
+    among them.
+    """
+    # The Conversation's key.
+    conversation: str
+    type: Literal["all_but"]
+
+
 class CountDueRequest(TypedDict):
     """Asks how much queued work is due in the caller's writable Scopes."""
     # The Tenant to count in. Left out, it is the caller's, or the default
@@ -270,7 +309,10 @@ class DueView(TypedDict):
     # Scopes with a `maintain` request that is due.
     maintains: int
     # Stage records that are pending, due for a retry or running with an
-    # expired lease.
+    # expired lease. Of the Extractions a Scope has queued in arrival order
+    # it counts one at most, the one a claim would take. The Episodes behind
+    # that one are not counted, so zero does not mean that every queued
+    # Episode is done.
     stages: int
 
 
@@ -335,12 +377,43 @@ class EdgeVersionView(TypedDict):
     values: dict[str, Json]
 
 
+class EpisodeHitView(TypedDict):
+    """One Episode a Search found."""
+    # The Episode's ID.
+    episode: str
+    # Whether Versions may be derived from it.
+    evidence: bool
+    # The BM25 score and rank of the full-text branch.
+    full_text: NotRequired[BranchRankView_double | None]
+    # Its best Passage.
+    passage: PassageView
+    # The place among the Episodes, from 1.
+    rank: int
+    # When it was said.
+    reference_time: str
+    # The Episode's Scope.
+    scope: str
+    # The reciprocal rank fusion score, with k = 60.
+    score: float
+    # Who said it, or `null` when the Episode names no Speaker.
+    speaker: NotRequired[str | None]
+    # The cosine distance of its nearest Passage and its rank in the vector
+    # branch.
+    vector: NotRequired[BranchRankView_double | None]
+
+
 class EpisodeView(TypedDict):
     """An Episode as the surfaces show it."""
     # The rank the consumer gave this Episode, if any.
     authority: NotRequired[int | None]
     # The Episode's text.
     content: str
+    # The key of the Conversation the Episode belongs to, or `null`.
+    conversation: NotRequired[str | None]
+    # Whether Versions may be derived from the Episode.
+    evidence: bool
+    # Whether the Episode is a person's own message.
+    from_person: bool
     # The Episode's ID.
     id: str
     # When gnomon recorded the Episode, as an RFC 3339 time.
@@ -354,6 +427,8 @@ class EpisodeView(TypedDict):
     retracted: NotRequired[RetractedView | None]
     # The Episode's Scope.
     scope: str
+    # Who said the Episode's text, or `null`.
+    speaker: NotRequired[str | None]
     # The Tenant's ID.
     tenant: str
 
@@ -730,6 +805,16 @@ class NodeVersionView(TypedDict):
     values: dict[str, Json]
 
 
+class PassageView(TypedDict):
+    """One Passage of an Episode, and where it sits."""
+    # Its text, without the Speaker.
+    content: str
+    # Its place among the Episode's Passages, from 0.
+    ordinal: int
+    # The character of the Episode's content it starts at, from 0.
+    starts_at: int
+
+
 class ReadKindRequest(TypedDict):
     """Reads a Kind of the Tenant's Ontology, a root Kind included."""
     # The Kind's name.
@@ -840,11 +925,18 @@ class SearchRequest(TypedDict):
     A Search by text, an embedding or both, As-of a valid-at and a known-at
     instant (ADR-0010).
     """
+    # Which Conversations' Episodes to return. Left out, those of all of
+    # them, and those in none. It filters no other result.
+    conversation: NotRequired[ConversationFilterView | None]
     # How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.
     depth: NotRequired[int | None]
     # Searched by vector, of the deployment's embedding dimension. Left
-    # out, no vector branch runs.
+    # out, `search` embeds `text`, and with no embedder, or one that fails,
+    # no vector branch runs.
     embedding: NotRequired[list[float] | None]
+    # The most Episodes, at most 200. Left out, it is 10, and 0 returns
+    # none.
+    episode_limit: NotRequired[int | None]
     # According to what gnomon believed at this RFC 3339 time. Left out, it
     # reads the current belief.
     known_at: NotRequired[str | None]
@@ -866,7 +958,12 @@ class SearchRequest(TypedDict):
 
 class SearchResponse(TypedDict):
     """A Search's results, best first."""
-    # The results, best first.
+    # Whether gnomon embedded the text for this Search. False with an
+    # embedding of the caller's own.
+    embedded: bool
+    # The Episodes, in a list and a ranking of their own, best first.
+    episodes: list[EpisodeHitView]
+    # The Versions, Summaries and Communities, best first.
     results: list[SearchResultView]
 
 
@@ -1107,6 +1204,10 @@ ContextFormat: TypeAlias = Literal["toon"] | Literal["json_compact"] | Literal["
 
 # One row of Context. Its type is fixed, and its properties are plain JSON.
 ContextRow: TypeAlias = ContextRowNode | ContextRowEdge | ContextRowSummary | ContextRowCommunity
+
+
+# Which Episodes of a Search to keep by their Conversation.
+ConversationFilterView: TypeAlias = ConversationFilterViewOnly | ConversationFilterViewAllBut
 
 
 # Which Edges of a Node a traversal follows.

@@ -54,6 +54,11 @@
 //!   setter). The migrations grant neither to anyone (ADR-0009), so a case
 //!   that leaves it out runs as a caller that can do neither.
 //!
+//! - `embedder`, optional, `true` when the deployment has an embedder, the
+//!   scripted one. A runner gives it to its Pipeline, over HTTP
+//!   ([`endpoint::ScriptedEndpoint`]) for a binding. A case that leaves it out
+//!   runs with none.
+//!
 //! # The scripted model
 //!
 //! Every runner's Pipeline answers its model calls with the rules of
@@ -79,6 +84,9 @@
 //!   as Kind registration or a queue call, runs over the HTTP API as setup.
 //!   It still has to match `expect`, so that the case can go on, but it is
 //!   never an MCP pass.
+//! - An `add_episode` step that names an argument the MCP tool does not take,
+//!   such as `speaker`, is first refused by the tool and then runs over the
+//!   HTTP API as setup. It names both.
 //! - `context` over MCP names both MCP and HTTP: the runner compares MCP's
 //!   text with the HTTP answer, and gives the case the HTTP rows.
 //! - A step the runner answers itself, such as `rotate_keys`, names no
@@ -99,6 +107,16 @@
 //! Every stable error code of the core is asserted by some step's `expect`,
 //! or is on [`CODES_WITHOUT_A_CASE`] with its reason. `tests/error_codes.rs`
 //! fails on a code that is neither, and on a listed code that a case asserts.
+//!
+//! # Binding cases
+//!
+//! `cases/bindings/` holds the cases for `run_due`, the call only the
+//! bindings make: no Operation, so no other surface runs them. Their runners
+//! read [`bindings_dir`] beside `cases/`, and send a `run_due` step to the
+//! client itself, which takes no caller. The Rust driver of each binding runs
+//! them on a multi-tenant database where another Tenant has queued work, and
+//! checks that the call ran that work too, and that each stage record was
+//! written under claims that name its Tenant and Scope alone.
 //!
 //! # Token cases
 //!
@@ -182,6 +200,10 @@ pub struct Case {
     /// [`GRANT_ERASURE`] and [`GRANT_KIND_REGISTRATION`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<String>,
+    /// Whether the deployment configures the scripted embedder (see
+    /// [`script::scripted_embedding`]). Left out, it has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embedder: bool,
     pub steps: Vec<Step>,
 }
 
@@ -429,6 +451,11 @@ pub trait Surface {
 /// The directory of this crate's cases.
 pub fn cases_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("cases")
+}
+
+/// The directory of the cases only the bindings run.
+pub fn bindings_dir() -> std::path::PathBuf {
+    cases_dir().join("bindings")
 }
 
 /// The directory of the token cases, for a surface that verifies a JWT.

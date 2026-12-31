@@ -629,7 +629,8 @@ async fn ranked_quills(w: &World) -> Vec<NodeId> {
             30,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     hits.sort_by_key(|h| h.rank);
     let ranked: Vec<NodeId> = hits
         .iter()
@@ -798,7 +799,8 @@ async fn a_different_from_edge_is_no_row_and_takes_no_place_in_the_budget() {
             30,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     assert!(
         found.iter().any(|h| matches!(
             h.hit,

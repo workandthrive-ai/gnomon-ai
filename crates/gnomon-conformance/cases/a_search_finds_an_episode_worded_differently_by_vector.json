@@ -1,0 +1,53 @@
+{
+  "name": "with an embedder, a Search embeds the query and finds an Episode worded differently by vector",
+  "caller": { "scopes": ["support"] },
+  "embedder": true,
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "My car needs new tyres.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "car": "/episode_id" }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "The roof is finished.",
+        "reference_time": "2026-03-02T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "roof": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "automobile" },
+      "expect": {
+        "ok": {
+          "embedded": true,
+          "episodes": [
+            {
+              "episode": "${car}",
+              "passage": { "ordinal": 0, "starts_at": 0, "content": "My car needs new tyres." },
+              "rank": 1,
+              "full_text": null,
+              "vector": { "rank": 1 }
+            },
+            { "episode": "${roof}", "rank": 2, "full_text": null, "vector": { "rank": 2 } }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "" },
+      "expect": { "ok": { "embedded": false, "episodes": [] } }
+    }
+  ]
+}

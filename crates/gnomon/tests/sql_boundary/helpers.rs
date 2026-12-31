@@ -69,10 +69,11 @@ pub async fn world() -> World {
                 .as_worker(TenantId(t), Scope::new(scope.clone()), None)
                 .record_episode(&NewEpisode {
                     tenant: Some(TenantId(t)),
-                    scope: Scope::new(scope.clone()),
-                    content: format!("{t} {scope}"),
-                    reference_time: "2024-01-01T00:00:00Z".parse().unwrap(),
-                    authority: None,
+                    ..NewEpisode::new(
+                        Scope::new(scope.clone()),
+                        format!("{t} {scope}"),
+                        "2024-01-01T00:00:00Z".parse().unwrap(),
+                    )
                 })
                 .await
                 .unwrap();
@@ -106,11 +107,15 @@ pub async fn visible_ids(
         .collect()
 }
 
+/// The function that finds due work, a definer owned by `gnomon_scheduler`
+/// that the worker alone executes (ADR-0060).
+pub const DUE_PAIRS: &str = "gnomon.due_pairs()";
+
 /// The functions a caller writes through, each a definer owned by
 /// `gnomon_writer` (#81).
 pub const WRITERS: &[&str] = &[
-    "gnomon.record_episode(uuid,text,text,timestamp with time zone,integer)",
-    "gnomon.record_episode_with_id(uuid,text,uuid,text,timestamp with time zone,integer)",
+    "gnomon.record_episode(uuid,text,text,timestamp with time zone,integer,text,text,boolean,boolean)",
+    "gnomon.record_episode_with_id(uuid,text,uuid,text,timestamp with time zone,integer,text,text,boolean,boolean)",
     "gnomon.create_node(uuid,text,text)",
     "gnomon.create_edge(uuid,text,text,uuid,uuid)",
     "gnomon.write_node(uuid,uuid,uuid,timestamp with time zone,text,timestamp with time zone,text,jsonb,jsonb)",
@@ -124,8 +129,8 @@ pub const WRITERS: &[&str] = &[
     "gnomon.end_validity(uuid,uuid,boolean,uuid,timestamp with time zone,text)",
     "gnomon.retract_version(uuid,uuid,boolean,uuid,uuid)",
     "gnomon.retract_episode(uuid,uuid)",
-    "gnomon.stage_pending(uuid,uuid,text)",
-    "gnomon.claim_stage(uuid,uuid,interval)",
+    "gnomon.stage_pending(uuid,uuid,text,boolean)",
+    "gnomon.claim_stage(uuid,uuid,interval,integer,interval,text)",
     "gnomon.schedule_maintain(uuid,interval)",
     "gnomon.claim_maintain(uuid,interval)",
     "gnomon.finish_maintain(uuid,text,uuid,text,interval,interval)",
@@ -136,6 +141,7 @@ pub const WRITERS: &[&str] = &[
     "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[],bigint)",
     "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
+    "gnomon.store_passage_embedding(uuid,uuid,integer,real[])",
     "gnomon.store_sentence(uuid,uuid,text,bigint)",
     "gnomon.record_gap_failure(uuid,text,text,uuid,text,text)",
     "gnomon.reset_gap_failures(uuid,text,text,uuid,text)",

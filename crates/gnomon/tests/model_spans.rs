@@ -282,13 +282,15 @@ async fn each_call_of_the_pipeline_has_its_attempt_spans_under_the_operation() {
         assert_eq!(span.value("gen_ai.request.model"), Some("embed-1"));
         assert_eq!(span.value("gen_ai.provider.name"), Some("openai"));
     }
-    // The names, as queries, and then the documents twice.
+    // The Passage as a document, sent twice, then the names as queries, and
+    // the other documents.
     assert_eq!(
         outcomes(&embeddings),
         [
-            (Some("1"), Some("ok")),
             (Some("1"), Some("embedder.status")),
             (Some("2"), Some("ok")),
+            (Some("1"), Some("ok")),
+            (Some("1"), Some("ok")),
         ]
     );
     assert_eq!(

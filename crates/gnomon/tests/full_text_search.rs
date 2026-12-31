@@ -186,7 +186,8 @@ async fn a_search_in_the_transaction_that_wrote_a_text_counts_it_in_the_scope() 
             10,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .results;
     tx.rollback().await.unwrap();
 
     assert_eq!(results.len(), 1, "{results:?}");
@@ -825,12 +826,12 @@ async fn ranking_does_not_change_when_a_scope_outside_the_callers_set_gains_the_
     assert_search_counts_match_the_token_rows(&w.db.admin().await).await;
 }
 
-/// The BM25 counts as stored, read past RLS.
+/// The BM25 counts of the searched texts as stored, read past RLS.
 async fn counts(admin: &Client) -> (Vec<String>, Vec<String>) {
     let frequencies = admin
         .query_typed(
             "select format('%s %s %s', scope, token, versions)
-             from gnomon.search_token_frequency order by 1",
+             from gnomon.search_token_frequency where not passage order by 1",
             &[],
         )
         .await
@@ -841,7 +842,7 @@ async fn counts(admin: &Client) -> (Vec<String>, Vec<String>) {
     let lengths = admin
         .query_typed(
             "select format('%s %s %s', scope, versions, words)
-             from gnomon.search_scope_length order by 1",
+             from gnomon.search_scope_length where not passage order by 1",
             &[],
         )
         .await
@@ -1317,6 +1318,38 @@ async fn a_commit_that_removes_a_word_locks_that_words_count_in_its_scope_alone(
     commit_without_waiting(&admin, writer).await;
     holder.commit().await.unwrap();
 
+    assert_search_counts_match_the_token_rows(&admin).await;
+}
+
+#[tokio::test]
+async fn a_commit_that_removes_a_passage_locks_no_count_of_the_searched_texts() {
+    // ADR-0061: the counts of Passages are rows of their own. A holder locks
+    // the searched texts' count of `xenon` and their totals of the Scope. An
+    // Erasure that removes a Passage saying `xenon` lowers the Passages' two
+    // rows and waits for neither.
+    let w = World::new().await;
+    edge_saying(&w, SCOPE, "xenon").await;
+    let erased = w.episode_in(SCOPE, at(2024, 1, 1), "xenon").await;
+    let admin = w.db.admin().await;
+    let mut other = w.db.admin().await;
+    let holder = other.transaction().await.unwrap();
+    holder
+        .batch_execute(
+            "select from gnomon.search_token_frequency where not passage for update;
+             select from gnomon.search_scope_length where not passage for update",
+        )
+        .await
+        .unwrap();
+
+    let caller = w.caller();
+    tokio::select! {
+        done = caller.erase_episode(w.tenant, erased) => { done.unwrap(); }
+        () = a_backend_waits_on_a_lock(&admin) => {
+            panic!("the Erasure waited for a count row it did not need")
+        }
+    }
+
+    holder.rollback().await.unwrap();
     assert_search_counts_match_the_token_rows(&admin).await;
 }
 

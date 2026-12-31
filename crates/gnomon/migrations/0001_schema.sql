@@ -1,5 +1,5 @@
 -- gnomon 0001: the schema. The floor checks, the extensions, the caller
--- roles and the definer role, the gnomon schema and its types, the
+-- roles and the definer roles, the gnomon schema and its types, the
 -- schema_version ledger, UUID v7, the isolation level check, the tenancy
 -- mode, the reference Tenant and Scope functions, and every table with its
 -- indexes and its Tenant and Scope policies.
@@ -21,7 +21,9 @@
 -- <pgvector's schema>, pg_temp`, and every other `pg_catalog, pg_temp`.
 --
 -- Tenancy modes (ADR-0005). Every row carries a Tenant, and every policy
--- checks it. The mode decides how a call that names no Tenant is treated:
+-- checks it, apart from the two that let `gnomon_scheduler` find due work
+-- across Tenants (ADR-0060). The mode decides how a call that names no Tenant
+-- is treated:
 --
 --   single-tenant  the call uses the default Tenant, which this file
 --                  creates. A caller whose claims bind no Tenant acts in
@@ -108,6 +110,10 @@ $$;
 --                   Erasure removes what depends on what it erases in every
 --                   Scope of the Tenant. The Erasure functions check the
 --                   caller's Scopes themselves.
+--   gnomon_scheduler  the one function that finds due work (ADR-0060). Its
+--                   policies show it every Tenant and Scope of the stage
+--                   records and the `maintain` requests, and it holds SELECT
+--                   on the columns of those two tables the function reads.
 --
 -- A role of any of these names that already exists must hold no more than
 -- this. No caller role is a member of any of them.
@@ -115,7 +121,9 @@ do $$
 declare
   r text;
 begin
-  foreach r in array array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser'] loop
+  foreach r in array
+    array['gnomon_definer', 'gnomon_writer', 'gnomon_eraser', 'gnomon_scheduler']
+  loop
     if not exists (select from pg_roles where rolname = r) then
       execute format('create role %I nologin noinherit nobypassrls', r);
     end if;
@@ -503,13 +511,55 @@ create function gnomon.switch_to_multi_tenant() returns uuid
   end
   $$;
 
+-- A Scope is 1 to 1,024 bytes, so that a bad key is refused when it is
+-- written and does not fail later in an index (ADR-0033). The tables where a
+-- Scope is first written check it: `episode`, `node`, `edge`, `summary`,
+-- `community`, `maintain_request` and `erasure_count`. A row of any other
+-- table takes its Scope from a row of one of these, or from a text or an item
+-- already in that Scope.
+create function gnomon.is_scope(p_scope text) returns boolean
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$ select pg_catalog.octet_length(p_scope) between 1 and 1024 $$;
+
+-- The check of those tables: true, or the error a caller can act on. The
+-- message leaves the Scope out, which may be very long.
+create function gnomon.require_scope(p_scope text) returns boolean
+  language plpgsql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if not gnomon.is_scope(p_scope) then
+      raise exception using errcode = '9GW01',
+        message = pg_catalog.format(
+          'a Scope is 1 to 1,024 bytes, and this one is %s', pg_catalog.octet_length(p_scope));
+    end if;
+    return true;
+  end
+  $$;
+
 create table gnomon.episode (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null,
   content text not null,
   reference_time timestamptz not null,
   authority integer,
+  -- Who said it, and the exchange it was said in, an opaque key. gnomon
+  -- reads no meaning into either, and both are optional (ADR-0034).
+  speaker text,
+  conversation text,
+  -- Whether Versions may be derived from it. An agent's reply is not
+  -- evidence: it is kept and read as background, and no Contribution,
+  -- statement or Citation is made of it (ADR-0034, 0003).
+  evidence boolean not null default true,
+  -- Whether it is a person's own message (ADR-0043). Authority is a merge
+  -- rank and does not say this.
+  from_person boolean not null default false,
+  -- What an index on the Conversation holds. A key has no length limit, and
+  -- a B-tree entry has one. It is a column and not an index expression,
+  -- because `hashtextextended` is not leakproof, so under row-level security
+  -- a call of it on a column can be no index condition.
+  conversation_key bigint
+    generated always as (pg_catalog.hashtextextended(conversation, 0)) stored,
   recorded_at timestamptz not null default transaction_timestamp(),
   -- Who recorded the Episode, as `gnomon.user_id()` names them, or null. No
   -- role but the owner may insert a value, so it is always the default.
@@ -523,6 +573,12 @@ create table gnomon.episode (
 
 -- Serves the policy's (tenant_id, scope) conditions (ADR-0005, ADR-0010).
 create index episode_tenant_scope on gnomon.episode (tenant_id, scope, reference_time);
+
+-- Serves `gnomon.read_background`: one Conversation's Episodes in a Scope, in
+-- the order they are read.
+create index episode_conversation on gnomon.episode
+  (tenant_id, scope, conversation_key, reference_time, recorded_at, id)
+  where conversation_key is not null;
 
 alter table gnomon.episode enable row level security;
 
@@ -605,7 +661,7 @@ create type gnomon.merge_rule as enum ('latest_wins', 'ranked');
 -- is held in its Versions.
 create table gnomon.node (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null default gnomon.uuid_v7(),
   -- The root Kind `node` or a registered Node Kind of the Tenant. Root Kinds
   -- are not rows, so a trigger checks this, not a foreign key.
@@ -619,7 +675,7 @@ create table gnomon.node (
 -- Node to a target Node.
 create table gnomon.edge (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null default gnomon.uuid_v7(),
   -- The root Kind `edge` or an Edge Kind the Tenant registered. Root Kinds
   -- are not rows, so a trigger checks this, not a foreign key.
@@ -1024,6 +1080,9 @@ create table gnomon.stage_record (
     constraint stage_record_stage_shape check (stage ~ '^[a-z][a-z0-9_]{0,62}$'),
   status gnomon.stage_status not null default 'pending',
   attempts integer not null default 0 check (attempts >= 0),
+  -- Whether the record is in the arrival order of its Scope, which the claim
+  -- keeps (ADR-0060). It is set when the record is written.
+  in_order boolean not null default false,
   -- Names the latest claim. A UUID, which no other claim gets: an Episode
   -- erased and recorded again under the same id counts `attempts` from 1.
   claim_id uuid,
@@ -1077,21 +1136,26 @@ alter table gnomon.stage_usage enable row level security;
 
 -- The BM25 counts of a Scope: how many search texts hold each word, and how
 -- many search texts with at least one word, and how many words, the Scope
--- holds. The `versions` columns count search texts of every source.
+-- holds. The `versions` columns count search texts of every source, or, in a
+-- row whose `passage` is true, Passages.
 create table gnomon.search_token_frequency (
   tenant_id uuid not null,
   scope text not null,
   token text not null,
+  -- Whether the row counts Passages, which have BM25 counts of their own, or
+  -- the other search texts (ADR-0061).
+  passage boolean not null default false,
   versions bigint not null check (versions > 0),
-  primary key (tenant_id, scope, token)
+  primary key (tenant_id, scope, token, passage)
 );
 
 create table gnomon.search_scope_length (
   tenant_id uuid not null,
   scope text not null,
+  passage boolean not null default false,
   versions bigint not null check (versions > 0),
   words bigint not null check (words > 0),
-  primary key (tenant_id, scope)
+  primary key (tenant_id, scope, passage)
 );
 
 -- The changes one transaction made to the counts, which its commit applies
@@ -1102,11 +1166,12 @@ create table gnomon.search_count_delta (
   tenant_id uuid not null,
   scope text not null,
   token text,
+  passage boolean not null default false,
   written_in xid8 not null default pg_current_xact_id(),
   versions bigint not null,
   words bigint not null,
   constraint search_count_delta_once unique nulls not distinct
-    (tenant_id, written_in, scope, token)
+    (tenant_id, written_in, scope, token, passage)
 );
 
 alter table gnomon.search_token_frequency enable row level security;
@@ -1221,7 +1286,7 @@ alter table gnomon.embedding enable row level security;
 
 create table gnomon.summary (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   id uuid not null default gnomon.uuid_v7(),
   node_id uuid not null,
   -- The generated prose.
@@ -1280,7 +1345,7 @@ create index summary_citation_tenant_scope on gnomon.summary_citation
 
 create table gnomon.community (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   -- The ID of this row. Regenerating a Community closes the row and adds one
   -- with a new ID (ADR-0015).
   id uuid not null default gnomon.uuid_v7(),
@@ -1526,6 +1591,98 @@ create index search_token_text on gnomon.search_token (tenant_id, text_id, scope
 
 alter table gnomon.search_token enable row level security;
 
+-- The Passages of an Episode: the parts of its content that Search matches
+-- and Context shows (ADR-0061). A trigger writes them in the transaction that
+-- stores the Episode. An Episode never changes, so its Passages never do.
+create table gnomon.passage (
+  tenant_id uuid not null,
+  scope text not null,
+  episode_id uuid not null,
+  -- The Passage's place among the Episode's, from 0, and the character of
+  -- the content it starts at, from 0.
+  ordinal integer not null check (ordinal >= 0),
+  starts_at integer not null check (starts_at >= 0),
+  -- The Passage's own text, without the Speaker.
+  content text not null,
+  -- The length of the searchable text in words, the Speaker's among them, as
+  -- its token rows hold it.
+  words integer not null check (words >= 0),
+  -- The Episode leads, so only a lookup that has it uses this key, as the ID
+  -- leads that of `search_text` (#86).
+  primary key (episode_id, ordinal, tenant_id, scope),
+  foreign key (tenant_id, scope, episode_id)
+    references gnomon.episode (tenant_id, scope, id) on delete cascade
+);
+
+alter table gnomon.passage enable row level security;
+
+-- One row per word of each Passage, the token table of Episode Search, of the
+-- same shape as `search_token` and for the same reason (ADR-0010).
+create table gnomon.passage_token (
+  tenant_id uuid not null,
+  scope text not null,
+  token text not null check (token <> ''),
+  episode_id uuid not null,
+  ordinal integer not null,
+  -- How often the word occurs in the Passage and its Speaker's name, and the
+  -- length of the two in words.
+  tf integer not null check (tf > 0),
+  dl integer not null check (dl >= tf),
+  primary key (tenant_id, scope, token, episode_id, ordinal) include (tf, dl),
+  foreign key (tenant_id, scope, episode_id, ordinal)
+    references gnomon.passage (tenant_id, scope, episode_id, ordinal) on delete cascade
+);
+
+-- An Erasure deletes an Episode's rows by this, and the foreign key finds a
+-- Passage's.
+create index passage_token_episode on gnomon.passage_token
+  (tenant_id, episode_id, scope, ordinal);
+
+alter table gnomon.passage_token enable row level security;
+
+-- The full vector of one Passage, of its Speaker's name and its text, and the
+-- bits of that vector. The Passage embedding stage writes it, and a Passage
+-- never changes, so its vector never does. Each Passage has its own, also when
+-- another says the same (ADR-0061).
+create table gnomon.passage_embedding (
+  tenant_id uuid not null,
+  scope text not null,
+  episode_id uuid not null,
+  ordinal integer not null,
+  embedding vector not null
+    check (vector_dims(embedding) = gnomon.embedding_dimension())
+    check (vector_norm(embedding) > 0),
+  -- What the bit scan of Episode Search reads.
+  q bit varying not null generated always as (binary_quantize(embedding)) stored,
+  -- The Episode's, which never change, so that the scan leaves out by known-at
+  -- and by Conversation without a lookup.
+  recorded_at timestamptz not null,
+  reference_time timestamptz not null,
+  conversation_key bigint,
+  -- The Episode leads, as in `passage`.
+  primary key (episode_id, ordinal, tenant_id, scope),
+  foreign key (tenant_id, scope, episode_id, ordinal)
+    references gnomon.passage (tenant_id, scope, episode_id, ordinal) on delete cascade
+);
+
+-- The bit scan of Episode Search reads only this index, as that of the other
+-- search texts reads `search_text_scan`.
+create index passage_embedding_scan on gnomon.passage_embedding (tenant_id, scope)
+  include (episode_id, ordinal, q, recorded_at, reference_time, conversation_key);
+
+-- Stored as a full vector of `embedding` is, and for the same reason.
+do $$
+begin
+  if gnomon.embedding_dimension() <= 1900 then
+    alter table gnomon.passage_embedding alter column embedding set storage plain;
+  else
+    alter table gnomon.passage_embedding alter column embedding set storage external;
+  end if;
+end
+$$;
+
+alter table gnomon.passage_embedding enable row level security;
+
 -- A gap whose last attempt failed for a reason a retry cannot change, such as
 -- a model's refusal (#39). The gap listing skips it until the record is
 -- reset. A record names one gap: an Edge Version without a Sentence, a Node
@@ -1579,7 +1736,7 @@ alter table gnomon.gap_failure enable row level security;
 -- Erasure of the whole Scope deletes the row.
 create table gnomon.maintain_request (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   due_at timestamptz not null default pg_catalog.now(),
   lease_until timestamptz,
   request_seq bigint not null default 1,
@@ -1603,7 +1760,7 @@ alter table gnomon.maintain_request enable row level security;
 -- Scope, so a count never repeats.
 create table gnomon.erasure_count (
   tenant_id uuid not null,
-  scope text not null,
+  scope text not null check (gnomon.require_scope(scope)),
   erasures bigint not null default 1,
   primary key (tenant_id, scope)
 );
@@ -1629,6 +1786,8 @@ alter table gnomon.erasure_count enable row level security;
 --                          caller may both read and write.
 --   <table>_writer_update  `gnomon_writer` changes such rows, only in the
 --                          ways listed below.
+--   <table>_scheduler      `gnomon_scheduler` reads every row, of the stage
+--                          records and the `maintain` requests alone (below).
 --   <table>_writer_delete  `gnomon_writer` deletes such rows only when its
 --                          own transaction wrote them, which is how a second
 --                          write in one transaction replaces the first
@@ -1653,7 +1812,11 @@ alter table gnomon.erasure_count enable row level security;
 -- and reads and writes the tables it writes:
 --
 --   select  version, node, edge, sentence, summary, community
---   all     search_text, search_token, embedding, node_name
+--   all     search_text, search_token, embedding, node_name, passage,
+--           passage_token
+--
+-- The index of Passages writes what it reads from the Episodes its insert
+-- gave it, so it needs no policy on `episode` (ADR-0061).
 do $$
 declare
   t record;
@@ -1707,6 +1870,9 @@ begin
       ('stage_usage',          true,  true,  'true', 'true', false, null, null, null),
       ('search_text',          true,  false, 'true', 'true', false, 'all', null, null),
       ('search_token',         false, false, null, null, false, 'all', null, null),
+      ('passage',              false, false, null, null, false, 'all', null, null),
+      ('passage_token',        false, false, null, null, false, 'all', null, null),
+      ('passage_embedding',    true,  true,  null, null, false, null, null, null),
       ('embedding',            true,  true,  null, null, false, 'all', null, null),
       ('summary',              true,  true,
          'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select',
@@ -1773,6 +1939,16 @@ begin
   end loop;
 end
 $$;
+
+-- Finding due work reads across Tenants, so these two policies show
+-- `gnomon_scheduler` every row of the stage records and the `maintain`
+-- requests. A policy that names one role gives nothing to any other, so no
+-- caller and no other definer role reads a row it could not read before
+-- (ADR-0060).
+create policy stage_record_scheduler on gnomon.stage_record
+  for select to gnomon_scheduler using (true);
+create policy maintain_request_scheduler on gnomon.maintain_request
+  for select to gnomon_scheduler using (true);
 
 -- A gap failure is reset by the caller who may write its Scope, so the writer
 -- deletes it by Scope alone, not only when its own transaction wrote it.

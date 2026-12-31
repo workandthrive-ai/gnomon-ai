@@ -1,0 +1,159 @@
+{
+  "name": "an Erasure takes an Episode out of the Episodes Search finds",
+  "caller": {
+    "scopes": [
+      "support"
+    ]
+  },
+  "grants": [
+    "erasure"
+  ],
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel is late.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "erased": "/episode_id"
+      }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Kestrel is on time.",
+        "reference_time": "2026-03-02T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "kept": "/episode_id"
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel"
+      },
+      "expect": {
+        "ok": {
+          "episodes": [
+            {
+              "episode": "${erased}"
+            },
+            {
+              "episode": "${kept}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "erase_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "episode_id": "${erased}"
+      },
+      "expect": {
+        "ok": {}
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel"
+      },
+      "expect": {
+        "ok": {
+          "episodes": [
+            {
+              "episode": "${kept}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "late"
+      },
+      "expect": {
+        "ok": {
+          "episodes": []
+        }
+      }
+    },
+    {
+      "operation": "get_as_of",
+      "input": {
+        "tenant": "${tenant}",
+        "target": {
+          "type": "episode",
+          "id": "${kept}"
+        }
+      },
+      "expect": {
+        "ok": {}
+      },
+      "save": {
+        "kept_recorded": "/episode/recorded_at"
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel late",
+        "known_at": "${kept_recorded}"
+      },
+      "expect": {
+        "ok": {
+          "episodes": [
+            {
+              "episode": "${kept}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation": "erase_scope",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support"
+      },
+      "expect": {
+        "ok": {}
+      }
+    },
+    {
+      "operation": "search",
+      "input": {
+        "tenant": "${tenant}",
+        "text": "Kestrel"
+      },
+      "expect": {
+        "ok": {
+          "episodes": []
+        }
+      }
+    }
+  ]
+}

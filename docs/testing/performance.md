@@ -8,7 +8,7 @@ that asserts budgets within one run; `scripts/perf-compare.py` compares two runs
 or `cargo nextest run` of the workspace never builds or runs it.
 
 ```sh
-scripts/perf.sh                 # both images, then the 4 GiB case on each; about an hour on a quiet machine
+scripts/perf.sh                 # both images, then the 4 GiB case on each; a few hours on a quiet machine
 scripts/perf.sh search          # fused Search at 50,000 and 200,000 visible rows, on both images
                                 # (search50k and search200k run one size)
 scripts/perf.sh patch           # the patch cases on a small and a large Store, on both images
@@ -16,6 +16,9 @@ scripts/perf.sh capped          # 200,000 visible rows in a container capped at 
 scripts/perf.sh words           # Search and Resolution with realistic word frequencies at 50,000 and
                                 # 200,000 visible rows, then the long-text writes, on both images
                                 # (words50k, words200k and writes run one of them)
+scripts/perf.sh episodes        # Search with Episodes at 50,000 and 200,000 visible rows, and
+                                # add_episode without waiting at 200,000, on both images
+                                # (episodes50k and episodes200k run one size)
 PERF_IMAGES=pgvector scripts/perf.sh search
 
 # one case, on one image, with the settings the script uses (see scripts/perf.sh)
@@ -66,7 +69,49 @@ It asserts:
   open-ended patch that rewrites every Version of a Node of 200 Versions. Each limit is 1.5 times
   the p50 the suite measured after #84 on the slower image, and ADR-0007 records them.
 
+- the fused Search budgets with Episodes and Passages counted as visible rows (#684, ADR-0010,
+  ADR-0061), for a rare word, a mid word and a natural-language question at the current belief, and
+  for a question under a filter for a small Conversation. The same three classes have the same
+  budgets at a known-at, where about half of those rows are visible: about 100,000 at the 200,000
+  size and 25,000 at the 50,000 size. A query of one common word, and of the word the short Episodes share,
+  is recorded only;
+- `add_episode` with `wait: false` under 100 ms at p95 with 200,000 visible rows (ADR-0036), for a
+  message of 5 to 79 words and for one of 400 words.
+
 How a case measures:
+
+- The data set with Episodes (`gnomon_perf_episodes_<texts>_<hash>`) holds the data set with
+  realistic word frequencies at half a case's size, and Episodes of the same vocabulary, so about
+  half of the visible rows are Node Versions and half are Passages of Episodes that are not
+  retracted. A case counts the two. The Episodes are inserted with triggers on, under a worker's
+  claims, so the Store's own trigger writes their Passages, words and counts. Each Passage then
+  gets a vector near one of the data set's centres (#420), and those that say `noted` share one. One in ten says
+  `noted` and nothing else, and no other text holds that word, so a Search for it ties them all.
+  One in fifty has 400 words, which is two Passages, and the others 5 to 79. One in fifty is
+  retracted. Ten are in one small Conversation and the others in Conversations of twenty. They were
+  recorded over the same 600 days as the Node Versions, and the known-at is day 300. A small run,
+  `small_run_the_data_set_with_episodes_holds_the_passages_the_store_writes`, recounts the
+  Passages and their counts.
+- Its Search case takes 5 discarded calls and 50 timed ones of the whole fused Search for each read
+  and class, asking for 10 Episodes, then as many of `gnomon.search_episodes` alone, by the same
+  text and embedding, as the worker. Each Search has a query embedding, so each scans the bits of
+  the Passage vectors, and finds Episodes by vector too.
+  The classes are those of the word-frequency cases and the word the short Episodes share. The rare
+  and mid words are those that some Passage holds. The small Conversation is timed with a common
+  word and a question. By full text a question there often finds no Episode, because the cutoff
+  drops its common words and ten Episodes seldom hold the other two: at the 200,000 size a mid or
+  rare word of the question is in them for 4 of the 50 timed calls. By vector it finds some. The record holds, for each class, how many timed
+  calls found an Episode (`timed_calls_that_found_an_episode`), and the case fails when a class has
+  none. It also holds the rows visible at the known-at. No recall of Episode Search against unpruned
+  BM25 is measured.
+- `add_episode` is timed on a copy of the 200,000-row data set, dropped afterwards, through a
+  Pipeline whose model and embedder panic when called. Each call has a Speaker and a Conversation.
+  For each length it takes 5 discarded calls and 100 timed ones, commit included. It runs in the
+  stage of the 200,000-row Search, with `fsync` and autovacuum off, so the plans of its commit are
+  those of the statistics the build left.
+- The small runs, the tests named `small_run_*`, are ignored unless asked for. They run the same
+  cases at about 4,000 visible rows and assert no budget, to show that the cases work:
+  `cargo test -p gnomon --features performance --test performance small_run -- --ignored --test-threads=1`.
 
 - Search takes 10 discarded warm-up calls, then 100 timed ones, each a fresh text word and a fresh
   query vector near one of 200 subtopic centres. Then it times 50 more, after 5 discarded, with the
@@ -148,7 +193,8 @@ How a case measures:
   them. The Search cases and the patch case have their own time limits (`PERF_LIMIT_50K` 25 minutes,
   `PERF_LIMIT_200K` 45 minutes, `PERF_LIMIT_PATCH` 25 minutes), and so do the cases of #85
   (`PERF_LIMIT_WORDS_50K` 30 minutes, `PERF_LIMIT_WORDS_200K` 75 minutes, `PERF_LIMIT_WRITES` 15
-  minutes), so a stuck stage fails instead of running for hours.
+  minutes), as have those with Episodes (`PERF_LIMIT_EPISODES_50K` 30 minutes,
+  `PERF_LIMIT_EPISODES_200K` 75 minutes), so a stuck stage fails instead of running for hours.
 - In the first data set the query word is a number that one text holds. Those texts have no
   word-frequency structure, so the full-text branch costs less there than a real vocabulary would
   make it cost, which the data set with realistic word frequencies measures.
@@ -205,12 +251,14 @@ records). Records pair on the case, the image and the memory cap, and only when 
 matches. An edit to a migration renames a data set, and the seeded generator makes the same content
 under the new name, so the pair is made on the content. The script lists every timing in both runs
 (each object with `p50_ms` and `p95_ms`, so n, p50, p95, p99 and max) and applies the rules of
-*Timing runs* in `docs/agents/orchestration.md`. A finding is one of:
+*Timing runs* in `docs/agents/orchestration.md`. A small run (`episodes_small`,
+`add_episode_small`) is named and not judged, because it asserts no budget. A finding is one of:
 
-- `budget`: a fused Search p95 at or over an asserted budget (ADR-0010);
+- `budget`: a fused Search p95 at or over an asserted budget (ADR-0010), or a non-waiting
+  `add_episode` p95 at or over its own (ADR-0036);
 - `patch_limit`: a patch p50 over its limit, or the large Store over the size ratio (ADR-0007);
-- `p95_regression`: a Search or Resolution p95 up by 20% or more (the cases of the patch writes and
-  the long-text writes are not judged so);
+- `p95_regression`: a Search or Resolution p95 up by 20% or more (the cases of the patch writes, the
+  long-text writes and `add_episode` are not judged so);
 - `load`: a run of the pair flagged for load. A run flagged only for I/O pressure raises no finding
   of its own, is named in the report and counts.
 

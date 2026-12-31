@@ -108,6 +108,7 @@ fn fast() -> Timing {
         lease_margin: Duration::from_secs(30),
         poll_interval: Duration::from_millis(20),
         max_attempts: 5,
+        retry_for: Duration::ZERO,
         conflict_reruns: 1,
         conflict_backoff: Duration::from_millis(10),
     }

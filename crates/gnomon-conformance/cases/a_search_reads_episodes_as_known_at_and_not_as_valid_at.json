@@ -1,0 +1,79 @@
+{
+  "name": "Search leaves out an Episode recorded after known-at or retracted by then, and ignores valid-at",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I lived in Berlin in 2020.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": { "ok": {} },
+      "save": { "first": "/episode_id" }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "episode", "id": "${first}" } },
+      "expect": { "ok": {} },
+      "save": { "first_recorded": "/episode/recorded_at" }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I still miss Berlin a lot.",
+        "reference_time": "2026-03-02T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": { "ok": {} },
+      "save": { "second": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Berlin", "known_at": "2000-01-01T00:00:00Z" },
+      "expect": { "ok": { "episodes": [] } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Berlin", "known_at": "${first_recorded}" },
+      "expect": { "ok": { "episodes": [{ "episode": "${first}" }] } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "lived", "valid_at": "2020-06-01T00:00:00Z" },
+      "expect": { "ok": { "episodes": [{ "episode": "${first}" }] } }
+    },
+    {
+      "operation": "retract_episode",
+      "input": { "tenant": "${tenant}", "episode_id": "${first}" },
+      "expect": { "ok": {} },
+      "save": { "retracted_at": "/recorded_at" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "lived" },
+      "expect": { "ok": { "episodes": [] } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "lived", "known_at": "${retracted_at}" },
+      "expect": { "ok": { "episodes": [] } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "lived", "known_at": "${first_recorded}" },
+      "expect": { "ok": { "episodes": [{ "episode": "${first}" }] } }
+    },
+    {
+      "operation": "get_as_of",
+      "input": { "tenant": "${tenant}", "target": { "type": "episode", "id": "${first}" } },
+      "expect": { "ok": { "episode": { "content": "I lived in Berlin in 2020." } } }
+    }
+  ]
+}

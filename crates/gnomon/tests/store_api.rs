@@ -219,10 +219,12 @@ use support::{tenant, user};
 fn episode(tenant: TenantId, scope: &str, content: &str) -> NewEpisode {
     NewEpisode {
         tenant: Some(tenant),
-        scope: Scope::new(scope),
-        content: content.to_owned(),
-        reference_time: "2024-03-14T09:30:00Z".parse().unwrap(),
         authority: Some(3),
+        ..NewEpisode::new(
+            Scope::new(scope),
+            content.to_owned(),
+            "2024-03-14T09:30:00Z".parse().unwrap(),
+        )
     }
 }
 

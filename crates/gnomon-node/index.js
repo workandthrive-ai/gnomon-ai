@@ -23,6 +23,10 @@
 // readKind). Erasure and Kind registration fail with the code `forbidden`
 // until the deployment grants them.
 //
+// client.runDue() finds the Tenant and Scope pairs with due work itself and
+// runs them, so an application with no server can drive the queue from its
+// own schedule without listing its Scopes.
+//
 // client.asWorker(tenant, scope, user?) gives a caller for the queue:
 // runQueue runs queued stages within a deadline and countDue says how many
 // are due. The binding starts no worker of its own, so a consumer calls
@@ -34,6 +38,10 @@
 // A request is the body the HTTP route takes, with the same snake_case keys,
 // and a result is the body it returns, so the conformance cases replay here
 // unchanged.
+//
+// context, search and an addEpisode with `wait: false` also take
+// { deadline_ms } as a second argument. A call still running then ends with
+// the code 'unavailable' and frees its place in the pool.
 
 const native = require('./native.js')
 
@@ -119,6 +127,14 @@ const OPERATIONS = Object.freeze({
   kindSchemas: 'kind_schemas',
 })
 
+// The result of a native call, which settles with { ok } or an error.
+function result(outcome) {
+  if ('error' in outcome) {
+    throw new GnomonError(outcome.error, outcome.message, outcome.privateDetail)
+  }
+  return outcome.ok
+}
+
 // A Client acting as one user, or as the worker of one Scope. Every method
 // returns a Promise. Dropping the Promise does not stop the call: it runs to
 // its end in Rust.
@@ -128,19 +144,15 @@ class Caller {
   }
 
   // Runs one operation by name, with the request body the HTTP route takes.
-  async call(operation, request = {}) {
-    const outcome = await this._inner.call(operation, request)
-    if ('error' in outcome) {
-      throw new GnomonError(outcome.error, outcome.message, outcome.privateDetail)
-    }
-    return outcome.ok
+  async call(operation, request = {}, options = null) {
+    return result(await this._inner.call(operation, request, options))
   }
 }
 
 for (const [method, operation] of Object.entries(OPERATIONS)) {
   Object.defineProperty(Caller.prototype, method, {
-    value: function (request = {}) {
-      return this.call(operation, request)
+    value: function (request = {}, options = null) {
+      return this.call(operation, request, options)
     },
     writable: true,
     configurable: true,
@@ -235,6 +247,15 @@ class Client {
     } catch (e) {
       rethrow(e)
     }
+  }
+
+  // Finds the Tenant and Scope pairs with due work and runs their stages, in
+  // turn, until no pair is left, deadline_ms passes or max_stages have run.
+  // It needs no list of Scopes, and acts on each pair as its worker alone.
+  // Call it from your own schedule when you run no server, and again while
+  // work_left is true. `tenant` restricts it to one Tenant's work.
+  async runDue(request = {}) {
+    return result(await this._inner.runDue(request))
   }
 
   // A caller that runs each call as the user the verified `claims` name,

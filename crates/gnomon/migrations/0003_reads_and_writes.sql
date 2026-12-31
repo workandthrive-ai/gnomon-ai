@@ -246,12 +246,23 @@
 --
 -- A claim (`gnomon.claim_stage`) takes one record that is pending, retry-due
 -- or running with an expired lease, sets it running with a lease, counts the
--- attempt and returns it. The Store commits the claim as its own call. The
+-- attempt and returns it. A claim that is given a retry limit marks a record
+-- past it failed instead. The Store commits the claim as its own call. The
 -- claim locks the record with FOR UPDATE SKIP LOCKED, so two concurrent
 -- claimers never get the same record: the second skips the record the first
 -- holds and takes another, or none. Every time is the database's clock,
 -- `now()`, so workers on hosts whose clocks differ agree on when a lease
 -- expires and when a retry is due. A lease of zero expires at once.
+--
+-- Arrival order (ADR-0060). A record written with the mark `in_order` is in
+-- the order of its Scope: by creation time, then Episode. The Pipeline marks
+-- the Extraction record of an `add_episode` that does not wait, and no other.
+-- While a record of the order is running, a claim takes no other record of
+-- the order in that Scope. Otherwise it takes only the first one that is
+-- pending or waiting for a retry, once it is due. A record that succeeded or
+-- failed holds nothing back, and a record outside the order is held back by
+-- none. A claim of a record of the order also holds the lock of the Scope's
+-- queue until it commits.
 --
 -- A finish (`gnomon.finish_stage`) names the `claim_id` its claim returned.
 -- It finishes the record only while the record is still running under that
@@ -430,7 +441,11 @@ create function gnomon.record_episode(
   p_scope text,
   p_content text,
   p_reference_time timestamptz,
-  p_authority integer
+  p_authority integer,
+  p_speaker text default null,
+  p_conversation text default null,
+  p_evidence boolean default true,
+  p_from_person boolean default false
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -440,8 +455,11 @@ create function gnomon.record_episode(
     perform gnomon.require_read_committed();
     perform gnomon.refuse_read_only_scope(p_scope);
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
-    insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
-      values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority)
+    insert into gnomon.episode
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+         evidence, from_person)
+      values (p_tenant_id, p_scope, gnomon.uuid_v7(), p_content, p_reference_time, p_authority,
+              p_speaker, p_conversation, p_evidence, p_from_person)
       returning id into v_id;
     return v_id;
   end
@@ -459,7 +477,11 @@ create function gnomon.record_episode_with_id(
   p_id uuid,
   p_content text,
   p_reference_time timestamptz,
-  p_authority integer
+  p_authority integer,
+  p_speaker text default null,
+  p_conversation text default null,
+  p_evidence boolean default true,
+  p_from_person boolean default false
 ) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -472,8 +494,11 @@ create function gnomon.record_episode_with_id(
       raise exception using errcode = '9GW01', message = 'an Episode ID is required';
     end if;
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
-    insert into gnomon.episode (tenant_id, scope, id, content, reference_time, authority)
-      values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority)
+    insert into gnomon.episode
+        (tenant_id, scope, id, content, reference_time, authority, speaker, conversation,
+         evidence, from_person)
+      values (p_tenant_id, p_scope, p_id, p_content, p_reference_time, p_authority,
+              p_speaker, p_conversation, p_evidence, p_from_person)
       returning id into v_id;
     return v_id;
   end
@@ -492,16 +517,66 @@ create function gnomon.read_episode(p_tenant_id uuid, p_episode_id uuid)
     recorded_at timestamptz,
     recorded_by text,
     retracted_at timestamptz,
-    retracted_by text
+    retracted_by text,
+    speaker text,
+    conversation text,
+    evidence boolean,
+    from_person boolean
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
     select e.tenant_id, e.scope, e.id, e.content, e.reference_time, e.authority, e.recorded_at,
-           e.recorded_by, r.recorded_at, r.recorded_by
+           e.recorded_by, r.recorded_at, r.recorded_by, e.speaker, e.conversation, e.evidence,
+           e.from_person
     from gnomon.episode e
     left join gnomon.episode_retraction r
       on r.tenant_id = e.tenant_id and r.episode_id = e.id
     where e.tenant_id = p_tenant_id and e.id = p_episode_id
+  $$;
+
+-- The Episodes Extraction reads as background for one: at most `p_limit` of
+-- the Episodes just before it in its Conversation and Scope, oldest first,
+-- each with its content and Speaker.
+-- One Episode is before another by Reference time, then Recorded time, then
+-- ID, so an imported Conversation is read in the order it was said. One
+-- recorded later than this Episode is left out, whatever its Reference time,
+-- so a queued or retried stage reads what a waiting call read (ADR-0034). An
+-- Episode with no Conversation has none. A retracted Episode is left out: a
+-- Retraction leaves the graph as an Erasure would, so what it said is not
+-- read again for a later one.
+--
+-- The read starts at the Episode's place in the Conversation and stops at the
+-- limit, so it never sorts the whole Conversation. So the Episode is read on
+-- its own, not joined to the earlier ones, and the `offset 0` keeps the
+-- planner from making an anti-join of the Retraction lookup.
+create function gnomon.read_background(p_tenant_id uuid, p_episode_id uuid, p_limit integer)
+  returns table (id uuid, content text, speaker text)
+  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  declare
+    e gnomon.episode%rowtype;
+  begin
+    select x.* into e from gnomon.episode x
+    where x.tenant_id = p_tenant_id and x.id = p_episode_id;
+    return query
+      select b.id, b.content, b.speaker
+      from (
+        select p.id, p.content, p.speaker, p.reference_time, p.recorded_at
+        from gnomon.episode p
+        where p.tenant_id = e.tenant_id and p.scope = e.scope
+          and p.conversation_key = e.conversation_key
+          and p.conversation = e.conversation
+          and (p.reference_time, p.recorded_at, p.id) < (e.reference_time, e.recorded_at, e.id)
+          and p.recorded_at <= e.recorded_at
+          and not exists (
+            select from gnomon.episode_retraction r
+            where r.tenant_id = p.tenant_id and r.episode_id = p.id
+            offset 0)
+        order by p.reference_time desc, p.recorded_at desc, p.id desc
+        limit p_limit
+      ) b
+      order by b.reference_time, b.recorded_at, b.id;
+  end
   $$;
 
 -- An Episode never changes (ADR-0003). The eraser holds UPDATE of its
@@ -3283,6 +3358,52 @@ create function gnomon.episode_retraction_check_insert() returns trigger
 create trigger episode_retraction_check_insert before insert on gnomon.episode_retraction
   for each row execute function gnomon.episode_retraction_check_insert();
 
+-- Nothing is derived from an Episode that is not evidence, such as an agent's
+-- reply: no Contribution, statement, bound statement or Citation, of a
+-- Version, a Summary or a Community, names one (ADR-0034). The mark never
+-- changes, so the row's insert is the time to judge it, under the claims that
+-- insert it, and not at commit. Erasure's replay is let past, as it is past
+-- the other checks of a write (ADR-0009).
+create function gnomon.write_of_non_evidence_check() returns trigger
+  language plpgsql security invoker set search_path = pg_catalog, pg_temp
+  as $$
+  begin
+    if exists (
+      select from gnomon.episode e
+      where e.tenant_id = new.tenant_id and e.id = new.episode_id and not e.evidence
+    ) then
+      raise exception using errcode = '9GW01',
+        message = format('Episode %s is not evidence, and no Contribution, statement, '
+          'bound statement or Citation is made of it', new.episode_id);
+    end if;
+    return new;
+  end
+  $$;
+
+create trigger statement_of_non_evidence before insert on gnomon.statement
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger contribution_of_non_evidence before insert on gnomon.contribution
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger bound_statement_of_non_evidence before insert on gnomon.bound_statement
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger citation_of_non_evidence before insert on gnomon.citation
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger summary_citation_of_non_evidence before insert on gnomon.summary_citation
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
+create trigger community_citation_of_non_evidence before insert on gnomon.community_citation
+  for each row when (not gnomon.running_as_eraser())
+  execute function gnomon.write_of_non_evidence_check();
+
 -- A retracted Episode takes no new rows (ADR-0028, #258). At commit, a
 -- transaction is refused if it inserted a Contribution, statement, bound
 -- statement or Citation, of a Version, a Summary or a Community, that names
@@ -4361,9 +4482,15 @@ create function gnomon.merge_versions(
   $$;
 
 -- Writes a pending record of a stage of an Episode the caller sees, unless a
--- record of that stage exists already, which it leaves as it is.
-create function gnomon.stage_pending(p_tenant_id uuid, p_episode_id uuid, p_stage text)
-  returns void
+-- record of that stage exists already, which it leaves as it is. With
+-- `p_in_order` the record it writes is in the arrival order of its Scope,
+-- which the claim keeps (ADR-0060).
+create function gnomon.stage_pending(
+  p_tenant_id uuid,
+  p_episode_id uuid,
+  p_stage text,
+  p_in_order boolean default false
+) returns void
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
@@ -4379,68 +4506,190 @@ create function gnomon.stage_pending(p_tenant_id uuid, p_episode_id uuid, p_stag
         message = pg_catalog.format('Episode %s is not visible to the caller', p_episode_id);
     end if;
     perform gnomon.refuse_read_only_scope(v_scope);
-    insert into gnomon.stage_record (tenant_id, scope, episode_id, stage)
-      values (p_tenant_id, v_scope, p_episode_id, p_stage)
+    insert into gnomon.stage_record (tenant_id, scope, episode_id, stage, in_order)
+      values (p_tenant_id, v_scope, p_episode_id, p_stage, p_in_order)
       on conflict (tenant_id, episode_id, stage) do nothing;
   end
   $$;
 
--- Claims one due record in the caller's writable Scopes, or of one Episode
--- when `p_episode_id` is not null: pending, retry-due, or running with an
--- expired lease, the one due longest first. It returns the claimed record,
--- or no row. A claim is a write, so a record of a read-only Scope is never
--- claimed, and naming an Episode of one is refused.
-create function gnomon.claim_stage(p_tenant_id uuid, p_episode_id uuid, p_lease interval)
+-- The key of the lock on a Scope's queue. A claim of a record in the arrival
+-- order takes it in exclusive mode, so two claims never choose the first
+-- record of one Scope at once (ADR-0060).
+create function gnomon.queue_lock_key(p_tenant_id uuid, p_scope text)
+  returns bigint
+  language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
+  as $$ select pg_catalog.hashtextextended(p_tenant_id::text || '/' || p_scope, 4) $$;
+
+-- The records of `p_scopes` a claim may take now, or those of one Episode
+-- when `p_episode_id` is not null, each with the time it has been due since:
+-- every due record outside the arrival order, and of each Scope's records in
+-- the order, the first of those not yet finished, when it is due (ADR-0060).
+-- A running record is first even when an earlier one has since appeared.
+-- Otherwise the order is by creation time, then Episode. The named Episode
+-- narrows the answer after the first record is chosen, so naming a later
+-- Episode gets nothing.
+create function gnomon.claimable_stages(p_tenant_id uuid, p_scopes text[], p_episode_id uuid)
+  returns table (
+    scope text,
+    episode_id uuid,
+    stage text,
+    in_order boolean,
+    due_at timestamptz,
+    status gnomon.stage_status,
+    attempts integer
+  )
+  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    with unfinished as (
+      select d.scope, d.episode_id, d.stage, d.in_order, d.status, d.attempts, d.created_at,
+             case d.status
+               when 'pending' then d.created_at
+               when 'retry' then d.retry_at
+               else d.lease_until
+             end as due_at
+      from gnomon.stage_record d
+      where d.tenant_id = p_tenant_id
+        and d.scope = any(p_scopes)
+        and d.status in ('pending', 'running', 'retry')
+    ),
+    first_in_order as (
+      select distinct on (u.scope) u.*
+      from unfinished u
+      where u.in_order
+      order by u.scope, u.status <> 'running', u.created_at, u.episode_id, u.stage
+    )
+    select c.scope, c.episode_id, c.stage, c.in_order, c.due_at, c.status, c.attempts
+    from (
+      select u.* from unfinished u where not u.in_order
+      union all
+      select f.* from first_in_order f
+    ) c
+    where (c.status = 'pending' or c.due_at <= pg_catalog.now())
+      and (p_episode_id is null or c.episode_id = p_episode_id)
+  $$;
+
+-- Claims one record a claim may take (`gnomon.claimable_stages`) in the
+-- caller's writable Scopes, or of one Episode when `p_episode_id` is not
+-- null: the first attempt of a Passage embedding stage before any other, so
+-- that it does not wait behind model calls (ADR-0036), and then the one due
+-- longest first. A later attempt of a Passage embedding stage has no such
+-- priority, or an embedder that fails could keep every Extraction of the Scope
+-- waiting (ADR-0060). A record of the stage `p_skip_stage` is passed over: a
+-- waiting call leaves a stage that failed to a later attempt and runs the
+-- rest. It returns the claimed record, or no row.
+--
+-- With `p_max_attempts`, a record that has had that many attempts, and at
+-- least one, and was queued `p_retry_for` ago or longer, has passed the retry
+-- limit (ADR-0060). For a record waiting for a retry, that time is counted to
+-- the end of its last attempt, so a retry set before it passed still runs.
+-- The claim does not take a record past the limit. It marks it failed and
+-- goes on to the next record. A record that was running keeps no finish to
+-- tell why, so its error is `stage.abandoned`, and one waiting for a retry
+-- keeps the error of its last attempt.
+-- A claim is a write, so a record of a read-only Scope is never claimed, and
+-- naming an Episode of one is refused.
+--
+-- Before it takes a record in the arrival order, the claim takes the lock of
+-- the Scope's queue without waiting, and skips the Scope when another claim
+-- holds it. It reads the records again after it holds the lock, which ends
+-- when the claim commits. A record outside the order needs no such lock.
+create function gnomon.claim_stage(
+  p_tenant_id uuid,
+  p_episode_id uuid,
+  p_lease interval,
+  p_max_attempts integer default null,
+  p_retry_for interval default null,
+  p_skip_stage text default null
+)
   returns setof gnomon.stage_record
   language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
   as $$
   declare
     v_scopes text[];
+    v_next record;
+    v_taken gnomon.stage_record;
   begin
     perform gnomon.require_read_committed();
     if p_lease is null or p_lease < interval '0' then
       raise exception using errcode = '9GW01', message = 'a lease is zero or longer';
     end if;
+    if p_retry_for < interval '0' then
+      raise exception using errcode = '9GW01', message = 'a retry span is zero or longer';
+    end if;
     if p_episode_id is not null then
       perform gnomon.refuse_read_only_scope(e.scope)
         from gnomon.episode e where e.tenant_id = p_tenant_id and e.id = p_episode_id;
     end if;
-    -- A claim names no Scope, so it locks those with a due record that are
-    -- free, and claims in them.
+    -- A claim names no Scope, so it locks those with a record to claim that
+    -- are free, and claims in them.
     v_scopes := gnomon.lock_free_scopes(p_tenant_id, array(
-      select distinct d.scope from gnomon.stage_record d
-      where d.tenant_id = p_tenant_id
-        and d.scope = any(gnomon.writable_scopes())
-        and (p_episode_id is null or d.episode_id = p_episode_id)
-        and (d.status = 'pending'
-             or (d.status = 'retry' and d.retry_at <= pg_catalog.now())
-             or (d.status = 'running' and d.lease_until <= pg_catalog.now()))));
-    return query
-      update gnomon.stage_record r
-        set status = 'running',
-            attempts = r.attempts + 1,
-            claim_id = pg_catalog.gen_random_uuid(),
-            lease_until = pg_catalog.now() + p_lease,
-            retry_at = null,
-            updated_at = pg_catalog.now()
-        where (r.tenant_id, r.episode_id, r.stage) = (
-          select d.tenant_id, d.episode_id, d.stage
-          from gnomon.stage_record d
-          where d.tenant_id = p_tenant_id
-            and d.scope = any(v_scopes)
-            and (p_episode_id is null or d.episode_id = p_episode_id)
-            and (d.status = 'pending'
-                 or (d.status = 'retry' and d.retry_at <= pg_catalog.now())
-                 or (d.status = 'running' and d.lease_until <= pg_catalog.now()))
-          order by case d.status
-                     when 'pending' then d.created_at
-                     when 'retry' then d.retry_at
-                     else d.lease_until
-                   end,
-                   d.episode_id, d.stage
-          limit 1
-          for update skip locked)
-        returning r.*;
+      select distinct c.scope
+      from gnomon.claimable_stages(p_tenant_id, gnomon.writable_scopes(), p_episode_id) c));
+    for v_next in
+      select c.* from gnomon.claimable_stages(p_tenant_id, v_scopes, p_episode_id) c
+      where c.stage is distinct from p_skip_stage
+      order by c.stage <> 'passage_embeddings' or c.attempts > 0, c.due_at, c.episode_id, c.stage
+    loop
+      continue when v_next.in_order
+        and not pg_catalog.pg_try_advisory_xact_lock(
+          gnomon.queue_lock_key(p_tenant_id, v_next.scope));
+      -- A record past the retry limit is marked failed, and the next one of
+      -- the order takes its place.
+      loop
+        -- This statement reads the records again, after the lock. Another
+        -- claim or a finish may still change the record it chooses before the
+        -- row is locked, so it takes the record only while its status and
+        -- attempts are as read.
+        select r.* into v_taken
+          from gnomon.stage_record r
+          where (r.tenant_id, r.episode_id, r.stage) = (
+            select d.tenant_id, d.episode_id, d.stage
+            from gnomon.stage_record d
+            where d.tenant_id = p_tenant_id
+              and (d.episode_id, d.stage, d.status, d.attempts) = (
+                select c.episode_id, c.stage, c.status, c.attempts
+                from gnomon.claimable_stages(p_tenant_id, array[v_next.scope], p_episode_id) c
+                -- Of the order, whichever record is first now. Outside it,
+                -- the record chosen above.
+                where c.in_order = v_next.in_order
+                  and (c.in_order
+                       or (c.episode_id = v_next.episode_id and c.stage = v_next.stage)))
+            for update skip locked);
+        exit when not found;
+        -- `greatest` passes over a null, so the limit is asked for first.
+        if p_max_attempts is not null
+           and v_taken.attempts >= greatest(p_max_attempts, 1)
+           and v_taken.created_at
+             <= (case v_taken.status when 'retry' then v_taken.updated_at
+                                     else pg_catalog.now() end)
+                - coalesce(p_retry_for, interval '0') then
+          update gnomon.stage_record r
+            set status = 'failed',
+                lease_until = null,
+                retry_at = null,
+                last_error_code = case when r.status = 'running' then 'stage.abandoned'
+                                       else r.last_error_code end,
+                last_error_status = case when r.status = 'running' then null
+                                         else r.last_error_status end,
+                updated_at = pg_catalog.now()
+            where r.tenant_id = p_tenant_id and r.episode_id = v_taken.episode_id
+              and r.stage = v_taken.stage;
+          continue;
+        end if;
+        return query
+          update gnomon.stage_record r
+            set status = 'running',
+                attempts = r.attempts + 1,
+                claim_id = pg_catalog.gen_random_uuid(),
+                lease_until = pg_catalog.now() + p_lease,
+                retry_at = null,
+                updated_at = pg_catalog.now()
+            where r.tenant_id = p_tenant_id and r.episode_id = v_taken.episode_id
+              and r.stage = v_taken.stage
+            returning r.*;
+        return;
+      end loop;
+    end loop;
   end
   $$;
 
@@ -4632,6 +4881,9 @@ create function gnomon.schedule_maintain(p_tenant_id uuid, p_every interval)
       select p_tenant_id, s
       from pg_catalog.unnest(
         gnomon.lock_free_scopes(p_tenant_id, gnomon.writable_scopes())) s
+      -- A claim may list a key no Scope can have, which holds nothing to
+      -- maintain and must not stop the schedule of the others.
+      where gnomon.is_scope(s)
       on conflict (tenant_id, scope) do update
         set due_at = least(m.due_at, coalesce(m.last_run_at, pg_catalog.now()) + p_every)
         where m.due_at > coalesce(m.last_run_at, pg_catalog.now()) + p_every;
@@ -4733,7 +4985,8 @@ create function gnomon.finish_maintain(
   $$;
 
 -- How many stage records and `maintain` requests are due in the caller's
--- writable Scopes: the ones a claim would take.
+-- writable Scopes: the ones a claim would take. So of a Scope's records in the
+-- arrival order it counts one at most (ADR-0060).
 create function gnomon.count_due(p_tenant_id uuid)
   returns table (stages bigint, maintains bigint)
   language plpgsql stable security definer set search_path = pg_catalog, pg_temp
@@ -4741,18 +4994,64 @@ create function gnomon.count_due(p_tenant_id uuid)
   begin
     perform gnomon.require_read_committed();
     return query
-      select (select pg_catalog.count(*) from gnomon.stage_record d
-              where d.tenant_id = p_tenant_id
-                and d.scope = any(gnomon.writable_scopes())
-                and (d.status = 'pending'
-                     or (d.status = 'retry' and d.retry_at <= pg_catalog.now())
-                     or (d.status = 'running' and d.lease_until <= pg_catalog.now()))),
+      select (select pg_catalog.count(*)
+              from gnomon.claimable_stages(p_tenant_id, gnomon.writable_scopes(), null)),
              (select pg_catalog.count(*) from gnomon.maintain_request m
               where m.tenant_id = p_tenant_id
                 and m.scope = any(gnomon.writable_scopes())
                 and m.due_at <= pg_catalog.now()
                 and (m.lease_until is null or m.lease_until <= pg_catalog.now()));
   end
+  $$;
+
+-- The Tenant and Scope pairs with due work, each once, in no particular
+-- order, and nothing else of them. A pair has due work when it holds a stage
+-- record a claim would take or a `maintain` request that is due. It takes no
+-- lock and reads no claims (ADR-0060).
+--
+-- It is owned by `gnomon_scheduler`, whose policies show it every Tenant and
+-- Scope of the two tables, and only `gnomon_worker` may execute it. So it
+-- states the rule of `gnomon.claimable_stages` itself, because the scheduler
+-- holds no right to execute that function, and a change to the one is a change
+-- to the other.
+--
+-- Finished records stay, so it must read the unfinished ones by their partial
+-- index. Under row-level security the planner cannot use the statistics of
+-- `status` and takes most records for unfinished, so it is told not to scan
+-- the table.
+create function gnomon.due_pairs()
+  returns table (tenant_id uuid, scope text)
+  language sql stable security definer set search_path = pg_catalog, pg_temp
+  set enable_seqscan = off
+  as $$
+    with unfinished as (
+      select d.tenant_id, d.scope, d.episode_id, d.stage, d.in_order, d.status, d.created_at,
+             case d.status
+               when 'pending' then d.created_at
+               when 'retry' then d.retry_at
+               else d.lease_until
+             end as due_at
+      from gnomon.stage_record d
+      where d.status in ('pending', 'running', 'retry')
+    ),
+    first_in_order as (
+      select distinct on (u.tenant_id, u.scope) u.*
+      from unfinished u
+      where u.in_order
+      order by u.tenant_id, u.scope, u.status <> 'running', u.created_at, u.episode_id, u.stage
+    )
+    select c.tenant_id, c.scope
+    from (
+      select u.* from unfinished u where not u.in_order
+      union all
+      select f.* from first_in_order f
+    ) c
+    where c.status = 'pending' or c.due_at <= pg_catalog.now()
+    union
+    select m.tenant_id, m.scope
+    from gnomon.maintain_request m
+    where m.due_at <= pg_catalog.now()
+      and (m.lease_until is null or m.lease_until <= pg_catalog.now())
   $$;
 
 -- A refused write raises SQLSTATE 9GW01 with a message that says why, as on

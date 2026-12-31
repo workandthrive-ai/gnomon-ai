@@ -108,10 +108,11 @@ impl World {
         self.caller()
             .record_episode(&NewEpisode {
                 tenant: Some(self.tenant),
-                scope: Scope::new(SCOPE),
-                content: format!("an Episode from {reference_time}"),
-                reference_time,
-                authority: None,
+                ..NewEpisode::new(
+                    Scope::new(SCOPE),
+                    format!("an Episode from {reference_time}"),
+                    reference_time,
+                )
             })
             .await
             .unwrap()
@@ -573,10 +574,7 @@ async fn an_edges_endpoints_may_be_in_any_scope_of_the_tenant_the_caller_can_see
             let ep = caller
                 .record_episode(&NewEpisode {
                     tenant: Some(w.tenant),
-                    scope: Scope::new(scope),
-                    content: format!("a Node in {scope}"),
-                    reference_time: day(1),
-                    authority: None,
+                    ..NewEpisode::new(Scope::new(scope), format!("a Node in {scope}"), day(1))
                 })
                 .await
                 .unwrap();
@@ -671,10 +669,7 @@ async fn an_edge_reads_as_no_edge_to_a_caller_who_cannot_see_either_endpoint() {
         let ep = caller
             .record_episode(&NewEpisode {
                 tenant: Some(w.tenant),
-                scope: Scope::new("shared"),
-                content: "a Node in shared".into(),
-                reference_time: day(1),
-                authority: None,
+                ..NewEpisode::new(Scope::new("shared"), "a Node in shared", day(1))
             })
             .await
             .unwrap();
@@ -736,10 +731,7 @@ async fn an_edge_to_a_node_in_another_tenant_is_refused() {
         let ep = caller
             .record_episode(&NewEpisode {
                 tenant: Some(other),
-                scope: Scope::new(SCOPE),
-                content: "another Tenant's Episode".into(),
-                reference_time: day(1),
-                authority: None,
+                ..NewEpisode::new(Scope::new(SCOPE), "another Tenant's Episode", day(1))
             })
             .await
             .unwrap();
@@ -1372,10 +1364,12 @@ async fn ranked_merge_and_bound_statements_apply_to_edges_as_to_nodes() {
             w.caller()
                 .record_episode(&NewEpisode {
                     tenant: Some(w.tenant),
-                    scope: Scope::new(SCOPE),
-                    content: "an Episode with an Authority".into(),
-                    reference_time,
                     authority: Some(authority),
+                    ..NewEpisode::new(
+                        Scope::new(SCOPE),
+                        "an Episode with an Authority",
+                        reference_time,
+                    )
                 })
                 .await
                 .unwrap()

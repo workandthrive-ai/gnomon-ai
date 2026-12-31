@@ -108,6 +108,13 @@ def test_the_methods_and_their_arguments_are_the_python_bindings() -> None:
     binding = method_arguments(BINDING / "_gnomon.pyi")
     client = method_arguments(Path(gnomon_client.__file__).parent / "methods.py")
     del client["call"], client["call_sync"]
+    # The bindings alone take a deadline on these calls (ADR-0040): it is no
+    # field of a request, so the HTTP API has nothing to send it in.
+    for operation in ("add_episode", "context", "search"):
+        for name in (operation, f"{operation}_sync"):
+            positional, named = binding[name]
+            assert "deadline_ms" in named, name
+            binding[name] = (positional, named - {"deadline_ms"})
     assert client == binding
     assert {*gnomon_client.OPERATIONS, *(f"{o}_sync" for o in gnomon_client.OPERATIONS)} == set(binding)
     for name in binding:
@@ -137,7 +144,7 @@ def test_a_method_posts_its_request_to_the_route_under_the_base_url() -> None:
 
     with stub(lambda _: Reply(body='{"results":[]}')) as (url, requests):
         caller = Client(f"{url}/memory/").as_user(token)
-        assert caller.search_sync(text="Jo") == {"results": []}
+        assert dict(caller.search_sync(text="Jo")) == {"results": []}
         assert asyncio.run(caller.list_node_episodes("n", limit=2)) == {"results": []}
 
     first, second = requests

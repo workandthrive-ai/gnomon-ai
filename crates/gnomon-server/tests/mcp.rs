@@ -30,6 +30,7 @@ use erasure_checks::Erasures;
 use gnomon::api::{Operation, REGISTRY};
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{EmbedderConfig, McpConfig, WorkerConfig};
+use gnomon::embed::Embedder;
 use gnomon::model::Models;
 use gnomon::pipeline::{ContextRequest, Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
@@ -1068,13 +1069,29 @@ async fn the_served_tool_list_does_not_change() {
 /// `context` over MCP returns only the text, so the runner sends the same
 /// input over HTTP too, checks that MCP's text is the HTTP text, gives the
 /// case the HTTP answer, rows and all, and reports both Surfaces.
+///
+/// The tool records a Note and takes no Authority, Speaker, evidence mark or
+/// person mark. A step that names one is first sent to the tool, which must
+/// refuse it, and then over HTTP as setup, and reports both. An `add_episode`
+/// step that names none runs on the tool, and when `get_as_of` reads that
+/// Episode back the runner checks that it is a Note and gives the case the
+/// Authority and Speaker the input named: none.
 struct Mcp {
     waits: Running,
     returns: Running,
+    /// The IDs of the Notes the tool recorded.
+    notes: Mutex<HashSet<Value>>,
 }
+
+/// The arguments of `add_episode` that the tool does not take.
+const NOT_TOOL_ARGUMENTS: [&str; 4] = ["authority", "speaker", "evidence", "from_person"];
 
 impl Mcp {
     async fn start(url: &str) -> Mcp {
+        Mcp::start_with_embedder(url, None).await
+    }
+
+    async fn start_with_embedder(url: &str, embedder: Option<Arc<dyn Embedder>>) -> Mcp {
         let off = Components {
             worker: false,
             ..Components::all()
@@ -1087,17 +1104,45 @@ impl Mcp {
             elsewhere: true,
             ..WorkerConfig::default()
         };
+        let server = |worker: WorkerConfig| {
+            let (erasure, embedder) = (erasure.clone(), embedder.clone());
+            Running::start_configured_with_embedder(url, off, worker, erasure, embedder)
+        };
         Mcp {
-            waits: Running::start_configured(url, off, WorkerConfig::default(), erasure.clone())
-                .await,
-            returns: Running::start_configured(url, off, elsewhere, erasure).await,
+            waits: server(WorkerConfig::default()).await,
+            returns: server(elsewhere).await,
+            notes: Mutex::default(),
         }
+    }
+
+    /// `outcome` as the case reads it. A Note that `get_as_of` returns must
+    /// say it is one, and then shows the Authority and Speaker its step
+    /// named, which is none.
+    fn without_note_values(&self, operation: &str, mut outcome: Outcome) -> Outcome {
+        if operation == "get_as_of"
+            && let Outcome::Ok(body) = &mut outcome
+            && self.notes.lock().unwrap().contains(&body["episode"]["id"])
+        {
+            let episode = &mut body["episode"];
+            assert_eq!(episode["authority"], -1, "a Note's Authority");
+            assert_eq!(episode["speaker"], "agent", "a Note's Speaker");
+            assert_eq!(episode["evidence"], true, "a Note is evidence");
+            assert_eq!(episode["from_person"], false, "a Note is no person's");
+            episode["authority"] = Value::Null;
+            episode["speaker"] = Value::Null;
+        }
+        outcome
     }
 }
 
-/// `operation` as a tool call on `server`, as `caller`. A token the server
-/// refuses is the 401 challenge, which is the code `unauthenticated`.
-async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
+/// `operation` as a tool call on `server`, as `caller`, or `None` when the
+/// server refuses the token with the 401 challenge.
+async fn tool_result(
+    server: &Running,
+    caller: &Caller,
+    operation: &str,
+    input: Value,
+) -> Option<CallToolResult> {
     let kind = caller.token.as_deref().unwrap_or(default_token(operation));
     let token = server
         .issuer
@@ -1106,7 +1151,7 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
         Ok(client) => client,
         Err(refused) => {
             assert!(refused.auth_challenge().is_some(), "{refused}");
-            return Outcome::Error("unauthenticated".into());
+            return None;
         }
     };
     let Value::Object(arguments) = input else {
@@ -1116,6 +1161,15 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
         .call_tool(CallToolRequestParams::new(operation.to_owned()).with_arguments(arguments))
         .await
         .unwrap();
+    Some(result)
+}
+
+/// The outcome of `operation` as a tool call on `server`, as `caller`. A
+/// refused token is the code `unauthenticated`.
+async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input: Value) -> Outcome {
+    let Some(result) = tool_result(server, caller, operation, input).await else {
+        return Outcome::Error("unauthenticated".into());
+    };
     let structured = result.structured_content.clone();
     if result.is_error == Some(true) {
         let code = structured.expect("a structured error")["code"].clone();
@@ -1130,6 +1184,23 @@ async fn tool_outcome(server: &Running, caller: &Caller, operation: &str, input:
         }
         None => Outcome::Ok(Value::String(text(&result).to_owned())),
     }
+}
+
+/// Checks that `result` refuses one of the arguments of `input` that the tool
+/// does not take, and names it. Another fault of the input has the same code,
+/// so the code alone would let a tool that takes the argument pass.
+fn assert_refuses_an_argument(result: &CallToolResult, input: &Value) {
+    assert_eq!(result.is_error, Some(true), "{input}");
+    let refusal = result.structured_content.as_ref().unwrap();
+    assert_eq!(refusal["code"], "invalid_request", "{input}");
+    let detail = refusal["detail"].as_str().unwrap();
+    assert!(
+        NOT_TOOL_ARGUMENTS.iter().any(|argument| {
+            input.get(argument).is_some()
+                && detail.contains(&format!("`{argument}` is not an argument of the MCP tool"))
+        }),
+        "{input}: {detail}"
+    );
 }
 
 /// `operation` over the HTTP API of `server`, as `caller`.
@@ -1164,6 +1235,27 @@ impl Surface for Mcp {
                         ran: Ran::by_the_runner(),
                     }
                 }
+                // The tool takes none of these, so a step that names one is
+                // setup over the HTTP API (ADR-0034).
+                "add_episode"
+                    if NOT_TOOL_ARGUMENTS
+                        .iter()
+                        .any(|argument| input.get(argument).is_some()) =>
+                {
+                    let mut arguments = input.clone();
+                    arguments.as_object_mut().unwrap().remove("wait");
+                    let refused = tool_result(&self.waits, &caller, &operation, arguments)
+                        .await
+                        .expect("a token the server accepts");
+                    assert_refuses_an_argument(&refused, &input);
+                    Reply {
+                        outcome: http_outcome(&self.waits, &caller, &operation, input).await,
+                        ran: Ran {
+                            surfaces: vec![SurfaceName::Mcp, SurfaceName::Http],
+                            setup: true,
+                        },
+                    }
+                }
                 "add_episode" => {
                     let mut input = input;
                     let wait = input.as_object_mut().unwrap().remove("wait");
@@ -1171,9 +1263,12 @@ impl Surface for Mcp {
                         Some(Value::Bool(false)) => &self.returns,
                         _ => &self.waits,
                     };
-                    tool_outcome(server, &caller, &operation, input)
-                        .await
-                        .on(SurfaceName::Mcp)
+                    let outcome = tool_outcome(server, &caller, &operation, input).await;
+                    if let Outcome::Ok(added) = &outcome {
+                        let id = added["episode_id"].clone();
+                        self.notes.lock().unwrap().insert(id);
+                    }
+                    outcome.on(SurfaceName::Mcp)
                 }
                 "context" => {
                     let mcp = tool_outcome(&self.waits, &caller, &operation, input.clone()).await;
@@ -1195,8 +1290,8 @@ impl Surface for Mcp {
                 }
                 // Both servers have the switch on, so every tool is listed.
                 tool if Operation::named(tool).is_some_and(|o| o.mcp.is_some()) => {
-                    tool_outcome(&self.waits, &caller, &operation, input)
-                        .await
+                    let outcome = tool_outcome(&self.waits, &caller, &operation, input).await;
+                    self.without_note_values(&operation, outcome)
                         .on(SurfaceName::Mcp)
                 }
                 _ => Reply {
@@ -1233,7 +1328,8 @@ async fn every_case_passes_over_mcp() {
     for (file, case) in cases {
         let db = support::TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = OneSpanEach(Mcp::start(&db.login_url()).await);
+        let embedder = support::scripted_embedder::for_case(&case);
+        let surface = OneSpanEach(Mcp::start_with_embedder(&db.login_url(), embedder).await);
         let tenant = support::tenant();
         let surface = erasures.checking(&surface);
         let report = match run_case(&surface, &case, &tenant.to_string()).await {
@@ -1290,8 +1386,9 @@ async fn tenants_stay_apart_under_concurrency_over_mcp() {
 }
 
 /// The surface report (#324): over MCP, a step whose operation is not a tool
-/// runs over HTTP as setup, `context` runs on both, and a step the runner
-/// answers itself runs on neither. Each input is one the Surface refuses, so
+/// runs over HTTP as setup, as does an `add_episode` step that names an
+/// argument the tool does not take, after the tool has refused it. `context`
+/// runs on both, and a step the runner answers itself runs on neither. Each input is one the Surface refuses, so
 /// no database is needed.
 #[tokio::test]
 async fn the_mcp_runner_reports_which_surface_ran_each_step() {
@@ -1309,7 +1406,10 @@ async fn the_mcp_runner_reports_which_surface_ran_each_step() {
             { "operation": "context", "expect": refused, "input": {} },
             { "operation": "rotate_keys", "expect": { "ok": {} }, "input": {} },
             { "operation": "add_episode", "expect": refused,
-              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time" } }
+              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time" } },
+            { "operation": "add_episode", "expect": refused,
+              "input": { "scope": "support", "content": "Jo.", "reference_time": "not a time",
+                         "speaker": "Priya" } }
         ]
     }))
     .unwrap();
@@ -1326,6 +1426,7 @@ async fn the_mcp_runner_reports_which_surface_ran_each_step() {
             { "surfaces": ["mcp", "http"], "setup": false },
             { "surfaces": [], "setup": true },
             { "surfaces": ["mcp"], "setup": false },
+            { "surfaces": ["mcp", "http"], "setup": true },
         ])
     );
     telemetry.assert_only_allowed("a step of each kind");
@@ -1417,6 +1518,32 @@ async fn add_episode_returns_at_once_when_the_worker_claims_the_scope() {
     assert_eq!(added["complete"], true, "{added}");
 }
 
+/// With no configured list the worker finds every Scope's work, so
+/// `add_episode` returns at once in any Scope (#421).
+#[tokio::test]
+async fn add_episode_returns_at_once_when_the_worker_has_no_list() {
+    Capture::install();
+    let db = support::TestDb::migrated().await;
+    let tenant = db.default_tenant().await.to_string();
+    let server = Running::start_configured(
+        &db.login_url(),
+        Components::all(),
+        WorkerConfig::default(),
+        McpConfig::default(),
+    )
+    .await;
+    let token = server.mcp_token(&tenant, &["support", "hr"]);
+    let client = connect(&server.mcp_url(), Some(&token), None)
+        .await
+        .unwrap();
+
+    for scope in ["support", "hr"] {
+        let added = call(&client, "add_episode", new_episode(scope)).await;
+        let added = added.structured_content.unwrap();
+        assert_eq!(added["complete"], false, "{scope}: {added}");
+    }
+}
+
 /// A worker that names a Tenant claims only that Tenant's stages, so
 /// `add_episode` returns at once for a caller in that Tenant and waits for
 /// a caller in another, whose stages no worker will run (ADR-0019).
@@ -1449,6 +1576,33 @@ async fn add_episode_waits_unless_the_worker_works_in_the_callers_tenant() {
     }
 }
 
+/// Only `add_episode` records a Note, so no other tool that names an Episode
+/// calls its `episode_id` a Note's or says that sending it again resumes it.
+#[tokio::test]
+async fn only_add_episode_describes_its_episode_id_as_a_notes() {
+    Capture::install();
+    let server = Running::start_with_mcp(
+        no_database(),
+        McpConfig {
+            erasure: true,
+            ..McpConfig::default()
+        },
+    )
+    .await;
+    let token = server.mcp_token(&support::tenant().to_string(), &["support"]);
+    let client = connect(&server.mcp_url(), Some(&token), None)
+        .await
+        .unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    for name in ["retract_episode", "erase_episode"] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let description = tool.input_schema["properties"]["episode_id"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!description.contains("Note"), "{name}: {description}");
+    }
+}
+
 /// The tool takes no `wait`: the deployment decides, so a call that names
 /// one is refused, and the schema leaves it out.
 #[tokio::test]
@@ -1471,6 +1625,92 @@ async fn add_episode_refuses_a_wait_argument() {
         result.structured_content.unwrap()["code"],
         "invalid_request"
     );
+}
+
+/// The tool takes no Authority, Speaker, evidence mark or person mark: a
+/// model sends nothing that could raise the rank of what it notes (ADR-0034).
+/// A call that names one is refused, and the schema leaves it out. The
+/// Conversation is an argument.
+#[tokio::test]
+async fn add_episode_refuses_the_arguments_a_note_sets() {
+    Capture::install();
+    let server = Running::start(no_database(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    let add = tools.iter().find(|t| t.name == "add_episode").unwrap();
+    assert!(add.input_schema["properties"].get("conversation").is_some());
+    let episode_id = add.input_schema["properties"]["episode_id"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(!episode_id.contains("Speaker"), "{episode_id}");
+    // An Episode the application recorded can hold the same four values, and
+    // its ID is refused: only a Note resumes.
+    assert!(
+        episode_id.contains("The ID of a Note with the same content"),
+        "{episode_id}"
+    );
+    for (argument, value) in [
+        ("authority", json!(9)),
+        ("speaker", json!("Priya")),
+        ("evidence", json!(true)),
+        ("from_person", json!(true)),
+    ] {
+        assert!(
+            add.input_schema["properties"].get(argument).is_none(),
+            "{argument}"
+        );
+        for value in [value, Value::Null] {
+            let mut episode = new_episode("support");
+            episode[argument] = value;
+            let result = call(&client, "add_episode", episode).await;
+            assert_eq!(result.is_error, Some(true), "{argument}");
+            let refusal = result.structured_content.unwrap();
+            assert_eq!(refusal["code"], "invalid_request", "{argument}");
+            let detail = refusal["detail"].as_str().unwrap();
+            assert!(detail.contains(&format!("`{argument}`")), "{detail}");
+        }
+    }
+}
+
+/// What the tool records is a Note: evidence, below what people say, with the
+/// agent as its Speaker, and no person's message (ADR-0034, ADR-0043).
+#[tokio::test]
+async fn add_episode_records_a_note() {
+    Capture::install();
+    let db = support::TestDb::migrated().await;
+    let server = Running::start(&db.login_url(), Components::all()).await;
+    let tenant = support::tenant().to_string();
+    let client = connect(
+        &server.mcp_url(),
+        Some(&server.mcp_token(&tenant, &["support"])),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let added = call(&client, "add_episode", new_episode("support")).await;
+    assert_ne!(added.is_error, Some(true), "{added:?}");
+    let id = added.structured_content.unwrap()["episode_id"].clone();
+    let read = call(
+        &client,
+        "get_as_of",
+        json!({ "target": { "type": "episode", "id": id } }),
+    )
+    .await;
+    let read = read.structured_content.unwrap();
+    let episode = &read["episode"];
+
+    assert_eq!(episode["authority"], -1);
+    assert_eq!(episode["speaker"], "agent");
+    assert_eq!(episode["evidence"], true);
+    assert_eq!(episode["from_person"], false);
 }
 
 /// A Tenant left out is the token's, even in a multi-tenant deployment, as

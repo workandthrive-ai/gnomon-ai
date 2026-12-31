@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use gnomon::Scope;
 use gnomon::config::WorkerConfig;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest};
 use gnomon_conformance::script::scripted_reply;
@@ -175,7 +176,7 @@ async fn a_worker_whose_model_panics_drains_the_server_and_serve_returns_an_erro
         .expect("serve did not return after the drain");
     match &served {
         Err(error @ ServeError::WorkerPanicked { scope }) => {
-            assert_eq!(scope.as_str(), "support");
+            assert_eq!(scope.as_ref().map(Scope::as_str), Some("support"));
             // The error reaches the log, so it names no Scope (ADR-0051) and
             // carries nothing the panic said.
             let text = error.to_string();
@@ -234,7 +235,7 @@ async fn another_scopes_running_stage_finishes_before_serve_returns() {
         .await
         .expect("serve did not return after the drain");
     assert!(
-        matches!(&served, Err(ServeError::WorkerPanicked { scope, .. }) if scope.as_str() == "support"),
+        matches!(&served, Err(ServeError::WorkerPanicked { scope: Some(scope), .. }) if scope.as_str() == "support"),
         "{served:?}"
     );
     let stages: i64 = db
@@ -249,6 +250,42 @@ async fn another_scopes_running_stage_finishes_before_serve_returns() {
         .unwrap()
         .get(0);
     assert!(stages >= 1, "the running stage did not finish: {stages}");
+}
+
+/// The worker runs `concurrent_stages` stages at once and no more, across
+/// Scopes it was not given.
+#[tokio::test]
+async fn the_worker_runs_the_configured_number_of_stages_at_once() {
+    Capture::install();
+    let db = TestDb::migrated().await;
+    let model = Model::new();
+    model.hold.store(true, Ordering::SeqCst);
+    let worker = WorkerConfig {
+        concurrent_stages: 2.try_into().unwrap(),
+        ..WorkerConfig::default()
+    };
+    let server = Running::start_custom(
+        &db.login_url(),
+        Components::all(),
+        model.clone(),
+        move |app| app.with_worker(worker),
+        std::future::pending(),
+    )
+    .await;
+    let tenant = db.default_tenant().await.to_string();
+    let scopes = ["one", "two", "three"];
+    let token = server.token(&tenant, &scopes);
+    for scope in scopes {
+        let added = server
+            .post("add_episode", Some(&token), &episode(scope, false))
+            .await;
+        assert_eq!(added.status, 200, "{}", added.body);
+    }
+
+    model.entered.acquire_many(2).await.unwrap().forget();
+    let third = tokio::time::timeout(Duration::from_secs(3), model.entered.acquire()).await;
+    assert!(third.is_err(), "a third stage ran beside the two");
+    model.let_go();
 }
 
 /// A request that outlasts the grace period is abandoned, and `serve` still
@@ -276,7 +313,7 @@ async fn a_worker_panic_is_reported_when_the_grace_period_ends_the_drain() {
         .await
         .expect("serve did not return when the grace period ended");
     assert!(
-        matches!(&served, Err(ServeError::WorkerPanicked { scope, .. }) if scope.as_str() == "support"),
+        matches!(&served, Err(ServeError::WorkerPanicked { scope: Some(scope), .. }) if scope.as_str() == "support"),
         "serve returned {served:?}"
     );
 }

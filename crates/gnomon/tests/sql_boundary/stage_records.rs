@@ -213,6 +213,22 @@ async fn a_claim_gives_a_lease_of_zero_or_longer() {
 }
 
 #[tokio::test]
+async fn a_claim_takes_a_retry_span_of_zero_or_longer() {
+    let w = staged_world().await;
+    let mut client = w.db.login().await;
+    let tx = as_caller(&mut client, WORKER, &claims(w.t1, &["support"])).await;
+    let refused = tx
+        .query_typed(
+            "select episode_id from gnomon.claim_stage($1, null, interval '1 hour', 1, \
+             interval '-1 second')",
+            &[(&w.t1, Type::UUID)],
+        )
+        .await;
+    assert_invalid_write(refused, "a retry span is zero or longer");
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_finish_gives_one_of_the_three_outcomes_and_an_error_only_for_a_failure() {
     let w = staged_world().await;
     let mut client = w.db.login().await;

@@ -76,7 +76,9 @@ pub enum StartError {
 }
 
 impl App {
-    /// A server's state from its parts, with a worker that claims nothing.
+    /// A server's state from its parts, with a worker that claims
+    /// every Scope of every Tenant ([`with_worker`](Self::with_worker)
+    /// restricts it).
     pub fn new(store: Store, pipeline: Pipeline, verifier: Verifier) -> App {
         App {
             store,

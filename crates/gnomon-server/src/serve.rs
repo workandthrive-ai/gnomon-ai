@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use gnomon::pipeline::{Stop, WorkerReport, WorkerSettings};
-use gnomon::{Scope, TenantId};
+use gnomon::Scope;
+use gnomon::pipeline::{Slot, Stop, Turns, WorkerReport, WorkerSettings};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
@@ -29,8 +29,8 @@ pub struct Components {
     /// The MCP endpoint, `/mcp`, and its protected resource metadata
     /// (ADR-0019).
     pub mcp: bool,
-    /// The queue worker: one polling loop for each Scope of
-    /// `server.worker.scopes`.
+    /// The queue worker: `server.worker.concurrent_stages` slots that find
+    /// due work and take turns between Tenants.
     pub worker: bool,
 }
 
@@ -51,7 +51,7 @@ pub enum ServeError {
     /// The listener failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// A worker loop panicked. The server drained as on SIGTERM and then
+    /// A worker slot panicked. The server drained as on SIGTERM and then
     /// stopped, so the orchestrator restarts it (ADR-0030).
     ///
     /// The error reaches the log, so its text names no Scope, which can name
@@ -59,9 +59,10 @@ pub enum ServeError {
     /// hold a stored value.
     #[error("a worker loop panicked")]
     WorkerPanicked {
-        /// The Scope that loop worked, for the caller of [`serve`]. It is
-        /// not part of the error's text.
-        scope: Scope,
+        /// The Scope that slot was working, for the caller of [`serve`], or
+        /// `None` when it was between two. It is not part of the error's
+        /// text.
+        scope: Option<Scope>,
     },
 }
 
@@ -140,26 +141,27 @@ async fn drain(
     let stop = Stop::new();
     let mut workers = Workers {
         loops: JoinSet::new(),
-        scopes: HashMap::new(),
+        slots: HashMap::new(),
         first_panic,
     };
     if components.worker {
-        if app.worker.scopes.is_empty() {
-            tracing::warn!(
-                "the worker is on, but server.worker.scopes names no Scope, so it claims nothing"
-            );
-        }
-        let tenant = app.worker.tenant.map(TenantId);
-        for scope in app.worker.scopes.clone() {
-            let scope = Scope::new(scope);
-            let (app, stop, worked) = (app.clone(), stop.clone(), scope.clone());
+        let turns = Arc::new(Turns::new(app.worker.clone()));
+        for _ in 0..app.worker.concurrent_stages.get() {
+            let slot = Arc::new(Slot::default());
+            let (app, stop, turns, worked) =
+                (app.clone(), stop.clone(), turns.clone(), slot.clone());
             let handle = workers.loops.spawn(async move {
-                let caller = app.store.as_worker(tenant, worked, None);
                 app.pipeline
-                    .work(&caller, tenant, &WorkerSettings::default(), &stop)
+                    .work_due(
+                        &app.store,
+                        &turns,
+                        &worked,
+                        &WorkerSettings::default(),
+                        &stop,
+                    )
                     .await
             });
-            workers.scopes.insert(handle.id(), scope);
+            workers.slots.insert(handle.id(), slot);
         }
     }
     let mut routes = router(app.clone(), components);
@@ -192,10 +194,10 @@ async fn drain(
     served.map_err(ServeError::from)
 }
 
-/// The worker loops, and the Scope each one works.
+/// The worker's loops, one for each slot.
 struct Workers {
     loops: JoinSet<WorkerReport>,
-    scopes: HashMap<tokio::task::Id, Scope>,
+    slots: HashMap<tokio::task::Id, Arc<Slot>>,
     /// The first loop to panic, which [`serve`] returns.
     first_panic: Arc<Mutex<Option<ServeError>>>,
 }
@@ -212,8 +214,9 @@ impl Workers {
             // ends the whole drain, so this is not news.
             return false;
         }
-        // Every loop's Scope is stored when it is spawned.
-        let scope = self.scopes[&error.id()].clone();
+        // Every loop's slot is stored when it is spawned, and a panic leaves
+        // its Scope there.
+        let scope = self.slots[&error.id()].scope();
         tracing::error!("a worker loop panicked");
         self.first_panic
             .lock()
@@ -355,10 +358,10 @@ mod tests {
     async fn the_log_of_a_worker_panic_holds_no_scope_and_no_panic_message() {
         let mut loops: JoinSet<WorkerReport> = JoinSet::new();
         let id = loops.spawn(async { panic!("the model panicked") }).id();
-        let scope = Scope::new("user:jo");
+        let slot = Arc::new(Slot::holding(Scope::new("user:jo")));
         let workers = Workers {
             loops: JoinSet::new(),
-            scopes: HashMap::from([(id, scope)]),
+            slots: HashMap::from([(id, slot)]),
             first_panic: Arc::default(),
         };
         let ended = loops.join_next_with_id().await.unwrap();

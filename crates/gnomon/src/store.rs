@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
+use tokio_postgres::Row;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
@@ -20,17 +21,19 @@ use crate::auth::{DEFAULT_TENANT_CLAIM, claimed_tenant};
 use crate::child_span::{self, child_span};
 use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
+use crate::transaction::RetryLimit;
 use crate::transaction::{
-    CLAIMS, Conn, SCHEMA_CHECK, Transaction, call_tenant, ledger_and_dimension,
+    CLAIMS, Conn, DEFAULT_TENANT, DUE_PAIRS, SCHEMA_CHECK, Transaction, call_tenant,
+    default_tenant, due_pair, ledger_and_dimension,
 };
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, EdgeId,
-    EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap,
-    GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim, MaintainOutcome,
-    Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary,
-    NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope, ScopeEdge,
-    SearchRequest, SearchResult, StageRecord, StageWrite, Step, Summary, SummaryId, TenantId,
-    Traversal, UnavailableReason, VersionId, WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, DuePair,
+    EdgeId, EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction,
+    Error, Gap, GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim,
+    MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode,
+    NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope,
+    ScopeEdge, SearchRequest, SearchResults, StageRecord, StageWrite, Step, Summary, SummaryId,
+    TenantId, Traversal, UnavailableReason, UnembeddedPassage, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -131,6 +134,62 @@ impl Store {
         }
         self.check().await?;
         Ok(*self.dimension.get().expect("the check passed"))
+    }
+
+    /// The Tenant and Scope pairs with due work: each pair that holds a stage
+    /// record a claim would take or a `maintain` request that is due, once,
+    /// in no particular order (ADR-0060). It returns nothing else of them and
+    /// takes no lock.
+    ///
+    /// It is the one read across Tenants, so it binds no Tenant and no claims
+    /// and runs as `gnomon_worker`. A worker then acts on each pair as
+    /// [`as_worker`](Self::as_worker) for that pair alone. A Scope key can
+    /// name a person, so do not log one (ADR-0051).
+    pub async fn due_pairs(&self) -> Result<Vec<DuePair>, Error> {
+        let span = child_span!(target: "gnomon::store", "store.due_pairs");
+        child_span::within(span, self.read_due_pairs(), child_span::of_store).await
+    }
+
+    /// Runs [`due_pairs`](Self::due_pairs) in a transaction of its own.
+    async fn read_due_pairs(&self) -> Result<Vec<DuePair>, Error> {
+        let rows = self.read_as_worker(DUE_PAIRS).await?;
+        rows.iter().map(due_pair).collect()
+    }
+
+    /// The default Tenant of a single-tenant deployment, and `None` in a
+    /// multi-tenant one. It opens no span.
+    pub(crate) async fn default_tenant(&self) -> Result<Option<TenantId>, Error> {
+        let rows = self.read_as_worker(DEFAULT_TENANT).await?;
+        default_tenant(&rows)
+    }
+
+    /// Runs `sql`, which reads and takes no parameter, as `gnomon_worker` with
+    /// no claims, in a transaction of its own. A connection that turns out to
+    /// be dead is closed, and the read runs once more on another.
+    async fn read_as_worker(&self, sql: &str) -> Result<Vec<Row>, Error> {
+        let mut replaced = false;
+        loop {
+            let mut conn = self.connection().await?;
+            match self.read_as_worker_on(&mut conn, sql).await {
+                // Dropping `conn` closes it, since its transaction is open.
+                Err(e) if e.is_lost_connection() && !replaced => replaced = true,
+                Err(e) => {
+                    if conn.is_open() {
+                        let _ = conn.rollback().await;
+                    }
+                    return Err(e);
+                }
+                Ok(rows) => return Ok(rows),
+            }
+        }
+    }
+
+    async fn read_as_worker_on(&self, conn: &mut Conn, sql: &str) -> Result<Vec<Row>, Error> {
+        self.check_once(conn).await?;
+        conn.begin(CallerRole::Worker.name()).await?;
+        let rows = conn.query(sql, &[]).await?;
+        conn.commit().await?;
+        Ok(rows)
     }
 
     /// Acts as an end user. `claims` are the user's verified JWT claims; they
@@ -325,6 +384,12 @@ macro_rules! single {
 }
 
 impl Caller<'_> {
+    /// The embedding dimension of this caller's Store, as
+    /// [`Store::embedding_dimension`].
+    pub(crate) async fn embedding_dimension(&self) -> Result<EmbeddingDimension, Error> {
+        self.store.embedding_dimension().await
+    }
+
     /// The same caller, whose Operation calls name `surface` on their spans
     /// (ADR-0051). A server or a binding says which Surface it is.
     #[must_use]
@@ -714,6 +779,34 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.store_embedding(scope, text_hash, embedding))
     }
 
+    /// The Passages of `episode` that have no vector, in order, each with
+    /// the text to embed (ADR-0061). A blank Passage has none. The result is
+    /// empty for an Episode the caller cannot see.
+    pub async fn passages_without_embedding(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        episode: EpisodeId,
+    ) -> Result<Vec<UnembeddedPassage>, Error> {
+        single!(self, tenant.into(), tx => tx.passages_without_embedding(episode))
+    }
+
+    /// Stores the vector of one Passage of `episode`. A Passage that has a
+    /// vector keeps it.
+    ///
+    /// An Episode the caller cannot see, or an `ordinal` it has no Passage
+    /// for, fails with [`Error::InvalidWrite`]. A Scope the caller may only
+    /// read fails with [`Error::Forbidden`]. A wrong `embedding` fails as for
+    /// [`store_embedding`](Self::store_embedding).
+    pub async fn store_passage_embedding(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        episode: EpisodeId,
+        ordinal: i32,
+        embedding: &[f32],
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.store_passage_embedding(episode, ordinal, embedding))
+    }
+
     /// Resolution (`0004_search.sql`): the Nodes whose current names and
     /// Aliases match `mention`, best first, at most `limit` of them, each with
     /// the name or Alias it matched. The full-text half scores each name and
@@ -1090,11 +1183,23 @@ impl Caller<'_> {
     /// only: one that is pending, retry-due, or running with an expired
     /// lease, the one due longest first. It sets the record running with a
     /// lease of `lease` from now, by the database's clock, counts the
-    /// attempt, commits and returns the record, or `None` when nothing is
-    /// due. Two concurrent claims never return the same record, because the
-    /// claim skips a record another claim holds (`FOR UPDATE SKIP LOCKED`).
-    /// A lease of zero expires at once, so the next claim may take the
-    /// record again.
+    /// attempt, commits and returns the record, or `None` when there is none
+    /// to take. Two concurrent claims never return the same record, because
+    /// the claim skips a record another claim holds (`FOR UPDATE SKIP
+    /// LOCKED`). A lease of zero expires at once, so the next claim may take
+    /// the record again.
+    ///
+    /// Of a Scope's records in arrival order
+    /// ([`StageWrite::pending_in_order`]) it takes one at a time: the running
+    /// one once its lease ends, and otherwise the first by creation time,
+    /// then Episode, that has not succeeded or failed, once it is due. So a
+    /// due record may have to wait, and naming its Episode does not change
+    /// that. The claim also skips the Scope's order while another claim,
+    /// not yet committed, is taking a record of it (ADR-0060).
+    ///
+    /// This claim sets no retry limit. The Pipeline's claims give
+    /// `gnomon.claim_stage` one, and it then marks a record past the limit
+    /// failed instead of taking it.
     pub async fn claim_stage(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -1102,6 +1207,19 @@ impl Caller<'_> {
         lease: Duration,
     ) -> Result<Option<StageRecord>, Error> {
         single!(self, tenant.into(), tx => tx.claim_stage(episode, lease))
+    }
+
+    /// As [`claim_stage`](Self::claim_stage), under a retry limit, passing
+    /// over the records of the stage `skip`.
+    pub(crate) async fn claim_stage_within(
+        &self,
+        tenant: TenantId,
+        episode: Option<EpisodeId>,
+        lease: Duration,
+        limit: RetryLimit,
+        skip: Option<&str>,
+    ) -> Result<Option<StageRecord>, Error> {
+        single!(self, Some(tenant), tx => tx.claim_stage_within(episode, lease, Some(limit), skip))
     }
 
     /// Makes each writable Scope of the caller due for a `maintain` run now
@@ -1142,7 +1260,9 @@ impl Caller<'_> {
     }
 
     /// How many stage records and `maintain` requests a claim would take
-    /// now in the caller's writable Scopes.
+    /// now in the caller's writable Scopes. Of a Scope's records in arrival
+    /// order it counts one at most, as
+    /// [`claim_stage`](Self::claim_stage) takes them one at a time.
     pub async fn count_due(&self, tenant: impl Into<Option<TenantId>>) -> Result<DueCount, Error> {
         single!(self, tenant.into(), tx => tx.count_due())
     }
@@ -1307,9 +1427,10 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_community(community, as_of))
     }
 
-    /// Search: one fused, ranked list of the Versions, Summaries and
-    /// Communities that match `request` As-of its instants, best first, at most
-    /// `limit` of them.
+    /// Search: two ranked lists of what matches `request` As-of its instants,
+    /// best first. One fuses the Versions, Summaries and Communities, at most
+    /// `limit` of them. The other holds the Episodes, at most the request's
+    /// [`episode_limit`](SearchRequest::episode_limit) of them.
     ///
     /// Three branches find candidates: the vector branch, when the query
     /// carries an embedding, the full-text branch, and the neighbourhood
@@ -1338,15 +1459,33 @@ impl Caller<'_> {
     ///
     /// Each result reports where each branch and signal ranked it.
     ///
-    /// A `limit` below 1, a depth other than 1 or 2, a weight below 0 or not
-    /// finite, or an embedding that [`store_embedding`](Self::store_embedding)
+    /// An Episode is found by the words of its content and of its Speaker's
+    /// name, as soon as the call that recorded it returns, and, when the
+    /// query carries an embedding, by the vectors of its Passages, once they
+    /// are stored (ADR-0035, ADR-0061). It comes back once, with one Passage
+    /// and where that starts: the one that BM25 scores highest or the one
+    /// nearest the embedding, from the branch that ranks the Episode better,
+    /// and the full text's when both rank it the same.
+    /// Episodes have BM25 counts of their own, so they change no other
+    /// result's ranking, and the same bound on common words. Only the
+    /// known-at instant applies to an Episode, which has no Valid time: one
+    /// recorded after it, or retracted by it, is left out. The request's
+    /// [`conversation`](SearchRequest::conversation) keeps one Conversation's
+    /// Episodes, or leaves them out. An Episode's score is the vector
+    /// weight over 60 plus its vector rank, plus the full-text weight over 60
+    /// plus its full-text rank. Equal scores, in a branch and fused, go to the
+    /// newer Episode: the later Reference time, then the later Recorded time.
+    /// No graph signal or seed reorders or adds an Episode.
+    ///
+    /// A `limit` below 1, an `episode_limit` below 0, a depth other than 1 or
+    /// 2, a weight below 0 or not finite, or an embedding that [`store_embedding`](Self::store_embedding)
     /// would refuse fails with [`Error::Database`] and SQLSTATE 22023.
     pub async fn search(
         &self,
         tenant: impl Into<Option<TenantId>>,
         request: &SearchRequest<'_>,
         limit: i32,
-    ) -> Result<Vec<SearchResult>, Error> {
+    ) -> Result<SearchResults, Error> {
         single!(self, tenant.into(), tx => tx.search(request, limit))
     }
 

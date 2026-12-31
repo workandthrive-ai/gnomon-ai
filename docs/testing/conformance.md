@@ -36,6 +36,12 @@ print it for a case that passes, a report is:
 A Surface is `rust`, `http`, `mcp`, `python` or `node`.
 
 - The Rust, HTTP, Python and Node runners run every step on their own Surface.
+- Over MCP, an `add_episode` step that names `authority`, `speaker`, `evidence` or `from_person` is
+  first sent to the tool, which must refuse it with `invalid_request` and name the argument, and then
+  runs over the HTTP API as setup (`["mcp", "http"]`, `setup: true`).
+- Over MCP, an `add_episode` step that names none of them records a Note. When `get_as_of` reads that
+  Episode back, the runner checks its Authority (-1), Speaker (`agent`), evidence mark and person
+  mark, and gives the case a null Authority and Speaker, as the step named none.
 - Over MCP, a step whose Operation is not a tool, such as Kind registration or a queue call, runs
   over the HTTP API as setup (`["http"]`, `setup: true`). Its outcome still has to match `expect`, so
   the case can go on, but it never counts as an MCP pass.
@@ -114,7 +120,10 @@ A case that asserts on the graph needs every surface to write the same graph, so
 model answers with the rules in `crates/gnomon-conformance/src/script.rs`: a name in square
 brackets in an Episode is a Node of the first Node Kind offered, the first Node gets an Edge to each
 of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary and
-Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A root
+Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A name
+in braces is no Node of its own Episode, and is one of an Episode that reads that Episode as
+background, so a Search shows what was read. An Episode that says `fails once` fails the first
+attempt at its graph stage and is answered at the next, so a case can retry a stage. A root
 Edge's verb is the words between the first two names, or "knows". The word `again` repeats the first
 Edge each statement is offered, `since 2024-03` starts an Edge in that month, and `no longer` ends
 what the new Edge is compared with. A runner whose surface reaches its model over HTTP, such
@@ -138,6 +147,23 @@ forces a decision, and on a listed code that a case asserts, so the list cannot 
 A case may list `grants`: `erasure` and `kind_registration`. The runner grants EXECUTE on those
 functions to `authenticated`, the role every user call runs as, before the case runs, as a
 deployment would (ADR-0009). A case without them checks that those calls fail with `forbidden`.
+
+## Cases with an embedder
+
+A case with `"embedder": true` runs with the suite's scripted embedder, and any other with none. Its
+vectors (`gnomon_conformance::script::scripted_embedding`) put two texts near each other when they
+share a word or a word of the same synonym group, and it fails for a text that says `outage`. A
+runner in Rust gives it to its Pipeline. A binding's runner gets it from `ScriptedEndpoint`, which
+answers the Embeddings API too, through `config_with_embedder()`.
+
+## Binding cases
+
+`crates/gnomon-conformance/cases/bindings/` holds the cases for `run_due` (#429), the call only the
+bindings make. The Python and Node runners replay them and send a `run_due` step to the client
+itself. Their Rust drivers run each on a multi-tenant database where a second Tenant has queued work
+(`crates/gnomon/tests/support/binding_cases.rs`), and then check that every stage of both Tenants
+succeeded and that each write of a stage record was made under claims naming its Tenant and Scope
+alone.
 
 ## Token cases
 
@@ -192,6 +218,13 @@ tests need the wheel, so they are ignored in a plain `cargo nextest run`. `scrip
 accept the installed module against it with no allowlist, and `tests/test_stubs.py` fails when a
 function or method in the stub returns or takes `Any` or `Incomplete`. After a change to the binding,
 `scripts/test-python.sh update-stubs` rewrites the stub, and the change is committed with it.
+
+Each binding's own suite holds the deadline on `context`, `search` and a non-waiting `add_episode`
+(#428, ADR-0040): `test_deadlines.py`, and `client.test.js` in Node. A proxy in front of the test
+database (`slow_database.py`, `slow-database.js`) stops passing on its answers, so each call ends at
+its deadline and a client with one connection runs the next one. It also holds back the answer to a
+COMMIT, after which the Episode is stored and the call that names it again succeeds. What a deadline
+is refused for is checked in the Rust crate, in `api.rs`.
 
 ## The Node runner
 
