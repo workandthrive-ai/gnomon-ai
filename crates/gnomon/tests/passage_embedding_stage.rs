@@ -528,6 +528,25 @@ async fn erasing_an_episode_or_its_scope_removes_its_vectors() {
     assert_eq!(all_vectors(&w).await, 0);
 }
 
+#[tokio::test]
+async fn an_erasure_waits_for_an_open_write_of_a_vector_and_removes_it() {
+    let w = World::new().await;
+    let episode = recorded(&w, "I moved to Berlin.").await;
+    let caller = w.caller();
+    let mut writer = caller.transaction(w.tenant).await.unwrap();
+    writer
+        .store_passage_embedding(episode, 0, &vector_of("v"))
+        .await
+        .unwrap();
+
+    tokio::join!(w.erase(episode), async {
+        w.until_waiting(1).await;
+        writer.commit().await.unwrap();
+    });
+
+    assert_eq!(all_vectors(&w).await, 0);
+}
+
 /// An embedder that, on its first call, erases the only Episode, as an
 /// Erasure running at the same time would.
 struct ErasesWhileEmbedding {
@@ -587,6 +606,94 @@ async fn an_episode_erased_during_the_embedder_call_gets_no_vector() {
         assert_eq!(result.stages[0].report, StageReport::Pending);
         assert_eq!(all_vectors(&w).await, 0, "max_batch {max_batch}");
         assert_eq!(embedder.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// An embedder that, on its first call, erases the Episode the call is for and
+/// records it again under the same ID with other content, as an adapter that
+/// replays an edited message does.
+struct ReplacesWhileEmbedding {
+    world: Arc<World>,
+    episode: Mutex<Option<EpisodeId>>,
+    /// Whether another worker claims the new Episode's stage before the call
+    /// returns, so that its record is at the attempt the first claim had.
+    claimed: bool,
+    max_batch: usize,
+}
+
+const EDITED: char = 'b';
+
+impl Embedder for ReplacesWhileEmbedding {
+    fn max_batch(&self) -> usize {
+        self.max_batch
+    }
+
+    fn embed<'a>(&'a self, texts: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+        Box::pin(async move {
+            let episode = self.episode.lock().unwrap().take();
+            if let Some(episode) = episode {
+                let w = &self.world;
+                w.erase(episode).await;
+                let mut again = reply(w, &EDITED.to_string().repeat(1600));
+                again.id = Some(episode);
+                again.wait = false;
+                let embedding = pipeline(&Script::new());
+                embedding.add_episode(&w.caller(), again).await.unwrap();
+                if self.claimed {
+                    let claim = w
+                        .caller()
+                        .claim_stage(w.tenant, Some(episode), Duration::from_secs(60))
+                        .await
+                        .unwrap();
+                    assert_eq!(claim.unwrap().attempts, 1);
+                }
+            }
+            Ok(Embedded {
+                vectors: texts.iter().map(|t| vector_of(t)).collect(),
+                usage: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_episode_recorded_again_during_the_embedder_call_gets_no_vector_of_the_erased_text() {
+    // The first of two batches, which finishes nothing, and the one batch that
+    // finishes the stage.
+    for (max_batch, claimed) in [(1, false), (1, true), (100, false), (100, true)] {
+        let w = Arc::new(World::new().await);
+        let mut r = reply(&w, &"a".repeat(1600));
+        r.wait = false;
+        let episode = pipeline(&Script::new())
+            .add_episode(&w.caller(), r)
+            .await
+            .unwrap()
+            .episode;
+        let embedder = Arc::new(ReplacesWhileEmbedding {
+            world: w.clone(),
+            episode: Mutex::new(Some(episode)),
+            claimed,
+            max_batch,
+        });
+
+        let report = pipeline_without_embedder()
+            .with_embedder(embedder)
+            .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 1)
+            .await
+            .unwrap();
+
+        // Another worker's claim leaves nothing due. Without one the call
+        // goes on to the new Episode's stage.
+        let case = format!("max_batch {max_batch}, claimed {claimed}: {report:?}");
+        assert_eq!(report.succeeded, usize::from(!claimed), "{case}");
+        let edited: Vec<(i32, Vec<f32>)> = [1500, 100]
+            .into_iter()
+            .map(|n| vector_of(&EDITED.to_string().repeat(n)))
+            .zip(0..)
+            .map(|(vector, ordinal)| (ordinal, vector))
+            .collect();
+        let expected = if claimed { Vec::new() } else { edited };
+        assert_eq!(passage_vectors(&w, episode).await, expected, "{case}");
     }
 }
 

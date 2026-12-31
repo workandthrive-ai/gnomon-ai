@@ -145,7 +145,7 @@ pub(super) async fn run_passages(
             then: None,
             usage: &usage,
         });
-        commit_passages(&to, episode, &stored, finish.as_ref()).await?;
+        commit_passages(&to, claim, &stored, finish.as_ref()).await?;
         out.passages
             .extend(stored.iter().map(|(ordinal, _)| ordinal));
         if done {
@@ -158,12 +158,12 @@ pub(super) async fn run_passages(
 /// [`commit`], for a batch of Passage vectors.
 async fn commit_passages(
     to: &Committer<'_>,
-    episode: EpisodeId,
+    claim: &StageRecord,
     vectors: &[(i32, Vec<f32>)],
     finish: Option<&Finish<'_>>,
 ) -> Result<(), Failure> {
     match commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
-        store_passages(to, episode, vectors, finish, usage)
+        store_passages(to, claim, vectors, finish, usage)
     })
     .await
     {
@@ -175,9 +175,14 @@ async fn commit_passages(
 /// The record is finished before the vectors are written, so this and an
 /// Erasure of the Episode take the record and then the Passages, and neither
 /// waits for the other while holding what it wants.
+///
+/// An Episode may be erased and recorded again under its ID while the
+/// embedder call is out. Its new record can be at the attempt this claim had,
+/// so [`still_claimed`] compares the records. It looks after the writes: they
+/// lock the record or the Passages, so no Erasure commits before this does.
 async fn store_passages(
     to: &Committer<'_>,
-    episode: EpisodeId,
+    claim: &StageRecord,
     vectors: &[(i32, Vec<f32>)],
     finish: Option<&Finish<'_>>,
     usage: Option<&[StageUsage]>,
@@ -192,10 +197,25 @@ async fn store_passages(
         .await?;
     }
     for (ordinal, vector) in vectors {
-        tx.store_passage_embedding(episode, *ordinal, vector)
+        tx.store_passage_embedding(claim.episode, *ordinal, vector)
             .await?;
     }
+    if !still_claimed(&tx.stage_records(claim.episode).await?, claim) {
+        tx.rollback().await?;
+        return Err(Error::StageClaimLost(format!(
+            "Episode {} was recorded again after its stage {} was claimed",
+            claim.episode, claim.stage
+        )));
+    }
     tx.commit().await
+}
+
+/// Whether `records` holds the record `claim` took, and not a later one of the
+/// same Episode ID and stage.
+fn still_claimed(records: &[StageRecord], claim: &StageRecord) -> bool {
+    records
+        .iter()
+        .any(|r| r.stage == claim.stage && r.created_at == claim.created_at)
 }
 
 /// The texts of the Versions the Episode cites that have no embedding, as
