@@ -158,6 +158,12 @@ class Episodes(unittest.TestCase):
         _, findings, _ = run([record("add_episode_200k", added(50))], [record("add_episode_200k", added(100))])
         self.assertEqual([(f[0], f[4]) for f in findings], [("budget", "add.message")])
 
+    def test_a_small_run_is_named_and_not_judged(self):
+        rows, findings, notes = run([record("add_episode_small", added(50))],
+                                    [record("add_episode_small", added(300), load_flag=True)])
+        self.assertEqual((rows, findings), ([], []))
+        self.assertTrue(any("add_episode_small" in n and "small run" in n for n in notes))
+
     def test_each_case_with_episodes_reruns_its_stage(self):
         findings = [("budget", case, "pgvector", "none", "x", "")
                     for case in ("episodes_50k", "episodes_200k", "add_episode_200k")]

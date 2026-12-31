@@ -241,7 +241,8 @@ records). Records pair on the case, the image and the memory cap, and only when 
 matches. An edit to a migration renames a data set, and the seeded generator makes the same content
 under the new name, so the pair is made on the content. The script lists every timing in both runs
 (each object with `p50_ms` and `p95_ms`, so n, p50, p95, p99 and max) and applies the rules of
-*Timing runs* in `docs/agents/orchestration.md`. A finding is one of:
+*Timing runs* in `docs/agents/orchestration.md`. A small run (`episodes_small`,
+`add_episode_small`) is named and not judged, because it asserts no budget. A finding is one of:
 
 - `budget`: a fused Search p95 at or over an asserted budget (ADR-0010), or a non-waiting
   `add_episode` p95 at or over its own (ADR-0036);

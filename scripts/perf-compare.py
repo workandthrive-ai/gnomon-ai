@@ -164,6 +164,9 @@ def compare(before, after):
         if not (b and a):
             notes.append(f"{case} on {image} (cap {cap}): in the {'after' if a else 'before'} run only; not paired")
             continue
+        if case.endswith("_small"):  # it asserts no budget, and no stage of perf.sh reruns it
+            notes.append(f"{case} on {image} (cap {cap}): a small run, which asserts no budget; not judged")
+            continue
         bc, ac = b["environment"].get("dataset_content"), a["environment"].get("dataset_content")
         if bc and ac and bc != ac:
             notes.append(f"{case} on {image} (cap {cap}): the runs hold different data ({bc} and {ac}); not paired")
