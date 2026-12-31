@@ -161,7 +161,11 @@ export declare class Caller {
   getAsOf(request: Req<'get_as_of'>): Res<'get_as_of'>
   /** The Edges from and to `node_id`, a page at a time (`cursor`). */
   traverse(request: Req<'traverse'>): Res<'traverse'>
-  /** Searches by `text`, an `embedding`, or `seeds` and their neighbourhood. */
+  /**
+   * Searches by `text`, an `embedding`, or `seeds` and their neighbourhood.
+   * With an embedder and no `embedding`, `text` is embedded first, and
+   * `options.deadline_ms` bounds the embedder call with the rest.
+   */
   search(request: Req<'search'>, options?: CallOptions): Res<'search'>
   /** The Episodes a Node or Edge Version (`version_id`) cites, a page at a time. */
   citations(request: Req<'citations'>): Res<'citations'>

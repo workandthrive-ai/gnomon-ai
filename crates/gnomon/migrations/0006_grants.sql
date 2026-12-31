@@ -683,7 +683,11 @@ grant execute on function gnomon.search_neighbourhood(uuid, uuid[], integer, tim
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search(uuid, text, real[], timestamptz, timestamptz, uuid[], integer, double precision, double precision, double precision, double precision, double precision, integer)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.search_episodes(uuid, text, timestamptz, text, text, double precision, integer)
+grant execute on function gnomon.search_episodes_full_text(uuid, text, timestamptz, text, text, double precision, integer)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.search_episodes_vector(uuid, real[], timestamptz, text, text, integer)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.search_episodes(uuid, text, real[], timestamptz, text, text, double precision, double precision, integer)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.store_sentence(uuid, uuid, text, bigint)
   to authenticated, gnomon_worker;

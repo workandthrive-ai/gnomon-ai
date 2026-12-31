@@ -843,14 +843,19 @@ async fn an_episode_added_without_waiting_is_found_by_its_words_with_no_model_ca
     r.wait = false;
 
     let stored = pipeline.add_episode(&w.caller(), r).await.unwrap();
+    assert!(embedder.calls().is_empty() && embedder.embedded_texts().is_empty());
+
+    // The Search embeds its query, and the Episode has no vector yet.
     let request = gnomon::api::SearchRequest {
         tenant: Some(w.tenant.0),
         ..serde_json::from_value(json!({ "text": "Acme" })).unwrap()
     };
-    let found = gnomon::api::search(&w.caller(), &request).await.unwrap();
+    let found = gnomon::api::search(&pipeline, &w.caller(), &request)
+        .await
+        .unwrap();
 
     let ids: Vec<_> = found.episodes.iter().map(|e| e.episode).collect();
     assert_eq!(ids, [stored.episode.0]);
+    assert!(found.episodes[0].vector.is_none());
     assert_eq!(chat.0.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert!(embedder.calls().is_empty() && embedder.embedded_texts().is_empty());
 }

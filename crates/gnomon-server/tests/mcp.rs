@@ -30,6 +30,7 @@ use erasure_checks::Erasures;
 use gnomon::api::{Operation, REGISTRY};
 use gnomon::auth::{IssuerConfig, Verifier};
 use gnomon::config::{EmbedderConfig, McpConfig, WorkerConfig};
+use gnomon::embed::Embedder;
 use gnomon::model::Models;
 use gnomon::pipeline::{ContextRequest, Ontology, Pipeline};
 use gnomon::{ConnectOptions, Store, Tls};
@@ -1087,6 +1088,10 @@ const NOT_TOOL_ARGUMENTS: [&str; 4] = ["authority", "speaker", "evidence", "from
 
 impl Mcp {
     async fn start(url: &str) -> Mcp {
+        Mcp::start_with_embedder(url, None).await
+    }
+
+    async fn start_with_embedder(url: &str, embedder: Option<Arc<dyn Embedder>>) -> Mcp {
         let off = Components {
             worker: false,
             ..Components::all()
@@ -1099,10 +1104,13 @@ impl Mcp {
             elsewhere: true,
             ..WorkerConfig::default()
         };
+        let server = |worker: WorkerConfig| {
+            let (erasure, embedder) = (erasure.clone(), embedder.clone());
+            Running::start_configured_with_embedder(url, off, worker, erasure, embedder)
+        };
         Mcp {
-            waits: Running::start_configured(url, off, WorkerConfig::default(), erasure.clone())
-                .await,
-            returns: Running::start_configured(url, off, elsewhere, erasure).await,
+            waits: server(WorkerConfig::default()).await,
+            returns: server(elsewhere).await,
             notes: Mutex::default(),
         }
     }
@@ -1320,7 +1328,8 @@ async fn every_case_passes_over_mcp() {
     for (file, case) in cases {
         let db = support::TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = OneSpanEach(Mcp::start(&db.login_url()).await);
+        let embedder = support::scripted_embedder::for_case(&case);
+        let surface = OneSpanEach(Mcp::start_with_embedder(&db.login_url(), embedder).await);
         let tenant = support::tenant();
         let surface = erasures.checking(&surface);
         let report = match run_case(&surface, &case, &tenant.to_string()).await {

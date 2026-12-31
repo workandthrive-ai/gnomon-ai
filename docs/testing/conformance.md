@@ -148,6 +148,14 @@ A case may list `grants`: `erasure` and `kind_registration`. The runner grants E
 functions to `authenticated`, the role every user call runs as, before the case runs, as a
 deployment would (ADR-0009). A case without them checks that those calls fail with `forbidden`.
 
+## Cases with an embedder
+
+A case with `"embedder": true` runs with the suite's scripted embedder, and any other with none. Its
+vectors (`gnomon_conformance::script::scripted_embedding`) put two texts near each other when they
+share a word or a word of the same synonym group, and it fails for a text that says `outage`. A
+runner in Rust gives it to its Pipeline. A binding's runner gets it from `ScriptedEndpoint`, which
+answers the Embeddings API too, through `config_with_embedder()`.
+
 ## Binding cases
 
 `crates/gnomon-conformance/cases/bindings/` holds the cases for `run_due` (#429), the call only the

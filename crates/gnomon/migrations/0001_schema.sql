@@ -1637,10 +1637,10 @@ create index passage_token_episode on gnomon.passage_token
 
 alter table gnomon.passage_token enable row level security;
 
--- The full vector of one Passage, of its Speaker's name and its text. The
--- Passage embedding stage writes it, and a Passage never changes, so its
--- vector never does. Each Passage has its own, also when another says the
--- same (ADR-0061). No bits and no scan index: Search reads none of these yet.
+-- The full vector of one Passage, of its Speaker's name and its text, and the
+-- bits of that vector. The Passage embedding stage writes it, and a Passage
+-- never changes, so its vector never does. Each Passage has its own, also when
+-- another says the same (ADR-0061).
 create table gnomon.passage_embedding (
   tenant_id uuid not null,
   scope text not null,
@@ -1649,11 +1649,23 @@ create table gnomon.passage_embedding (
   embedding vector not null
     check (vector_dims(embedding) = gnomon.embedding_dimension())
     check (vector_norm(embedding) > 0),
+  -- What the bit scan of Episode Search reads.
+  q bit varying not null generated always as (binary_quantize(embedding)) stored,
+  -- The Episode's, which never change, so that the scan leaves out by known-at
+  -- and by Conversation without a lookup.
+  recorded_at timestamptz not null,
+  reference_time timestamptz not null,
+  conversation_key bigint,
   -- The Episode leads, as in `passage`.
   primary key (episode_id, ordinal, tenant_id, scope),
   foreign key (tenant_id, scope, episode_id, ordinal)
     references gnomon.passage (tenant_id, scope, episode_id, ordinal) on delete cascade
 );
+
+-- The bit scan of Episode Search reads only this index, as that of the other
+-- search texts reads `search_text_scan`.
+create index passage_embedding_scan on gnomon.passage_embedding (tenant_id, scope)
+  include (episode_id, ordinal, q, recorded_at, reference_time, conversation_key);
 
 -- Stored as a full vector of `embedding` is, and for the same reason.
 do $$

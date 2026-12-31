@@ -1,0 +1,38 @@
+{
+  "name": "a Search whose query embedding fails is by text alone",
+  "caller": { "scopes": ["support"] },
+  "embedder": true,
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "My car needs new tyres.",
+        "reference_time": "2026-03-01T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "The automobile is red.",
+        "reference_time": "2026-03-02T09:00:00Z"
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "red": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "automobile outage" },
+      "expect": {
+        "ok": {
+          "embedded": false,
+          "episodes": [{ "episode": "${red}", "full_text": { "rank": 1 }, "vector": null }]
+        }
+      }
+    }
+  ]
+}

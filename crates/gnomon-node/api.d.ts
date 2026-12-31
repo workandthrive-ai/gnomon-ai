@@ -612,6 +612,11 @@ export interface EpisodeHitView {
    * Who said it, or `null` when the Episode names no Speaker.
    */
   speaker?: string | null
+  /**
+   * The cosine distance of its nearest Passage and its rank in the vector
+   * branch.
+   */
+  vector?: BranchRankView_double | null
 }
 
 /**
@@ -1551,7 +1556,8 @@ export interface SearchRequest {
   depth?: number | null
   /**
    * Searched by vector, of the deployment's embedding dimension. Left
-   * out, no vector branch runs.
+   * out, `search` embeds `text`, and with no embedder, or one that fails,
+   * no vector branch runs.
    */
   embedding?: number[] | null
   /**
@@ -1596,6 +1602,11 @@ export interface SearchRequest {
  * A Search's results, best first.
  */
 export interface SearchResponse {
+  /**
+   * Whether gnomon embedded the text for this Search. False with an
+   * embedding of the caller's own.
+   */
+  embedded: boolean
   /**
    * The Episodes, in a list and a ranking of their own, best first.
    */

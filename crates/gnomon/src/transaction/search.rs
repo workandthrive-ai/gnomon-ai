@@ -210,7 +210,7 @@ impl Transaction {
                 }
             }
         }
-        let episodes = self.search_episodes(request).await?;
+        let episodes = self.search_episodes(request, embedding.as_ref()).await?;
         self.done(call, SearchResults { results, episodes })
     }
 
@@ -218,6 +218,7 @@ impl Transaction {
     async fn search_episodes(
         &mut self,
         request: &SearchRequest<'_>,
+        embedding: Option<&Vec<f32>>,
     ) -> Result<Vec<EpisodeHit>, Error> {
         if request.episode_limit == 0 {
             return Ok(Vec::new());
@@ -230,15 +231,17 @@ impl Transaction {
         let rows = self
             .query(
                 &format!(
-                    "select {} from gnomon.search_episodes($1, $2, $3, $4, $5, $6, $7)",
+                    "select {} from gnomon.search_episodes($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                     EPISODE_HIT.join(", ")
                 ),
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&request.text, Type::TEXT),
+                    (&embedding, Type::FLOAT4_ARRAY),
                     (&request.as_of.known_at, Type::TIMESTAMPTZ),
                     (&only, Type::TEXT),
                     (&but, Type::TEXT),
+                    (&request.weights.vector, Type::FLOAT8),
                     (&request.weights.full_text, Type::FLOAT8),
                     (&request.episode_limit, Type::INT4),
                 ],
@@ -294,7 +297,7 @@ const SEARCH_HIT: [&str; 17] = [
 
 /// The columns of `gnomon.search_episodes`, in the order [`episode_hit`] reads
 /// them.
-const EPISODE_HIT: [&str; 12] = [
+const EPISODE_HIT: [&str; 14] = [
     "episode_id",
     "scope",
     "speaker",
@@ -305,6 +308,8 @@ const EPISODE_HIT: [&str; 12] = [
     "content",
     "score",
     "rank",
+    "vector_distance",
+    "vector_rank",
     "full_text_score",
     "full_text_rank",
 ];
@@ -405,7 +410,8 @@ fn episode_hit<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<EpisodeHit, 
         },
         score: columns.get(8)?,
         rank: columns.get(9)?,
-        full_text: branch(columns, 10, 11)?,
+        vector: branch(columns, 10, 11)?,
+        full_text: branch(columns, 12, 13)?,
     })
 }
 
@@ -659,6 +665,8 @@ mod tests {
             .with(&"I moved.", Type::TEXT)
             .with(&0.5_f64, Type::FLOAT8)
             .with(&3_i64, Type::INT8)
+            .with(&Some(0.125_f64), Type::FLOAT8)
+            .with(&Some(2_i64), Type::INT8)
             .with(&Some(0.25_f64), Type::FLOAT8)
             .with(&Some(4_i64), Type::INT8);
         let decode = |row: &FakeRow| {
@@ -685,6 +693,10 @@ mod tests {
                 },
                 score: 0.5,
                 rank: 3,
+                vector: Some(BranchRank {
+                    value: 0.125,
+                    rank: 2,
+                }),
                 full_text: Some(BranchRank {
                     value: 0.25,
                     rank: 4,
@@ -692,12 +704,13 @@ mod tests {
             }
         );
         assert_eq!(decode(&row.clone().nulled(2)).unwrap().speaker, None);
-        assert_eq!(decode(&row.clone().nulled(11)).unwrap().full_text, None);
+        assert_eq!(decode(&row.clone().nulled(11)).unwrap().vector, None);
+        assert_eq!(decode(&row.clone().nulled(13)).unwrap().full_text, None);
         assert_refuses(
             &row,
             "gnomon.search_episodes",
             &EPISODE_HIT,
-            &[2, 11],
+            &[2, 11, 13],
             &[],
             decode,
         );

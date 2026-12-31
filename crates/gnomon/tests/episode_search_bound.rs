@@ -87,7 +87,7 @@ async fn searched(
 ) -> Vec<Ranked> {
     tx.query_typed(
         "select episode_id, ordinal, full_text_score, full_text_rank
-         from gnomon.search_episodes($1, $2, $3, $4, $5, 1, $6) order by rank",
+         from gnomon.search_episodes_full_text($1, $2, $3, $4, $5, 1, $6) order by rank",
         &[
             (&w.tenant.0, Type::UUID),
             (&query, Type::TEXT),
@@ -343,7 +343,8 @@ async fn only_a_passage_that_can_still_reach_the_best_needs_a_lookup() {
     // One scan for the token rows of `a`, by whichever way the planner reads
     // half the table, and one lookup of `b` for each of those 3 Passages.
     w.db.admin().await.batch_execute("analyze").await.unwrap();
-    let call = "select count(*) from gnomon.search_episodes($1, 'a b', null, null, null, 1, 3)";
+    let call =
+        "select count(*) from gnomon.search_episodes_full_text($1, 'a b', null, null, null, 1, 3)";
     let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
         &[(&w.tenant.0, Type::UUID)];
     for (setting, reads, found) in
@@ -415,7 +416,7 @@ async fn an_episode_and_its_passage_are_read_by_key_with_or_without_statistics()
     record_all(&w, &episodes).await;
     let call = |word: &str| {
         format!(
-            "select count(*) from gnomon.search_episodes($1, '{word}', null, null, null, 1, 10)"
+            "select count(*) from gnomon.search_episodes_full_text($1, '{word}', null, null, null, 1, 10)"
         )
     };
     let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
@@ -480,7 +481,7 @@ async fn each_scored_episodes_retraction_is_read_by_key() {
         &[(&w.tenant.0, Type::UUID)];
     for (word, results, entries) in [("w7", 10, 0), ("w57", 0, 20)] {
         let call = format!(
-            "select count(*) from gnomon.search_episodes($1, '{word}', null, null, null, 1, 10)"
+            "select count(*) from gnomon.search_episodes_full_text($1, '{word}', null, null, null, 1, 10)"
         );
         for (setting, r, found) in
             support::texts::reads_of_call(&w, "gnomon.episode_retraction", &call, params).await
@@ -513,7 +514,7 @@ async fn only_the_counts_of_the_query_words_are_read() {
     let w = many_words().await;
     support::texts::vacuum_until_clean(&w.db, "gnomon.search_token_frequency").await;
     let call = "select count(*)
-                from gnomon.search_episodes($1, 'alpha3 n7', null, null, null, 1, 10)";
+                from gnomon.search_episodes_full_text($1, 'alpha3 n7', null, null, null, 1, 10)";
     let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
         &[(&w.tenant.0, Type::UUID)];
     for (setting, r, found) in

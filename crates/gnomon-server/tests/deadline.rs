@@ -115,15 +115,23 @@ async fn a_bounded_operation_whose_embedder_sleeps_past_the_deadline_gets_unavai
     assert!(elapsed >= DEADLINE, "{elapsed:?}");
     assert!(elapsed < DEADLINE * 4, "{elapsed:?}");
 
-    // The call ended and gave back its connection: the next one runs.
+    // `search` embeds its text too, and the deadline drops the call with it,
+    // with no fall back to text (#420).
+    let search = json!({"tenant": tenant, "text": "gizmo"});
     let reply = server
-        .post(
-            "search",
-            Some(&token),
-            &json!({"tenant": tenant, "text": "gizmo"}).to_string(),
-        )
+        .post("search", Some(&token), &search.to_string())
+        .await;
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert_eq!(reply.body["code"], "unavailable");
+
+    // The calls ended and gave back their connections: the next one runs. A
+    // vector weight of 0 makes no embedder call.
+    let search = json!({"tenant": tenant, "text": "gizmo", "weights": {"vector": 0}});
+    let reply = server
+        .post("search", Some(&token), &search.to_string())
         .await;
     assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.body["embedded"], false);
 }
 
 #[tokio::test]

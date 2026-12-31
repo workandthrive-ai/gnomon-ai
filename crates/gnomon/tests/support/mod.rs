@@ -31,6 +31,7 @@ pub mod install;
 pub mod isolation;
 pub mod perf;
 pub mod plans;
+pub mod scripted_embedder;
 pub mod server;
 pub mod texts;
 pub mod tls;

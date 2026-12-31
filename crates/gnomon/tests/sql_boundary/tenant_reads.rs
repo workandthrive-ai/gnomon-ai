@@ -143,7 +143,15 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "search_episodes",
-            "select * from gnomon.search_episodes($1, 'engines', null, null, null, 1, 10)",
+            "select * from gnomon.search_episodes($1, 'engines', $2, null, null, null, 1, 1, 10)",
+        ),
+        (
+            "search_episodes_full_text",
+            "select * from gnomon.search_episodes_full_text($1, 'engines', null, null, null, 1, 10)",
+        ),
+        (
+            "search_episodes_vector",
+            "select * from gnomon.search_episodes_vector($1, $2, null, null, null, 10)",
         ),
         (
             "search_vector",
@@ -246,7 +254,7 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
         .await
         .unwrap();
     let conversation = Some(gnomon::Conversation::new("engines"));
-    caller
+    let embedded = caller
         .record_episode(&NewEpisode {
             tenant: Some(t),
             conversation: conversation.clone(),
@@ -256,6 +264,12 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
                 "2023-12-31T00:00:00Z".parse().unwrap(),
             )
         })
+        .await
+        .unwrap();
+    // A vector for the vector branch of Episode Search to find. The other
+    // Episode's Passage stays a gap, for the reads of those.
+    caller
+        .store_passage_embedding(t, embedded, 0, embedding)
         .await
         .unwrap();
     let episode = caller

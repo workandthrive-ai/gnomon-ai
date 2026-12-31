@@ -297,8 +297,9 @@ const CONTEXT_DESCRIPTION: &str = "Returns Context for a query, as text: the Nod
 const SEARCH_DESCRIPTION: &str = "Returns the Versions of Nodes and Edges, the Summaries and \
     the Communities that match a text, best first, with each one's ID, Scope and score but not \
     its properties: read a Version's properties with `get_as_of`. In a list of their own it \
-    returns the Episodes whose words match, what was said, each with its Speaker, Reference \
-    time, whether it is evidence and the passage of it that matched best. It searches as of \
+    returns the Episodes that match, what was said, each with its Speaker, Reference time, \
+    whether it is evidence and the passage of it that matched. With an embedder the text is \
+    embedded, so what is worded differently matches too. It searches as of \
     `valid_at` and `known_at`, each now when left out, except that `valid_at` does not apply to \
     an Episode, and only what the signed-in caller may read.";
 

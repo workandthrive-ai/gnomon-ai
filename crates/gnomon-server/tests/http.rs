@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use erasure_checks::Erasures;
 use gnomon::auth::Route;
-use gnomon::config::WorkerConfig;
+use gnomon::config::{McpConfig, WorkerConfig};
 use gnomon_conformance::{
     Caller, GRANT_ERASURE, GRANT_KIND_REGISTRATION, Outcome, Ran, Reply, Surface, SurfaceName,
     cases_dir, default_token, load_cases, run_case, tokens_dir,
@@ -98,7 +98,19 @@ async fn every_case_passes_over_http() {
     for (file, case) in cases {
         let db = TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let server = Running::start(&db.login_url(), Components::all()).await;
+        let off = Components {
+            worker: false,
+            ..Components::all()
+        };
+        let embedder = support::scripted_embedder::for_case(&case);
+        let server = Running::start_configured_with_embedder(
+            &db.login_url(),
+            off,
+            WorkerConfig::default(),
+            McpConfig::default(),
+            embedder,
+        )
+        .await;
         let surface = OneSpanEach(Http(server));
         let tenant = support::tenant();
         let surface = erasures.checking(&surface);

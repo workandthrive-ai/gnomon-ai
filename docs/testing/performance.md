@@ -84,7 +84,8 @@ How a case measures:
   realistic word frequencies at half a case's size, and Episodes of the same vocabulary, so about
   half of the visible rows are Node Versions and half are Passages of Episodes that are not
   retracted. A case counts the two. The Episodes are inserted with triggers on, under a worker's
-  claims, so the Store's own trigger writes their Passages, words and counts. One in ten says
+  claims, so the Store's own trigger writes their Passages, words and counts. Each Passage then
+  gets a vector near one of the data set's centres (#420), and those that say `noted` share one. One in ten says
   `noted` and nothing else, and no other text holds that word, so a Search for it ties them all.
   One in fifty has 400 words, which is two Passages, and the others 5 to 79. One in fifty is
   retracted. Ten are in one small Conversation and the others in Conversations of twenty. They were
@@ -92,12 +93,14 @@ How a case measures:
   `small_run_the_data_set_with_episodes_holds_the_passages_the_store_writes`, recounts the
   Passages and their counts.
 - Its Search case takes 5 discarded calls and 50 timed ones of the whole fused Search for each read
-  and class, asking for 10 Episodes, then as many of `gnomon.search_episodes` alone, as the worker.
+  and class, asking for 10 Episodes, then as many of `gnomon.search_episodes` alone, by the same
+  text and embedding, as the worker. Each Search has a query embedding, so each scans the bits of
+  the Passage vectors, and finds Episodes by vector too.
   The classes are those of the word-frequency cases and the word the short Episodes share. The rare
   and mid words are those that some Passage holds. The small Conversation is timed with a common
-  word and a question. A question there often finds no Episode, because the cutoff drops its common
-  words and ten Episodes seldom hold the other two: at the 200,000 size a mid or rare word of the
-  question is in them for 4 of the 50 timed calls. The record holds, for each class, how many timed
+  word and a question. By full text a question there often finds no Episode, because the cutoff
+  drops its common words and ten Episodes seldom hold the other two: at the 200,000 size a mid or
+  rare word of the question is in them for 4 of the 50 timed calls. By vector it finds some. The record holds, for each class, how many timed
   calls found an Episode (`timed_calls_that_found_an_episode`), and the case fails when a class has
   none. It also holds the rows visible at the known-at. No recall of Episode Search against unpruned
   BM25 is measured.

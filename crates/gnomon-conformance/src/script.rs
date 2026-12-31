@@ -40,12 +40,62 @@
 //! judgement. A contradiction check labels every other pair `unrelated`. A
 //! runner in another language reaches the same rules through
 //! [`crate::endpoint::ScriptedEndpoint`].
+//!
+//! The embedder a case with `embedder` configures is scripted too: see
+//! [`scripted_embedding`].
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// The length of the scripted embedder's vectors, the Store's default
+/// embedding dimension.
+pub const EMBEDDING_DIMENSIONS: usize = 1536;
+
+/// A text holding this word makes the scripted embedder fail.
+pub const EMBEDDER_OUTAGE: &str = "outage";
+
+/// Words the scripted embedder takes to mean the same, so that two texts that
+/// share no word can be near each other.
+const SYNONYMS: [&[&str]; 2] = [&["car", "automobile"], &["doctor", "physician"]];
+
+/// The scripted embedder's vector for `text`, of unit length, or `None` when
+/// it fails: one direction for each word, and one for all the words of a group
+/// of [`SYNONYMS`]. So texts that share a meaning are near, and texts that
+/// share none are at right angles, but for a hash collision.
+pub fn scripted_embedding(text: &str) -> Option<Vec<f32>> {
+    let mut vector = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase);
+    for word in words {
+        if word == EMBEDDER_OUTAGE {
+            return None;
+        }
+        let at = match SYNONYMS.iter().position(|g| g.contains(&word.as_str())) {
+            Some(group) => group,
+            None => {
+                // FNV-1a, so every runner gets the same vectors.
+                let hash = word.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+                });
+                SYNONYMS.len() + (hash % (EMBEDDING_DIMENSIONS - SYNONYMS.len()) as u64) as usize
+            }
+        };
+        vector[at] += 1.0;
+    }
+    let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if length == 0.0 {
+        // A vector of length zero has no direction.
+        vector[0] = 1.0;
+    } else {
+        vector.iter_mut().for_each(|x| *x /= length);
+    }
+    Some(vector)
+}
 
 /// The Sentence of every Edge Version.
 pub const SENTENCE: &str = "The two are joined.";

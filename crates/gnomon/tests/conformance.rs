@@ -34,6 +34,7 @@ use std::panic::AssertUnwindSafe;
 use erasure_checks::Erasures;
 use gnomon::api::{self, ApiError};
 use gnomon::auth::Route;
+use gnomon::embed::Embedder;
 use gnomon::model::{ModelClient, ModelFuture, ModelReply, ModelRequest, Models};
 use gnomon::pipeline::{Ontology, Pipeline};
 use gnomon::{Store, TenantId};
@@ -82,27 +83,32 @@ struct Rust {
 }
 
 impl Rust {
-    async fn on(url: &str) -> Rust {
+    async fn on(url: &str, embedder: Option<std::sync::Arc<dyn Embedder>>) -> Rust {
         let store = Store::connect(url, &support::connect_options())
             .await
             .unwrap();
         let models = Models::new(std::sync::Arc::new(Scripted), std::sync::Arc::new(Scripted));
+        let pipeline = Pipeline::new(models, Ontology::default());
+        let pipeline = match embedder {
+            Some(embedder) => pipeline.with_embedder(embedder),
+            None => pipeline,
+        };
         Rust {
             store,
-            pipeline: Pipeline::new(models, Ontology::default()),
+            pipeline,
             issuer: TestIssuer::start().await,
         }
     }
 
     /// A surface with a database behind it.
-    async fn with_database(db: &TestDb) -> Rust {
-        Rust::on(&db.login_url()).await
+    async fn with_database(db: &TestDb, embedder: Option<std::sync::Arc<dyn Embedder>>) -> Rust {
+        Rust::on(&db.login_url(), embedder).await
     }
 
     /// A surface whose Store points at nothing. A call that reaches the
     /// database fails, which the cases that use this never expect.
     async fn without_database() -> Rust {
-        Rust::on("postgres://nobody@127.0.0.1:1/none").await
+        Rust::on("postgres://nobody@127.0.0.1:1/none", None).await
     }
 }
 
@@ -182,7 +188,8 @@ async fn every_case_passes_on_the_rust_api() {
     for (file, case) in cases {
         let db = TestDb::migrated().await;
         grant(&db, &case.grants).await;
-        let surface = OneSpanEach(Rust::with_database(&db).await);
+        let embedder = support::scripted_embedder::for_case(&case);
+        let surface = OneSpanEach(Rust::with_database(&db, embedder).await);
         let tenant = support::tenant();
         let surface = erasures.checking(&surface);
         match run_case(&surface, &case, &tenant.to_string()).await {
@@ -240,8 +247,8 @@ async fn tenants_stay_apart_under_concurrency_on_the_rust_api() {
     let telemetry = Capture::install();
     let db = TestDb::migrated().await;
     let surfaces = [
-        Rust::with_database(&db).await,
-        Rust::with_database(&db).await,
+        Rust::with_database(&db, None).await,
+        Rust::with_database(&db, None).await,
     ];
     support::isolation::tenants_stay_apart(&db, &surfaces).await;
     telemetry.assert_only_allowed("the isolation run");

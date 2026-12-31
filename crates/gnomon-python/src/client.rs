@@ -509,7 +509,9 @@ operations! {
     /// neighbourhood, with the signals weighted by `weights`. The Episodes
     /// come in a list of their own, at most `episode_limit` of them.
     /// `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
-    /// `deadline_ms` bounds the call as it does `context`.
+    /// With an embedder and no `embedding`, `text` is embedded first.
+    /// `deadline_ms` bounds the call as it does `context`, the embedder call
+    /// with it.
     search, search_sync = api::SEARCH => SearchResponse;
     required();
     optional(tenant: Text, text: Text, embedding: Numbers, valid_at: Text, known_at: Text, seeds: Texts, depth: Count, weights: NumberMap, limit: Count, episode_limit: Count, conversation: TextMap);

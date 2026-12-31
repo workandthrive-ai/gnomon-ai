@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use super::span::{operation_span, traced};
 use super::{ApiError, parse_time};
+use crate::pipeline::Pipeline;
 use crate::{
     AsOf, Bound, BranchRank, Caller, Conversation, ConversationFilter, Direction, EdgeId,
     EdgeVersion, EpisodeId, Kind, KindOf, NewKind, NodeId, NodeVersion, Precision, Scope,
@@ -519,7 +520,8 @@ pub struct SearchRequest {
     #[serde(default)]
     pub text: String,
     /// Searched by vector, of the deployment's embedding dimension. Left
-    /// out, no vector branch runs.
+    /// out, `search` embeds `text`, and with no embedder, or one that fails,
+    /// no vector branch runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f32>>,
     /// When in the world, as an RFC 3339 time. Left out, it is now.
@@ -699,6 +701,9 @@ pub struct EpisodeHitView {
     pub score: f64,
     /// The place among the Episodes, from 1.
     pub rank: i64,
+    /// The cosine distance of its nearest Passage and its rank in the vector
+    /// branch.
+    pub vector: Option<BranchRankView<f64>>,
     /// The BM25 score and rank of the full-text branch.
     pub full_text: Option<BranchRankView<f64>>,
 }
@@ -711,6 +716,9 @@ pub struct SearchResponse {
     pub results: Vec<SearchResultView>,
     /// The Episodes, in a list and a ranking of their own, best first.
     pub episodes: Vec<EpisodeHitView>,
+    /// Whether gnomon embedded the text for this Search. False with an
+    /// embedding of the caller's own.
+    pub embedded: bool,
 }
 
 fn branch<T>(b: BranchRank<T>) -> BranchRankView<T> {
@@ -727,8 +735,10 @@ fn signal(s: SignalRank) -> SignalRankView {
     }
 }
 
-/// Runs a Search.
+/// Runs a Search. With an embedder and no embedding in the request, it embeds
+/// the text first ([`Pipeline::search`]).
 pub async fn search(
+    pipeline: &Pipeline,
     caller: &Caller<'_>,
     request: &SearchRequest,
 ) -> Result<SearchResponse, ApiError> {
@@ -772,10 +782,13 @@ pub async fn search(
                 }
             }),
         };
-        let results = caller
-            .search(request.tenant.map(TenantId), &query, limit as i32)
+        let tenant = request.tenant.map(TenantId);
+        let searched = pipeline
+            .search(caller, tenant, &query, limit as i32)
             .await?;
+        let results = searched.found;
         Ok(SearchResponse {
+            embedded: searched.embedded,
             results: results
                 .results
                 .into_iter()
@@ -828,6 +841,7 @@ pub async fn search(
                     },
                     score: e.score,
                     rank: e.rank,
+                    vector: e.vector.map(branch),
                     full_text: e.full_text.map(branch),
                 })
                 .collect(),

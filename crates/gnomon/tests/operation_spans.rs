@@ -129,7 +129,7 @@ async fn call_the_function(
         "count_due" => outcome(api::count_due(caller, &read(o)).await),
         "get_as_of" => outcome(api::get_as_of(caller, &read(o)).await),
         "traverse" => outcome(api::traverse(caller, &read(o)).await),
-        "search" => outcome(api::search(caller, &read(o)).await),
+        "search" => outcome(api::search(pipeline, caller, &read(o)).await),
         "citations" => outcome(api::citations(caller, &read(o)).await),
         "list_node_episodes" => outcome(api::list_node_episodes(caller, &read(o)).await),
         "retract_episode" => outcome(api::retract_episode(caller, &read(o)).await),

@@ -811,8 +811,8 @@ impl EpisodeRead {
 /// a question have the budget of their size at the current belief and at the
 /// known-at, which reads about half of the rows, and a question has it in the
 /// small Conversation. A query of one common word is recorded only, as in
-/// [`WORD_BUDGETED_50K`]. Episode Search alone is timed beside it, for the
-/// record. Every class must find an Episode in at least one timed call, so no
+/// [`WORD_BUDGETED_50K`]. Episode Search alone, by text and vector, is timed
+/// beside it, for the record. Every class must find an Episode in at least one timed call, so no
 /// class times Searches that all find none.
 async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, assert: bool) {
     let _one = ONE_AT_A_TIME.lock().await;
@@ -882,14 +882,18 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                             with_episodes.fetch_add(1, Ordering::Relaxed);
                         }
                         if class == EpisodeClass::Tied {
+                            // The query's vector is near other Episodes, so
+                            // the vector branch adds those of its own.
                             assert_eq!(found.episodes.len(), EPISODE_LIMIT as usize);
                             assert!(
                                 found
                                     .episodes
                                     .iter()
+                                    .filter(|e| e.full_text.is_some())
                                     .all(|e| e.passage.content == perf::TIED_WORD),
-                                "the Episodes that tie are not the best"
+                                "the Episodes that tie are not the best by full text"
                             );
+                            assert!(found.episodes.iter().any(|e| e.full_text.is_some()));
                         }
                     }
                 })
@@ -901,13 +905,13 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
             }
             let alone = Stats::of(
                 &time_calls(|i| {
-                    let (branches, (text, _)) = (&branches, &queries[i]);
+                    let (branches, (text, q)) = (&branches, &queries[i]);
                     async move {
                         let known_at = (read == EpisodeRead::KnownAt).then(perf::known_at);
                         let conversation = (read == EpisodeRead::SmallConversation)
                             .then_some(perf::SMALL_CONVERSATION);
                         let found = branches
-                            .episodes(text, known_at, conversation, EPISODE_LIMIT)
+                            .episodes(text, q, known_at, conversation, EPISODE_LIMIT)
                             .await;
                         assert!(
                             !finds_episodes || found > 0,
@@ -1010,6 +1014,7 @@ async fn small_run_the_data_set_with_episodes_holds_the_passages_the_store_write
     let _one = ONE_AT_A_TIME.lock().await;
     let data = episode_data(SMALL_VISIBLE).await;
     assert_eq!(data.passage_mismatches().await, perf::Mismatches::default());
+    assert_eq!(data.passages_without_vectors().await, 0);
 }
 
 // ---- a non-waiting add_episode (#684) ----

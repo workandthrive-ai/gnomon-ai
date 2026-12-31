@@ -32,10 +32,21 @@ ADR-0010 left Episodes out of Search: they were reached through Citations. An ag
 
 ## Consequences
 
-Of this, the Passages and their words are built, as ADR-0061 records, and so is full-text Search of Episodes in the Store and on every Surface of `search`, with its list, limit, counts and Conversation filter. Passages have vectors, which no Search reads, and are not in Context (ADR-0061). When this was recorded none of it was.
+Of this, the Passages, their words and their vectors are built, as ADR-0061 records, and so is Search of Episodes by full text and by vector, in the Store and on every Surface of `search`, with its list, limit, counts, pool of candidates and Conversation filter. `search` embeds the query text (see the amendment below). Passages are not in Context. When this was recorded none of it was.
 
 - An Episode that repeats what was erased stays, and Search can now find it. A reply may hold a user's words after their Episode is erased, and erasing a Node keeps the Episodes that name it. How an agent's memory finds and removes these is still open.
 - Erasing an Episode must remove its Passages, their words and their vectors (ADR-0003).
 - Every deployment pays for the storage and the embeddings of its Episodes.
-- The vector scan already takes 155 to 174 ms of the 250 ms budget at 200,000 visible rows, so meeting the budgets may need the graph and the Episodes searched side by side.
-- `search` does not embed the query text, only Context does. A caller of `search` that sends no embedding gets no vector match. Whether that changes is still open.
+- The vector scan already takes 155 to 174 ms of the 250 ms budget at 200,000 visible rows, so meeting the budgets may need the graph and the Episodes searched side by side. Episode Search by vector adds a second bit scan, over the Passages, and the graph and the Episodes are still searched one after the other. It has not been timed.
+
+## Amendment: `search` embeds the query text (#420)
+
+This answers what the record left open: a caller of `search` that sent no embedding got no vector match.
+
+- With an embedder, `search` embeds the query text when the caller sends no embedding, with the query input type, on every Surface and binding. The Store still makes no model call. In the Rust crate `Pipeline::search` embeds and then calls the Store, and `Caller::search` does not.
+- So such a caller now gets vector matches for Versions, Summaries and Communities too, and not for Episodes alone. Their `results` are ranked differently from before.
+- It makes one attempt. When that fails the Search is by text alone, and the response says `embedded: false`, as `context` does.
+- It makes no call for a text that is empty or only white space, or for a vector weight of 0.
+- The Tenant is checked before the call, in a transaction that ends before it.
+- A binding's `deadline_ms` drops the whole call, the embedding with it, and it fails with `unavailable`, as `context` does. So an embedder that hangs gets no fallback within a deadline. Without one, a built-in embedder ends its attempt after `models.request_timeout_seconds`, 120 by default, and the Search goes on by text. Giving the embedder a share of the time left was considered and not taken.
+- An Episode hit gains `vector`, the cosine distance of its nearest Passage and its rank.

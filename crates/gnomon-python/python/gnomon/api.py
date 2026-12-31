@@ -402,6 +402,9 @@ class EpisodeHitView(TypedDict):
     score: float
     # Who said it, or `null` when the Episode names no Speaker.
     speaker: NotRequired[str | None]
+    # The cosine distance of its nearest Passage and its rank in the vector
+    # branch.
+    vector: NotRequired[BranchRankView_double | None]
 
 
 class EpisodeView(TypedDict):
@@ -978,7 +981,8 @@ class SearchRequest(TypedDict):
     # How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.
     depth: NotRequired[int | None]
     # Searched by vector, of the deployment's embedding dimension. Left
-    # out, no vector branch runs.
+    # out, `search` embeds `text`, and with no embedder, or one that fails,
+    # no vector branch runs.
     embedding: NotRequired[list[float] | None]
     # The most Episodes, at most 200. Left out, it is 10, and 0 returns
     # none.
@@ -1004,6 +1008,9 @@ class SearchRequest(TypedDict):
 
 class SearchResponse(TypedDict):
     """A Search's results, best first."""
+    # Whether gnomon embedded the text for this Search. False with an
+    # embedding of the caller's own.
+    embedded: bool
     # The Episodes, in a list and a ranking of their own, best first.
     episodes: list[EpisodeHitView]
     # The Versions, Summaries and Communities, best first.

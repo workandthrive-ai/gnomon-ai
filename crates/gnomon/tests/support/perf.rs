@@ -538,11 +538,13 @@ impl Branches {
         found
     }
 
-    /// How many Episodes Episode Search finds, at the current belief or at
-    /// `known_at`, of every Conversation or of `conversation` alone.
+    /// How many Episodes Episode Search finds by `text` and `embedding`, at
+    /// the current belief or at `known_at`, of every Conversation or of
+    /// `conversation` alone.
     pub async fn episodes(
         &self,
         text: &str,
+        embedding: &[f32],
         known_at: Option<jiff::Timestamp>,
         conversation: Option<&str>,
         limit: i32,
@@ -551,10 +553,12 @@ impl Branches {
         let found = self
             .client
             .query_typed(
-                "select count(*) from gnomon.search_episodes($1, $2, $3, $4, null, 1, $5)",
+                "select count(*)
+                 from gnomon.search_episodes($1, $2, $3, $4, $5, null, 1, 1, $6)",
                 &[
                     (&self.tenant.0, Type::UUID),
                     (&text, Type::TEXT),
+                    (&embedding, Type::FLOAT4_ARRAY),
                     (&known_at, Type::TIMESTAMPTZ),
                     (&conversation, Type::TEXT),
                     (&limit, Type::INT4),
@@ -873,6 +877,16 @@ impl Dataset {
             .await
             .unwrap();
         (row[0].get(0), row[0].get(1))
+    }
+
+    /// The Passages of the data set that have no vector.
+    pub async fn passages_without_vectors(&self) -> i64 {
+        let admin = Server::get().await.admin(&self.db).await;
+        let sql = "select count(*) from gnomon.passage p
+                   where not exists (select from gnomon.passage_embedding v
+                                     where v.episode_id = p.episode_id
+                                       and v.ordinal = p.ordinal)";
+        admin.query_typed(sql, &[]).await.unwrap()[0].get(0)
     }
 
     /// Recounts the Passages from the Episodes and their token rows.

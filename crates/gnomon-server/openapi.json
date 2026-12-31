@@ -1099,6 +1099,17 @@
               "string",
               "null"
             ]
+          },
+          "vector": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_double"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cosine distance of its nearest Passage and its rank in the vector\nbranch."
           }
         },
         "required": [
@@ -2656,7 +2667,7 @@
             ]
           },
           "embedding": {
-            "description": "Searched by vector, of the deployment's embedding dimension. Left\nout, no vector branch runs.",
+            "description": "Searched by vector, of the deployment's embedding dimension. Left\nout, `search` embeds `text`, and with no embedder, or one that fails,\nno vector branch runs.",
             "items": {
               "format": "float",
               "type": "number"
@@ -2732,6 +2743,10 @@
       "SearchResponse": {
         "description": "A Search's results, best first.",
         "properties": {
+          "embedded": {
+            "description": "Whether gnomon embedded the text for this Search. False with an\nembedding of the caller's own.",
+            "type": "boolean"
+          },
           "episodes": {
             "description": "The Episodes, in a list and a ranking of their own, best first.",
             "items": {
@@ -2749,7 +2764,8 @@
         },
         "required": [
           "results",
-          "episodes"
+          "episodes",
+          "embedded"
         ],
         "type": "object"
       },

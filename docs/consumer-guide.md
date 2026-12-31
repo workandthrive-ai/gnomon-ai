@@ -21,7 +21,7 @@ The bindings and the HTTP API share one list of operations, one set of request a
 
 Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the bindings or HTTP, where your application sets them:
 
-- `evidence: false` for an agent's reply. It is kept and read as background, and nothing is derived from it. With an embedder its one stage is `passage_embeddings`, which stores a vector for each of its Passages. Search does not read those vectors yet. Without an embedder, the call returns `stages: []` with `complete: true`.
+- `evidence: false` for an agent's reply. It is kept and read as background, and nothing is derived from it. With an embedder its one stage is `passage_embeddings`, which stores a vector for each of its Passages, by which `search` finds it. Without an embedder, the call returns `stages: []` with `complete: true`.
 - `from_person: true` for a person's own message.
 - `authority` to rank a document or a tool result you trust. What people say has 0 and a Note -1.
 
@@ -336,7 +336,16 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 - `episode_limit` is the most Episodes to return, at most 200. Left out, it is 10, and 0 returns none.
 - `conversation` keeps one Conversation's Episodes, `{"type": "only", "conversation": "thread-1"}`, or leaves them out, `{"type": "all_but", "conversation": "thread-1"}`. All but one includes the Episodes in no Conversation. It filters no other result.
 - `known_at` leaves out an Episode recorded after it, or retracted by then. `valid_at` does not apply to an Episode.
-- Episodes are found by full text only, so an `embedding` matches none of them. `context` shows no Episode yet.
+- With an embedder, Episodes are found by vector too, so one worded differently from the query is found. The Passage shown is the one that matched, and a hit says where each way of matching ranked it, in `vector` and `full_text`. An Episode stored while the deployment had no embedder has no vectors, and only its words find it. A vector is stored some time after `add_episode` with `wait: false` returns.
+- `context` shows no Episode yet.
+
+### The query's embedding
+
+With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries, Communities and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
+
+A call with no [deadline](#a-deadline-on-a-call) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
+
+In the Rust crate, `Pipeline::search` does this. `Caller::search` searches with what it is given and makes no model call.
 
 ## Search on a Node with many Edges
 
@@ -450,7 +459,7 @@ Each has two attributes: `outcome`, `ok`, the error's code, or `cancelled` for o
 | `store.transaction` | A Store transaction that its holder starts and ends, whether it makes one call or several, from the wait for a connection until it ends. The Pipeline reads and writes a stage's work in these. It is `ok` when it committed or was rolled back with no call failed, and `rolled_back` when a call in it failed or it was dropped between two statements, even at the request deadline. One dropped while a statement was unanswered is `cancelled`, or `unavailable` at the deadline. The calls in it have no span of their own, apart from Search |
 | `store.search`, under `store.transaction` | A Search inside a transaction, as `context` runs it |
 | `pipeline.context` | A request for Context |
-| `pipeline.embed_query` | The embedding of the query, with the embedder's attempt beneath it |
+| `pipeline.embed_query` | The embedding of the query of `context` or `search`, with the embedder's attempt beneath it |
 | `pipeline.rerank` | The reranking, with the reranker's attempt beneath it |
 | `pipeline.maintain` | A `maintain` run, with its Store calls and model attempts beneath it |
 
@@ -469,6 +478,8 @@ context
    └─ pipeline.rerank
       └─ rerank <model>
 ```
+
+A `search` that embeds its query has the same `pipeline.embed_query` directly under its own span, after the `store.transaction` that checks the Tenant.
 
 A `maintain` run has one span for each transaction and each attempt it makes, so a large Scope makes many.
 

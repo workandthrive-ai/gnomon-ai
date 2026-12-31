@@ -196,7 +196,9 @@ class Caller:
         neighbourhood, with the signals weighted by `weights`. The Episodes
         come in a list of their own, at most `episode_limit` of them.
         `conversation` is `{"type": "only" | "all_but", "conversation": ...}`.
-        `deadline_ms` bounds the call as it does `context`.
+        With an embedder and no `embedding`, `text` is embedded first.
+        `deadline_ms` bounds the call as it does `context`, the embedder call
+        with it.
         """
     def search_sync(self, /, *, tenant: str | None = None, text: str | None = None, embedding: list[float] | None = None, valid_at: str | None = None, known_at: str | None = None, seeds: list[str] | None = None, depth: int | None = None, weights: dict[str, float] | None = None, limit: int | None = None, episode_limit: int | None = None, conversation: dict[str, str] | None = None, deadline_ms: int | None = None) -> SearchResponse:
         """

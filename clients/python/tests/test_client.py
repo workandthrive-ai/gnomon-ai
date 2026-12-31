@@ -144,7 +144,7 @@ def test_a_method_posts_its_request_to_the_route_under_the_base_url() -> None:
 
     with stub(lambda _: Reply(body='{"results":[]}')) as (url, requests):
         caller = Client(f"{url}/memory/").as_user(token)
-        assert caller.search_sync(text="Jo") == {"results": []}
+        assert dict(caller.search_sync(text="Jo")) == {"results": []}
         assert asyncio.run(caller.list_node_episodes("n", limit=2)) == {"results": []}
 
     first, second = requests

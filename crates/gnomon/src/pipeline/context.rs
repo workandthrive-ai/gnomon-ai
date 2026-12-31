@@ -37,7 +37,6 @@ use serde_json::{Map, Value};
 use super::format::{Format, Formatter};
 use super::{Pipeline, PipelineError};
 use crate::child_span::{self, child_span};
-use crate::embed::InputKind;
 use crate::model::attempt::{Failed, Model, Task, attempt};
 use crate::model::for_tenant;
 use crate::{
@@ -648,29 +647,7 @@ impl Pipeline {
             probe.rollback().await?;
             share = read?;
         }
-        let mut embedding = None;
-        if let Some(embedder) = &self.embedder {
-            let texts = [request.query.clone()];
-            // The call itself runs inside `for_tenant`, so an embedder or a
-            // reranker that reads the Tenant before its future starts sees it.
-            let model = Model::of_embedder(embedder.as_ref());
-            let embed = async {
-                let call = embedder.embed(&texts, InputKind::Query);
-                attempt(Task::Embeddings, &model, 1, call).await
-            };
-            let span = child_span!(target: "gnomon::pipeline", "pipeline.embed_query");
-            let step = for_tenant(share, embed);
-            let done = child_span::within(span, step, |done| match done {
-                Ok(done) if done.vectors.len() == 1 => "ok".into(),
-                Ok(_) => "embedder.unexpected_response".into(),
-                Err(error) => error.outcome().into(),
-            });
-            if let Ok(mut done) = done.await
-                && done.vectors.len() == 1
-            {
-                embedding = done.vectors.pop();
-            }
-        }
+        let embedding = self.embed_query(share, &request.query).await;
         let embedded = embedding.is_some();
 
         let g = Gather {

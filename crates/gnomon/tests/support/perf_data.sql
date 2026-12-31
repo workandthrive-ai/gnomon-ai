@@ -331,6 +331,29 @@ where i > $1 and i <= $1 + $2
 order by i
 -- @@
 -- episodes only
+-- The vector of each Passage (#420), near a centre as those of the texts are.
+-- The Passages that say `noted` and nothing else say the same, so they share
+-- one. Inserted as the Store writes them, with the Episode's times and
+-- Conversation beside each, and in one transaction for each batch.
+-- @@episodes@@
+-- per batch
+insert into gnomon.passage_embedding (tenant_id, scope, episode_id, ordinal, embedding,
+                                      recorded_at, reference_time, conversation_key)
+select p.tenant_id, p.scope, p.episode_id, p.ordinal,
+       {{ext}}.l2_normalize(c.centre operator({{ext}}.+) pa.v operator({{ext}}.+) pb.v),
+       e.recorded_at, e.reference_time, e.conversation_key
+from generate_series($1 + 1, $1 + $2) g(i)
+  join gnomon.episode e
+    on e.tenant_id = '{{tenant}}' and e.id = md5('perf episode ' || g.i)::uuid
+  join gnomon.passage p on p.episode_id = e.id
+  join perf.tx t
+    on t.id = case when p.content = 'noted' then 1
+                   else 1 + (g.i::bigint * 2 + p.ordinal) % {{texts}} end
+  join perf.centre c on c.id = t.c
+  join perf.pool pa on pa.kind = 'a' and pa.i = t.a
+  join perf.pool pb on pb.kind = 'b' and pb.i = t.b
+-- @@
+-- episodes only
 -- One Episode in fifty is retracted, a day after it was recorded.
 begin;
 set local session_replication_role = replica;

@@ -4275,47 +4275,47 @@ original = "e.tenant_id = new.tenant_id"
 replacement = "true"
 reason = "Equivalent: the insert policy holds every row the trigger fires for to the caller's Tenant, and row-level security on episode repeats the Tenant term."
 
-# gnomon.search_episodes (0004_search.sql) is bounded as
+# gnomon.search_episodes_full_text (0004_search.sql) is bounded as
 # gnomon.search_full_text is, and names its Tenant in each read, as it does
 # (see there). Each Tenant entry covers every read under that alias.
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "s.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on search_scope_length repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "d.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on search_count_delta repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "c.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on search_token_frequency repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "x.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on the table it reads repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "e.tenant_id = p_tenant_id"
 replacement = "true"
 reason = "Equivalent: the caller's policy on episode repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "r.tenant_id = p_tenant_id"
 replacement = "true"
@@ -4325,35 +4325,35 @@ reason = "Equivalent: the caller's policy on episode_retraction repeats the Tena
 # Episode's ID is unique in the Tenant.
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "x.scope = t.scope"
 replacement = "true"
 reason = "Equivalent: a token row carries its Episode's Scope, and the ID is unique, so the ID, Passage and word find the same row without the Scope term."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = "drop term"
 original = "x.scope = r.scope"
 replacement = "true"
 reason = "Equivalent: a Passage carries its Episode's Scope, and the ID is unique, so the ID and place find the same row without the Scope term."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = ">"
 original = "v_threshold > v_bound"
 replacement = "v_threshold >= v_bound"
 reason = "Equivalent: a Passage holding only the words not scored yet scores strictly below their bound, so at a threshold equal to it none can reach the threshold either."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = ">="
 original = "s + v_bound >= v_threshold"
 replacement = "s + v_bound > v_threshold"
 reason = "Equivalent: a Passage at exactly the threshold here has a whole score below it, so only the estimate of the lookups moves, and only where two different sums of BM25 parts land on the same double."
 
 [[accepted]]
-function = "gnomon.search_episodes"
+function = "gnomon.search_episodes_full_text"
 operator = ">="
 original = "t.partial + v_bound >= v_threshold"
 replacement = "t.partial + v_bound > v_threshold"
@@ -4407,3 +4407,49 @@ operator = "="
 original = "v.tenant_id = p_tenant_id"
 replacement = "v.tenant_id <> p_tenant_id"
 reason = "Equivalent: row-level security shows only the caller's Tenant, so the delete finds no row, but the delete from gnomon.episode at the end of erase_episode_rows removes the Passage vectors too, because the foreign keys cascade."
+
+# gnomon.search_episodes_vector and gnomon.search_episodes (0004_search.sql)
+# name their Tenant and Scope in each lookup by key, as the other searches do,
+# so that the index serves them. Each entry covers every read under its alias.
+
+[[accepted]]
+function = "gnomon.search_episodes_vector"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on passage_embedding repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes_vector"
+operator = "drop term"
+original = "e.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes_vector"
+operator = "drop term"
+original = "r.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode_retraction repeats the Tenant term, and the other reads keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes_vector"
+operator = "drop term"
+original = "v.scope = c.scope"
+replacement = "true"
+reason = "Equivalent: a Passage's foreign key carries its Episode's Scope and an Episode's ID is unique in its Tenant, so the Episode, ordinal and Tenant find the same vector, and the policy's Scopes still bound the lookup."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "x.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode and passage repeats the Tenant term, and the branches that give the candidates keep a direct call naming another Tenant empty (#200)."
+
+[[accepted]]
+function = "gnomon.search_episodes"
+operator = "drop term"
+original = "x.scope = r.fscope"
+replacement = "true"
+reason = "Equivalent: a Passage's foreign key carries its Episode's Scope and an Episode's ID is unique in its Tenant, so the Episode, ordinal and Tenant find the same Passage, and the policy's Scopes still bound the lookup."

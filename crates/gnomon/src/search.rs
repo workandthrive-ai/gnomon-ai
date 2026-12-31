@@ -10,8 +10,13 @@
 //! adds a candidate. Each result reports where each branch and signal ranked
 //! it.
 //!
-//! Episodes are found by full text alone, ranked by the BM25 score of their
-//! best Passage, over counts of their own.
+//! Episodes are ranked in a list of their own, fused from two branches over
+//! their Passages (ADR-0061). The full-text branch ranks an Episode by the BM25
+//! score of its best Passage, over counts of their own. The vector branch ranks
+//! it by the cosine distance of its nearest Passage.
+//!
+//! Search makes no model call. `search` on a Surface or a binding embeds the
+//! query text first, in [`Pipeline::search`](crate::pipeline::Pipeline::search).
 //!
 //! The full-text branch ranks by BM25 the rows whose searchable text holds a
 //! word of the query text. The text is what each Kind marks as searchable:
@@ -299,6 +304,9 @@ pub struct EpisodeHit {
     pub score: f64,
     /// Its place among the Episodes, from 1.
     pub rank: i64,
+    /// The cosine distance of its nearest Passage and the rank the vector
+    /// branch gave it, if it found it.
+    pub vector: Option<BranchRank<f64>>,
     /// The BM25 score and rank the full-text branch gave it.
     pub full_text: Option<BranchRank<f64>>,
 }

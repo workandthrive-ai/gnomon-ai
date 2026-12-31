@@ -54,6 +54,11 @@
 //!   setter). The migrations grant neither to anyone (ADR-0009), so a case
 //!   that leaves it out runs as a caller that can do neither.
 //!
+//! - `embedder`, optional, `true` when the deployment has an embedder, the
+//!   scripted one. A runner gives it to its Pipeline, over HTTP
+//!   ([`endpoint::ScriptedEndpoint`]) for a binding. A case that leaves it out
+//!   runs with none.
+//!
 //! # The scripted model
 //!
 //! Every runner's Pipeline answers its model calls with the rules of
@@ -195,6 +200,10 @@ pub struct Case {
     /// [`GRANT_ERASURE`] and [`GRANT_KIND_REGISTRATION`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<String>,
+    /// Whether the deployment configures the scripted embedder (see
+    /// [`script::scripted_embedding`]). Left out, it has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embedder: bool,
     pub steps: Vec<Step>,
 }
 

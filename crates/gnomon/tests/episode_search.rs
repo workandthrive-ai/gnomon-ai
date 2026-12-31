@@ -484,7 +484,8 @@ async fn a_direct_call_refuses_a_weight_as_search_does_and_takes_1_for_none() {
     let w = World::new().await;
     said(&w, "alpha").await;
     let mut client = w.db.login().await;
-    let call = "select score from gnomon.search_episodes($1, 'alpha', null, null, null, $2, $3)";
+    let call =
+        "select score from gnomon.search_episodes($1, 'alpha', null, null, null, null, 1, $2, $3)";
     for (weight, limit) in [
         (Some(-1.0), Some(10)),
         (Some(f64::NAN), Some(10)),

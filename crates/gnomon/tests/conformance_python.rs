@@ -87,6 +87,9 @@ async fn every_case_passes_on_the_python_binding() {
     let endpoint = ScriptedEndpoint::start().unwrap();
     let config = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(config.path(), endpoint.config().to_string()).unwrap();
+    let with_embedder = tempfile::NamedTempFile::new().unwrap();
+    let with = endpoint.config_with_embedder().to_string();
+    std::fs::write(with_embedder.path(), with).unwrap();
     let cases = load_cases(&cases_dir()).unwrap();
     assert!(cases.len() >= 2, "the suite lost its cases");
     for (file, case) in cases {
@@ -98,7 +101,11 @@ async fn every_case_passes_on_the_python_binding() {
                 .arg(tests_dir().join("conformance.py"))
                 .arg(db.login_url())
                 .arg(cases_dir().join(&file))
-                .arg(config.path())
+                .arg(if case.embedder {
+                    with_embedder.path()
+                } else {
+                    config.path()
+                })
                 .arg(mode);
             let report: Vec<Ran> = serde_json::from_str(&succeeds(command).await).unwrap();
             assert_eq!(

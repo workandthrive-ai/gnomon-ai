@@ -42,6 +42,7 @@ mod repeats;
 mod rerun;
 mod resolve;
 mod roles;
+mod search;
 mod sentences;
 mod summaries;
 mod turns;
@@ -64,6 +65,7 @@ pub use maintain::{MaintainFailure, MaintainReport, MaintainStep};
 pub use queue::{QueueReport, QueueSettings, QueueStop, Stop, WorkerReport, WorkerSettings};
 pub use resolve::ResolutionSettings;
 pub use roles::{Callbacks, Roles};
+pub use search::Searched;
 pub use summaries::{SummaryOutcome, SummaryRefresh};
 pub use turns::{DueReport, Slot, Turns};
 
