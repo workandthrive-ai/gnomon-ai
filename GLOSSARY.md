@@ -7,11 +7,11 @@ A bi-temporal knowledge graph for agentic AI systems, stored in plain Postgres. 
 ### The graph
 
 **Node**:
-A stable identity for a noun the graph knows about. A Node never changes; what is known about it is held in its Versions.
+A stable identity for a noun the graph knows about. A Node never changes; what is known about it is held in **Statements** and read as **Versions**.
 _Avoid_: Entity, vertex, thing
 
 **Edge**:
-A stable identity for a verb: a directed relationship between two Nodes. It joins the Nodes themselves, not their Versions. Reads and **Search** report it only to a caller who can see both Nodes.
+A stable identity for a verb: a directed relationship between two Nodes. It joins the Nodes themselves, not one **Version** of them. Reads and **Search** report it only to a caller who can see both Nodes.
 _Avoid_: Fact, relationship, relation, link
 
 **Verb**:
@@ -19,7 +19,7 @@ The short phrase a root Edge records to say how its source relates to its target
 _Avoid_: relation type, predicate, label
 
 **Version**:
-One immutable state of a Node or an Edge, carrying its properties, its Valid time and its Recorded time.
+What a **Node** or an **Edge** is believed to have been over one stretch of **Valid time**, as of one known-at instant. It is computed from **Statements** and has no identity.
 _Avoid_: revision, snapshot, record
 
 ### The ontology
@@ -39,44 +39,44 @@ _Avoid_: preference, instruction, rule, setting
 ### Time
 
 **Valid time**:
-The interval during which a Version was true in the world, as its source states it, not when the system learned it.
+When something was true in the world, as its source states it, not when the system learned it.
 _Avoid_: event time, effective time
 
 **Recorded time**:
-The interval during which the system held a Version as its current belief. Only gnomon assigns it.
+When gnomon came to know something: when it received the **Episode**, or when it made the write if that Episode was no longer waiting to be processed. Only gnomon assigns it.
 _Avoid_: transaction time, system time
 
 **As-of read**:
-A read of the graph as it stood at a chosen valid-at instant and a chosen known-at instant.
+A read of what gnomon believed at a chosen known-at instant about a chosen valid-at instant.
 _Avoid_: time-travel query, point-in-time read
 
 ### Ending a belief
 
 **Correction**:
-A new Version that replaces an earlier one because the earlier one was wrong about the same Valid time.
+A **Statement** that earlier ones were wrong, giving the right values over the time it states.
 _Avoid_: Invalidation, update, fix
 
 **End of validity**:
-A new Version recording that what an earlier one stated was true and stopped being true.
+A **Statement** that something was true and stopped being true at an instant.
 _Avoid_: Invalidation, expiry, close
 
 **Retraction**:
-The recorded finding that what a Version stated was never true. The retracted Version stays readable in As-of reads.
+A **Statement** that earlier ones were never true. It rejects each of them whole, and earlier **As-of reads** still show them.
 _Avoid_: Invalidation, deletion, revocation
 
 **Episode Retraction**:
-The recorded finding that nothing an Episode stated ever held. From then on none of its Contributions count, whether or not they were winning when it was recorded, so the graph is left as an Erasure of the Episode would leave it while the Episode itself stays readable. The Versions it ends stay readable in As-of reads, and a new Version holds whatever other Episodes still state.
+The recorded finding that nothing an **Episode** stated ever held. From then on none of its **Statements** count, so belief reads as an **Erasure** of the Episode would leave it, while the Episode stays readable and earlier **As-of reads** are unchanged.
 _Avoid_: soft delete, episode invalidation, revoking an Episode
-
-**Refinement**:
-A new Version that states a bound of Valid time the earlier one left unknown and changes nothing else. The earlier Version was incomplete, not wrong.
-_Avoid_: Correction, update, enrichment
 
 ### Sources and removal
 
 **Episode**:
-An immutable record of a source, such as a message, a document, an event or a person's edit. Versions are derived from an Episode that is evidence. One that is not, such as an agent's reply, is kept and read as background, and nothing is derived from it.
+An immutable record of a source, such as a message, a document, an event or a person's edit. **Statements** come from an Episode that is evidence. One that is not, such as an agent's reply, is kept and read as background, and nothing is derived from it.
 _Avoid_: document, source, input
+
+**Statement**:
+One thing an **Episode** says about a **Node** or an **Edge**, holding nothing the Episode did not say. A **Contribution**, **Correction**, **Retraction**, **End of validity**, **Bound statement** or **Replacement** is a Statement.
+_Avoid_: claim, assertion, operation
 
 **Note**:
 An Episode an agent records on its own judgment, to remember something. It is evidence, ranked below what people say: its Authority is below zero. What the MCP `add_episode` tool records is a Note.
@@ -90,60 +90,48 @@ _Avoid_: thread, session
 Who said what an Episode records, as the consumer names them. It is not who recorded the Episode.
 _Avoid_: author, actor, role
 
+**Participant ID**:
+An opaque ID an application gives for a person or an agent, so that gnomon knows who "I" is.
+_Avoid_: user, account
+
 **Reference time**:
 When an Episode's source was produced, such as when a message was sent or a document was dated. It is not when gnomon recorded the Episode.
 _Avoid_: timestamp, created at, event time
 
 **Contribution**:
-One Episode's statement of a value for one property of a Node or an Edge, over a Valid time. A Version's values are chosen from the Contributions that remain.
+A **Statement** of a value for one property of a **Node** or an **Edge**, over the **Valid time** its **Episode** gave, if it gave one.
 _Avoid_: claim, assertion, observation
 
 **Bound statement**:
-One Episode's statement of where the Valid time of an existing Contribution begins or ends. It gives no value.
+A **Statement** of where the **Valid time** of an earlier one begins or ends. It gives no value.
 _Avoid_: bound, date fix, date statement
 
-**Borrowed bound**:
-A bound of Valid time that gnomon takes from one Episode's statement and applies to another Episode's. It holds only while an Episode that supplied it remains. Unlike a Bound statement, it was not said by the Episode it applies to when it was borrowed. An Episode that says it later supplies it too.
-_Avoid_: copied bound, inherited bound
-
-**Held statement**:
-A **Bound statement** that is stored but takes no effect. It is held when a **Contribution** it names has higher **Authority** than its Episode, when it would not be the statement taken for a bound it names, or when taking it would leave a **Contribution** with no **Valid time**. The statements of one call are held together or not at all.
-_Avoid_: ignored statement, overridden statement
+**Replacement**:
+A **Statement** that one **Edge** replaced another, so the older one ends where the newer one starts.
+_Avoid_: supersession, link
 
 **Authority**:
-The rank a consumer gives an Episode, used to choose between values that different Episodes state for the same property.
+The rank a consumer gives an **Episode**, used to choose between **Statements** that cannot both be true.
 _Avoid_: rank, weight, priority, trust
 
-**Merge rule**:
-How a Kind chooses between values that different Episodes state for one property over the same Valid time: ranked, by Authority first, or latest-wins, by Reference time alone. A Kind with no setting of its own takes the nearest one above it, and ranks where there is none. A change of Merge rule reaches a property at an instant only once something new is stated about it there.
-_Avoid_: recency, merge strategy, conflict resolution
-
 **Citation**:
-The link from a Version, Summary or Community to an Episode it was derived from, optionally naming the property and the place in the Episode.
+The link from a **Version** or a **Summary** to an **Episode** it was derived from, optionally naming the property and the place in the Episode.
 _Avoid_: support, cites edge, provenance link, reference
 
 **Erasure**:
-Physical deletion of an Episode, Node, Edge or Scope, of every Version derived from it alone, of every value and Valid-time bound it alone supplied to a Version that survives, and of every Sentence, Summary or Community that drew on anything it removes, leaving no tombstone. A text drew on whatever its writer was given, whether or not it cites it. Whoever writes a Summary or a Community cites every Episode it drew on, because where Erasing an Episode takes no name and no Edge, only those Citations show which texts to remove. The same request always removes the same rows. Erasing a Scope removes everything written to it before the Erasure completes, and does not close the Scope: a later write lands in it.
+Physical deletion of an **Episode**, **Node**, **Edge** or **Scope**, with every **Statement** that goes with it and every **Sentence** or **Summary** whose writer was given anything it removes, leaving no tombstone. Every read afterwards is computed from the Statements that remain, which is not the same as the Episode never having existed. Erasing a Scope can take several calls, and writes to it are refused until it finishes.
 _Avoid_: delete, purge, hard delete
-
-**Erasure count**:
-A number the Store keeps for a group of a Tenant's Scopes, which every Erasure that reaches one of them advances. Each Scope belongs to one group, and the Store keeps no Scope key with the number. Whoever writes a Sentence, a Summary or a Community reads the count before anything the text is written from, and the write carries it. The Store refuses the write once the count has moved. It says that something was erased in one of those Scopes, and never what.
-_Avoid_: tombstone, version, epoch, generation
 
 ### Derived content
 
 **Summary**:
-Generated prose describing one Node, derived from the Episodes it cites. It belongs to one Scope and cites only Episodes from that Scope.
+Generated prose describing one **Node** as it stands now. It belongs to one **Scope** and cites only **Episodes** from that Scope.
 _Avoid_: description, profile, digest
-
-**Community**:
-A group of closely connected Nodes within one Scope, with a generated Summary of the group. A Community keeps its identity while most of its members stay, so its members can change over its life.
-_Avoid_: cluster, group, neighborhood
 
 ### Search
 
 **Search**:
-Finding the Versions, Summaries, Communities and Episodes that match a query, as they stood at an As-of read's valid-at and known-at instants. An Episode has no Valid time, so only known-at applies to it.
+Finding the **Nodes**, **Edges**, **Summaries** and **Episodes** that match a query in current belief. A valid-at instant narrows it to what holds then, and without one it also finds what has ended or not yet started.
 _Avoid_: retrieval, lookup, query
 
 **Passage**:
@@ -151,15 +139,15 @@ A part of an Episode's content that Search matches and Context shows. A short Ep
 _Avoid_: chunk, snippet
 
 **Context**:
-The Search results and As-of reads the Pipeline selects for a model within a token budget, returned as typed rows and as text in a chosen format.
+The **Search** results, linked facts and reads the **Pipeline** selects for a model within a token budget, returned as typed rows and as text in a chosen format.
 _Avoid_: prompt, payload, retrieval result
 
 **Sentence**:
-A plain-language sentence stating what one Edge Version says, written by the Pipeline from the Version as committed and used by Search. It leaves out Valid time.
+A plain-language sentence stating what one **Edge** says for one set of values, written by the **Pipeline** and used by **Search**. It leaves out **Valid time**.
 _Avoid_: Fact, gloss, description
 
 **Alias**:
-A name a Node is known by, used in **Resolution**. A Node is known by every Alias its **Episodes** state, until a **Correction** removes one.
+A name a **Node** is known by, used in **Resolution**. It has no **Valid time**. A Node is known by every name its **Episodes** state, until a **Retraction** removes one.
 _Avoid_: synonym, label, handle
 
 **Resolution**:
@@ -183,7 +171,7 @@ The part of gnomon that holds the graph and enforces its guarantees in Postgres.
 _Avoid_: core, engine, database
 
 **Pipeline**:
-The part of gnomon that turns Episodes into Versions with model calls, writing through the Store as any other caller would.
+The part of gnomon that turns **Episodes** into **Statements** with model calls, writing through the **Store** as any other caller would.
 _Avoid_: ingestion, extractor, engine
 
 **Operation**:
@@ -191,7 +179,7 @@ One named call of the API, such as `add_episode` or `search`, with one request t
 _Avoid_: endpoint, method, tool, route
 
 **Surface**:
-One way to reach the Operations: the Rust API, HTTP, MCP, the Python binding or the Node binding. A Surface may expose only some Operations, as MCP does.
+One way to reach the **Operations**: the Rust API, HTTP, MCP or the Node binding. A Surface may expose only some Operations, as MCP does.
 _Avoid_: transport, interface, frontend
 
 ### Observing gnomon
