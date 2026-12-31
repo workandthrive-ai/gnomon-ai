@@ -36,8 +36,9 @@ class Caller:
         Stores an Episode and runs its stages. `wait` defaults to true: the
         call returns when every stage has run. With `wait=False` it returns
         once the Episode is stored and `run_queue` runs the stages. With
-        `evidence=False`, as for an agent's reply, it has no stages and nothing
-        is derived from it. `from_person` marks a person's own message.
+        `evidence=False`, as for an agent's reply, nothing is derived from it.
+        Its one stage embeds its Passages, and it has none without an embedder.
+        `from_person` marks a person's own message.
 
         With `wait=False`, `deadline_ms` bounds the call: see `context`. The
         Episode may or may not have been stored when it fails this way, so

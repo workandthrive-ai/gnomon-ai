@@ -16,8 +16,11 @@
 //! Contradiction between Edges: the rules are in the module doc of
 //! `contradict.rs` (#33).
 //!
-//! Stages so far: `graph`, which extracts mentions, resolves each to an
-//! existing Node or a new one, extracts Edges and writes them. Then
+//! Stages so far: `passage_embeddings`, which stores a vector for each Passage
+//! of the Episode, evidence or not, when the Pipeline has an embedder
+//! (ADR-0061). An Episode that is evidence goes on to `graph`, which extracts
+//! mentions, resolves each to an existing Node or a new one, extracts Edges
+//! and writes them. Then
 //! `sentences`, which writes the Sentence of each Edge Version that has
 //! none, from the Version as the Store holds it (ADR-0013). Then
 //! `embeddings`, which stores a vector for each text of the Scope that has
@@ -688,7 +691,8 @@ impl Pipeline {
         self
     }
 
-    /// Gives the Pipeline an embedder, so `add_episode` ends with the
+    /// Gives the Pipeline an embedder, so `add_episode` embeds the Passages of
+    /// every Episode first, and for one that is evidence ends with the
     /// embeddings stage: a vector for each text of the Scope that has none.
     /// Without one, no stage embeds anything, and Search finds only by text
     /// until `maintain` runs with one.
