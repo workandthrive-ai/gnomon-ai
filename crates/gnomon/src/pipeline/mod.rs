@@ -94,7 +94,8 @@ pub const EMBEDDING_STAGE: &str = "embeddings";
 
 /// The name of the stage that embeds an Episode's Passages (ADR-0061). The
 /// Pipeline has it only when it has an embedder, for every Episode, evidence
-/// or not. It runs outside the arrival order and before any other stage.
+/// or not. It runs outside the arrival order, and its first attempt before any
+/// other stage.
 pub const PASSAGE_EMBEDDING_STAGE: &str = "passage_embeddings";
 
 /// A stage of the Pipeline, in the order an Episode passes through them.

@@ -26,7 +26,7 @@ A stage has passed the retry limit when it has had its most attempts and was que
 
 A running record is first even when an earlier one has since appeared. So an abandoned worker cannot commit beside a new claim: either it finishes before its record is claimed again, or the new claim moves the attempt count and its write is refused.
 
-A claim takes a Passage embedding stage before any other it may claim (ADR-0061).
+A claim takes the first attempt of a Passage embedding stage before any other stage it may claim (ADR-0061). A later attempt takes its turn by due time with the rest. Otherwise an embedder that fails could keep a Passage stage always due, and no Extraction of the Scope would be claimed.
 
 The claim of one named Episode's stages and the count of due work follow the same rule.
 

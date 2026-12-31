@@ -12,8 +12,8 @@
 //! Scope run one at a time across all workers, in the order their Episodes
 //! were recorded, and one waiting for a retry holds back the later ones.
 //! Sentence and embedding stages are outside that order, and so are Passage
-//! embedding stages, which the claim takes before any other, and the stages
-//! of an `add_episode` that waits.
+//! embedding stages and the stages of an `add_episode` that waits. The claim
+//! takes the first attempt of a Passage embedding stage before any other stage.
 //!
 //! A `maintain` run is queued the same way, by Scope, in
 //! `gnomon.maintain_request`: an Erasure asks for one in its own transaction,

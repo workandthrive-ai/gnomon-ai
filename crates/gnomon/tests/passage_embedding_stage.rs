@@ -17,7 +17,9 @@ use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
 };
-use gnomon::pipeline::{AddEpisode, AddEpisodeResult, Ontology, Pipeline, StageReport, Timing};
+use gnomon::pipeline::{
+    AddEpisode, AddEpisodeResult, Ontology, Pipeline, QueueSettings, StageReport, Timing,
+};
 use gnomon::{EpisodeId, NewEpisode, Scope, StageError, StageStatus};
 use support::erasure::{SCOPE, World, at};
 use tokio_postgres::types::Type;
@@ -404,6 +406,45 @@ async fn an_extraction_waiting_for_a_retry_holds_back_no_later_passage_stage() {
         [
             record("graph", StageStatus::Pending),
             record("passage_embeddings", StageStatus::Succeeded),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_passage_stage_that_failed_does_not_go_ahead_of_an_older_extraction_again() {
+    let w = World::new().await;
+    let embedder = Script::failing(100, |_| Some(unavailable()));
+    // A failed stage is due again at once, as when the attempts of a Scope
+    // take longer than the wait before a retry.
+    let pipeline = pipeline(&embedder)
+        .with_timing(Timing::default())
+        .with_queue(QueueSettings {
+            retry_backoff: Duration::ZERO,
+            ..QueueSettings::default()
+        });
+    let first = queued(&w, &pipeline, "I moved to Berlin.").await;
+    let second = queued(&w, &pipeline, "I work at Acme.").await;
+
+    // One attempt of each Passage stage, and then the older Extraction.
+    let report = pipeline
+        .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 3)
+        .await
+        .unwrap();
+
+    assert_eq!((report.retried, report.succeeded), (2, 1), "{report:?}");
+    assert_eq!(
+        statuses(&w, first).await,
+        [
+            record("graph", StageStatus::Succeeded),
+            record("passage_embeddings", StageStatus::Retry),
+            record("sentences", StageStatus::Pending),
+        ]
+    );
+    assert_eq!(
+        statuses(&w, second).await,
+        [
+            record("graph", StageStatus::Pending),
+            record("passage_embeddings", StageStatus::Retry),
         ]
     );
 }

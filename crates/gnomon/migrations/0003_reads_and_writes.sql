@@ -4511,11 +4511,13 @@ create function gnomon.claimable_stages(p_tenant_id uuid, p_scopes text[], p_epi
 
 -- Claims one record a claim may take (`gnomon.claimable_stages`) in the
 -- caller's writable Scopes, or of one Episode when `p_episode_id` is not
--- null: a Passage embedding stage before any other, so that it does not wait
--- behind model calls (ADR-0036), and then the one due longest first. A record
--- of the stage `p_skip_stage` is passed over: a waiting call leaves a stage
--- that failed to a later attempt and runs the rest. It returns the claimed
--- record, or no row.
+-- null: the first attempt of a Passage embedding stage before any other, so
+-- that it does not wait behind model calls (ADR-0036), and then the one due
+-- longest first. A later attempt of a Passage embedding stage has no such
+-- priority, or an embedder that fails could keep every Extraction of the Scope
+-- waiting (ADR-0060). A record of the stage `p_skip_stage` is passed over: a
+-- waiting call leaves a stage that failed to a later attempt and runs the
+-- rest. It returns the claimed record, or no row.
 --
 -- With `p_max_attempts`, a record that has had that many attempts, and at
 -- least one, and was queued `p_retry_for` ago or longer, has passed the retry
@@ -4567,7 +4569,7 @@ create function gnomon.claim_stage(
     for v_next in
       select c.* from gnomon.claimable_stages(p_tenant_id, v_scopes, p_episode_id) c
       where c.stage is distinct from p_skip_stage
-      order by c.stage <> 'passage_embeddings', c.due_at, c.episode_id, c.stage
+      order by c.stage <> 'passage_embeddings' or c.attempts > 0, c.due_at, c.episode_id, c.stage
     loop
       continue when v_next.in_order
         and not pg_catalog.pg_try_advisory_xact_lock(
