@@ -54,7 +54,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio-postgres = { version = "0.7.19", features = ["with-jiff-1", "with-uuid-1", "with-serde_json-1"] }
 tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
-uuid = { version = "1", features = ["serde"] }
+uuid = { version = "1", features = ["serde", "v7"] }
 schemars = { version = "1", features = ["uuid1"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 base64 = "0.23"

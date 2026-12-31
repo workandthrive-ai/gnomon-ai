@@ -38,6 +38,10 @@
 // A request is the body the HTTP route takes, with the same snake_case keys,
 // and a result is the body it returns, so the conformance cases replay here
 // unchanged.
+//
+// context, search and an addEpisode with `wait: false` also take
+// { deadline_ms } as a second argument. A call still running then ends with
+// the code 'unavailable' and frees its place in the pool.
 
 const native = require('./native.js')
 
@@ -140,15 +144,15 @@ class Caller {
   }
 
   // Runs one operation by name, with the request body the HTTP route takes.
-  async call(operation, request = {}) {
-    return result(await this._inner.call(operation, request))
+  async call(operation, request = {}, options = null) {
+    return result(await this._inner.call(operation, request, options))
   }
 }
 
 for (const [method, operation] of Object.entries(OPERATIONS)) {
   Object.defineProperty(Caller.prototype, method, {
-    value: function (request = {}) {
-      return this.call(operation, request)
+    value: function (request = {}, options = null) {
+      return this.call(operation, request, options)
     },
     writable: true,
     configurable: true,

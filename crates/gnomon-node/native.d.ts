@@ -13,12 +13,13 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class Caller {
   /**
    * Runs `operation` with `request`, the body the HTTP route takes.
-   * Settles with `{ ok: <response> }` or `{ error: <code>, message,
+   * `options` is null or `{ deadline_ms }`, which `context`, `search` and
+   * an `add_episode` that does not wait take (ADR-0040). Settles with `{ ok: <response> }` or `{ error: <code>, message,
    * privateDetail }`, the public detail and the full text of the error:
    * napi-rs rejects an async call with a fixed `code`, so `index.js`
    * turns the second into a rejected `GnomonError`.
    */
-  call(operation: string, request: any): Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>
+  call(operation: string, request: any, options: any): Promise<{ ok: any } | { error: string; message: string; privateDetail: string }>
 }
 
 /**

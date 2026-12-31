@@ -211,6 +211,13 @@ accept the installed module against it with no allowlist, and `tests/test_stubs.
 function or method in the stub returns or takes `Any` or `Incomplete`. After a change to the binding,
 `scripts/test-python.sh update-stubs` rewrites the stub, and the change is committed with it.
 
+Each binding's own suite holds the deadline on `context`, `search` and a non-waiting `add_episode`
+(#428, ADR-0040): `test_deadlines.py`, and `client.test.js` in Node. A proxy in front of the test
+database (`slow_database.py`, `slow-database.js`) stops passing on its answers, so each call ends at
+its deadline and a client with one connection runs the next one. It also holds back the answer to a
+COMMIT, after which the Episode is stored and the call that names it again succeeds. What a deadline
+is refused for is checked in the Rust crate, in `api.rs`.
+
 ## The Node runner
 
 `crates/gnomon-node/tests/conformance.js` is the Node runner (#52). It reads one case file, applies

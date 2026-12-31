@@ -788,6 +788,49 @@
           }
         ]
       },
+      "ConversationFilterView": {
+        "description": "Which Episodes of a Search to keep by their Conversation.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Only the Episodes of this Conversation.",
+            "properties": {
+              "conversation": {
+                "description": "The Conversation's key.",
+                "type": "string"
+              },
+              "type": {
+                "const": "only",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "conversation"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "All but the Episodes of this Conversation, those in no Conversation\namong them.",
+            "properties": {
+              "conversation": {
+                "description": "The Conversation's key.",
+                "type": "string"
+              },
+              "type": {
+                "const": "all_but",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "conversation"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "CountDueRequest": {
         "additionalProperties": false,
         "description": "Asks how much queued work is due in the caller's writable Scopes.",
@@ -1001,6 +1044,71 @@
           "valid_time",
           "recorded_from",
           "uncertain"
+        ],
+        "type": "object"
+      },
+      "EpisodeHitView": {
+        "description": "One Episode a Search found.",
+        "properties": {
+          "episode": {
+            "description": "The Episode's ID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Whether Versions may be derived from it.",
+            "type": "boolean"
+          },
+          "full_text": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchRankView_double"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The BM25 score and rank of the full-text branch."
+          },
+          "passage": {
+            "$ref": "#/components/schemas/PassageView",
+            "description": "Its best Passage."
+          },
+          "rank": {
+            "description": "The place among the Episodes, from 1.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reference_time": {
+            "description": "When it was said.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "scope": {
+            "description": "The Episode's Scope.",
+            "type": "string"
+          },
+          "score": {
+            "description": "The reciprocal rank fusion score, with k = 60.",
+            "format": "double",
+            "type": "number"
+          },
+          "speaker": {
+            "description": "Who said it, or `null` when the Episode names no Speaker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "episode",
+          "scope",
+          "reference_time",
+          "evidence",
+          "passage",
+          "score",
+          "rank"
         ],
         "type": "object"
       },
@@ -2166,6 +2274,31 @@
         ],
         "type": "object"
       },
+      "PassageView": {
+        "description": "One Passage of an Episode, and where it sits.",
+        "properties": {
+          "content": {
+            "description": "Its text, without the Speaker.",
+            "type": "string"
+          },
+          "ordinal": {
+            "description": "Its place among the Episode's Passages, from 0.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "starts_at": {
+            "description": "The character of the Episode's content it starts at, from 0.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ordinal",
+          "starts_at",
+          "content"
+        ],
+        "type": "object"
+      },
       "PrecisionView": {
         "description": "A bound's precision. `unknown` is a bound the source did not state, and\nhas no `at`.",
         "oneOf": [
@@ -2503,6 +2636,17 @@
         "additionalProperties": false,
         "description": "A Search by text, an embedding or both, As-of a valid-at and a known-at\ninstant (ADR-0010).",
         "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConversationFilterView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which Conversations' Episodes to return. Left out, those of all of\nthem, and those in none. It filters no other result."
+          },
           "depth": {
             "description": "How far the neighbourhood branch expands: 1 or 2. Left out, it is 1.",
             "format": "int32",
@@ -2519,6 +2663,15 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "episode_limit": {
+            "description": "The most Episodes, at most 200. Left out, it is 10, and 0 returns\nnone.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -2579,8 +2732,15 @@
       "SearchResponse": {
         "description": "A Search's results, best first.",
         "properties": {
+          "episodes": {
+            "description": "The Episodes, in a list and a ranking of their own, best first.",
+            "items": {
+              "$ref": "#/components/schemas/EpisodeHitView"
+            },
+            "type": "array"
+          },
           "results": {
-            "description": "The results, best first.",
+            "description": "The Versions, Summaries and Communities, best first.",
             "items": {
               "$ref": "#/components/schemas/SearchResultView"
             },
@@ -2588,7 +2748,8 @@
           }
         },
         "required": [
-          "results"
+          "results",
+          "episodes"
         ],
         "type": "object"
       },

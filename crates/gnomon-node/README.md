@@ -65,6 +65,8 @@ A request is the matching HTTP request body, with the same snake_case keys, and 
 
 Dropping a Promise does not cancel the call: the Rust work runs to its end. Bound long work with the deadlines the calls take, such as `deadline_ms` on `runQueue`.
 
+`context`, `search` and an `addEpisode` with `wait: false` take `{ deadline_ms }` as a second argument, in milliseconds. A call still running then rejects with `unavailable`. The Episode of an `addEpisode` may or may not have been stored, so pass `episode_id` and call again with it.
+
 ## Before you deploy
 
 Read the [consumer guide](https://github.com/workandthrive-ai/gnomon-ai/blob/main/docs/consumer-guide.md). It covers:

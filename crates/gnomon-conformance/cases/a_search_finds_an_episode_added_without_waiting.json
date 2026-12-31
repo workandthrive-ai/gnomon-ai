@@ -1,0 +1,97 @@
+{
+  "name": "Search finds the words of an Episode added without waiting, in a list of its own",
+  "caller": { "scopes": ["support"] },
+  "steps": [
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "The budget for [Kestrel] is approved.",
+        "reference_time": "2026-03-01T09:00:00Z",
+        "speaker": "Priya",
+        "wait": false
+      },
+      "expect": { "ok": { "complete": false } },
+      "save": { "said": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "budget" },
+      "expect": {
+        "ok": {
+          "results": [],
+          "episodes": [{
+            "episode": "${said}",
+            "scope": "support",
+            "speaker": "Priya",
+            "reference_time": "2026-03-01T09:00:00Z",
+            "evidence": true,
+            "passage": { "ordinal": 0, "starts_at": 0, "content": "The budget for [Kestrel] is approved." },
+            "rank": 1,
+            "full_text": { "rank": 1 }
+          }]
+        }
+      }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Priya" },
+      "expect": { "ok": { "episodes": [{ "episode": "${said}" }] } }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "I think the budget was [Wren]'s.",
+        "reference_time": "2026-03-02T09:00:00Z",
+        "speaker": "agent",
+        "evidence": false,
+        "wait": false
+      },
+      "expect": { "ok": { "complete": true } },
+      "save": { "guessed": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "Wren" },
+      "expect": { "ok": { "episodes": [{ "episode": "${guessed}", "speaker": "agent", "evidence": false }] } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "budget", "episode_limit": 0 },
+      "expect": { "ok": { "episodes": [] } }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "budget Priya", "episode_limit": 1 },
+      "expect": { "ok": { "episodes": [{ "episode": "${said}" }] } }
+    },
+    {
+      "operation": "add_episode",
+      "input": {
+        "tenant": "${tenant}",
+        "scope": "support",
+        "content": "Invoices go out on Fridays.",
+        "reference_time": "2026-03-03T09:00:00Z",
+        "wait": false
+      },
+      "expect": { "ok": { "complete": false } },
+      "save": { "noted": "/episode_id" }
+    },
+    {
+      "operation": "search",
+      "input": { "tenant": "${tenant}", "text": "invoices" },
+      "expect": {
+        "ok": {
+          "episodes": [{
+            "episode": "${noted}",
+            "evidence": true,
+            "passage": { "ordinal": 0, "starts_at": 0, "content": "Invoices go out on Fridays." }
+          }]
+        }
+      }
+    }
+  ]
+}

@@ -34,6 +34,8 @@ export async function allowed(): Promise<void> {
   const id: string = added.episode_id
   await caller.getAsOf({ target: { type: 'episode', id } })
   await caller.context({ query: 'billing', max_tokens: 500 })
+  await caller.context({ query: 'billing' }, { deadline_ms: 3000 })
+  await caller.search({ text: 'billing' }, { deadline_ms: 3000 })
 
   const worker = client.asWorker(null, 'support')
   client.asWorker('6f1d3a52-9c1e-4c0b-8f0e-2d5b7c9a1e44', 'support', 'user-7')
@@ -76,6 +78,8 @@ export async function refused(client: Client): Promise<void> {
   const caller = client.asUser({ sub: 'user-1' })
   // @ts-expect-error: an Episode needs its scope, content and reference_time
   await caller.addEpisode({ content: 'Jo' })
+  // @ts-expect-error: the option is deadline_ms
+  await caller.search({ text: 'Jo' }, { deadlineMs: 3000 })
   await caller.addEpisode({
     scope: 'support',
     content: 'Jo',
