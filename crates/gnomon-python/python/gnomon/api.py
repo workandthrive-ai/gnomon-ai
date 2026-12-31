@@ -40,9 +40,9 @@ class AddEpisodeRequest(TypedDict):
     # `episode_id_reused`.
     episode_id: NotRequired[str | None]
     # Whether Versions may be derived from the Episode. An agent's reply is
-    # not evidence: gnomon keeps it and reads it as background, and runs no
-    # stage on it, so the call returns no stages and is complete. Left out,
-    # it is `true`.
+    # not evidence: gnomon keeps it and reads it as background, and derives
+    # nothing from it. Its one stage embeds its Passages, and it has none
+    # without an embedder. Left out, it is `true`.
     evidence: NotRequired[bool]
     # Whether the Episode is a person's own message. Only the application or
     # its adapter sets it, never a model. Left out, it is `false`.
@@ -66,13 +66,13 @@ class AddEpisodeRequest(TypedDict):
 
 class AddEpisodeResponse(TypedDict):
     """The Episode `add_episode` stored, and how each stage stands."""
-    # Whether every stage is committed. It is `true` for an Episode that is
-    # not evidence, which has none.
+    # Whether every stage is committed. It is `true` for an Episode that has
+    # no stages.
     complete: bool
     # The Episode's ID.
     episode_id: str
     # One entry for each stage, in order. An Episode that is not evidence
-    # has none.
+    # has only `passage_embeddings`, and none without an embedder.
     stages: list[StageView]
 
 

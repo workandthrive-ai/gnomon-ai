@@ -314,6 +314,14 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             ),
         ),
         (
+            "store_passage_embedding",
+            None,
+            format!(
+                "select gnomon.store_passage_embedding('{t}', '{f}', 0, \
+                 array_fill(0.1::real, array[gnomon.embedding_dimension()]))"
+            ),
+        ),
+        (
             "store_sentence",
             None,
             format!("select gnomon.store_sentence('{t}', '{edge_version}', 'Acme is owned', 0)"),

@@ -26,6 +26,8 @@ A stage has passed the retry limit when it has had its most attempts and was que
 
 A running record is first even when an earlier one has since appeared. So an abandoned worker cannot commit beside a new claim: either it finishes before its record is claimed again, or the new claim moves the attempt count and its write is refused.
 
+A claim takes a Passage embedding stage before any other it may claim (ADR-0061).
+
 The claim of one named Episode's stages and the count of due work follow the same rule.
 
 ## What is in the order
@@ -33,7 +35,7 @@ The claim of one named Episode's stages and the count of due work follow the sam
 The mark is set when a record is written and defaults to off. The Pipeline sets it only on the Extraction record of an `add_episode` with `wait: false`. So these are outside the order:
 
 - the stages of a waiting `add_episode`, including any it leaves for a worker to retry;
-- Sentence and embedding stages, so a pending one does not hold back the next Extraction;
+- Sentence, embedding and Passage embedding stages, so a pending one does not hold back the next Extraction;
 - a requeued stage, because the requeue clears the mark.
 
 A waiting call that names an Episode already queued does not clear its mark. It gets the stage as pending if the order does not yet allow it.

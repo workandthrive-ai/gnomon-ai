@@ -2223,6 +2223,7 @@ const EPISODE_TABLES: &[(&str, bool)] = &[
     // The Episode's own text and words, which Retract Episode keeps
     // (ADR-0035).
     ("passage", false),
+    ("passage_embedding", false),
     ("passage_token", false),
     // Written by a Retraction from the retracted Version's Citations, which
     // may name a retracted Episode that the Version kept.

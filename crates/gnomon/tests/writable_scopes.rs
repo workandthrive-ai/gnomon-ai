@@ -462,6 +462,12 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
     }
     assert_read_only(
         caller
+            .store_passage_embedding(t, r.episode, 0, &rng.unit())
+            .await,
+        "storing a Passage's embedding",
+    );
+    assert_read_only(
+        caller
             .store_sentence(
                 t,
                 r.edge_version,

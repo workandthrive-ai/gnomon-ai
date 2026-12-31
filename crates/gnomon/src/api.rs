@@ -202,9 +202,9 @@ pub struct AddEpisodeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
     /// Whether Versions may be derived from the Episode. An agent's reply is
-    /// not evidence: gnomon keeps it and reads it as background, and runs no
-    /// stage on it, so the call returns no stages and is complete. Left out,
-    /// it is `true`.
+    /// not evidence: gnomon keeps it and reads it as background, and derives
+    /// nothing from it. Its one stage embeds its Passages, and it has none
+    /// without an embedder. Left out, it is `true`.
     #[serde(default = "evidence_by_default")]
     pub evidence: bool,
     /// Whether the Episode is a person's own message. Only the application or
@@ -247,11 +247,11 @@ fn wait_by_default() -> bool {
 pub struct AddEpisodeResponse {
     /// The Episode's ID.
     pub episode_id: Uuid,
-    /// Whether every stage is committed. It is `true` for an Episode that is
-    /// not evidence, which has none.
+    /// Whether every stage is committed. It is `true` for an Episode that has
+    /// no stages.
     pub complete: bool,
     /// One entry for each stage, in order. An Episode that is not evidence
-    /// has none.
+    /// has only `passage_embeddings`, and none without an embedder.
     pub stages: Vec<StageView>,
 }
 
@@ -768,9 +768,10 @@ fn episode_view(e: Episode, known_at: Option<Timestamp>) -> EpisodeView {
 
 fn stage_state(report: &StageReport) -> StageState {
     match report {
-        StageReport::Written(_) | StageReport::Sentences(_) | StageReport::Embeddings(_) => {
-            StageState::Written
-        }
+        StageReport::Written(_)
+        | StageReport::Sentences(_)
+        | StageReport::Embeddings(_)
+        | StageReport::PassageEmbeddings(_) => StageState::Written,
         StageReport::Unchanged => StageState::Unchanged,
         StageReport::Failed(_) => StageState::Failed,
         StageReport::Pending => StageState::Pending,

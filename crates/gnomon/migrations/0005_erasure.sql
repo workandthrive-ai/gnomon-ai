@@ -533,10 +533,12 @@ create function gnomon.erase_episode_rows(p_tenant_id uuid, p_episode_id uuid)
       where u.tenant_id = p_tenant_id and u.episode_id = p_episode_id;
     delete from gnomon.stage_record r
       where r.tenant_id = p_tenant_id and r.episode_id = p_episode_id;
-    -- The words in one statement, and not one Passage at a time by the
-    -- foreign key.
+    -- The words and the vectors in one statement each, and not one Passage at
+    -- a time by the foreign keys.
     delete from gnomon.passage_token k
       where k.tenant_id = p_tenant_id and k.episode_id = p_episode_id;
+    delete from gnomon.passage_embedding v
+      where v.tenant_id = p_tenant_id and v.episode_id = p_episode_id;
     delete from gnomon.passage p
       where p.tenant_id = p_tenant_id and p.episode_id = p_episode_id;
     v_texts := gnomon.erase_summaries_and_communities(

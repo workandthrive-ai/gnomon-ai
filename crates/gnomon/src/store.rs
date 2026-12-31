@@ -31,7 +31,7 @@ use crate::{
     MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode,
     NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope,
     ScopeEdge, SearchRequest, SearchResults, StageRecord, StageWrite, Step, Summary, SummaryId,
-    TenantId, Traversal, UnavailableReason, VersionId, WriteOutcome,
+    TenantId, Traversal, UnavailableReason, UnembeddedPassage, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -758,6 +758,34 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.store_embedding(scope, text_hash, embedding))
     }
 
+    /// The Passages of `episode` that have no vector, in order, each with
+    /// the text to embed (ADR-0061). A blank Passage has none. The result is
+    /// empty for an Episode the caller cannot see.
+    pub async fn passages_without_embedding(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        episode: EpisodeId,
+    ) -> Result<Vec<UnembeddedPassage>, Error> {
+        single!(self, tenant.into(), tx => tx.passages_without_embedding(episode))
+    }
+
+    /// Stores the vector of one Passage of `episode`. A Passage that has a
+    /// vector keeps it.
+    ///
+    /// An Episode the caller cannot see, or an `ordinal` it has no Passage
+    /// for, fails with [`Error::InvalidWrite`]. A Scope the caller may only
+    /// read fails with [`Error::Forbidden`]. A wrong `embedding` fails as for
+    /// [`store_embedding`](Self::store_embedding).
+    pub async fn store_passage_embedding(
+        &self,
+        tenant: impl Into<Option<TenantId>>,
+        episode: EpisodeId,
+        ordinal: i32,
+        embedding: &[f32],
+    ) -> Result<(), Error> {
+        single!(self, tenant.into(), tx => tx.store_passage_embedding(episode, ordinal, embedding))
+    }
+
     /// Resolution (`0004_search.sql`): the Nodes whose current names and
     /// Aliases match `mention`, best first, at most `limit` of them, each with
     /// the name or Alias it matched. The full-text half scores each name and
@@ -1160,15 +1188,17 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.claim_stage(episode, lease))
     }
 
-    /// As [`claim_stage`](Self::claim_stage), under a retry limit.
+    /// As [`claim_stage`](Self::claim_stage), under a retry limit, passing
+    /// over the records of the stage `skip`.
     pub(crate) async fn claim_stage_within(
         &self,
         tenant: TenantId,
         episode: Option<EpisodeId>,
         lease: Duration,
         limit: RetryLimit,
+        skip: Option<&str>,
     ) -> Result<Option<StageRecord>, Error> {
-        single!(self, Some(tenant), tx => tx.claim_stage_within(episode, lease, Some(limit)))
+        single!(self, Some(tenant), tx => tx.claim_stage_within(episode, lease, Some(limit), skip))
     }
 
     /// Makes each writable Scope of the caller due for a `maintain` run now

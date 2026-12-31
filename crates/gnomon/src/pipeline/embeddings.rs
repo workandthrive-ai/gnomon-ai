@@ -1,5 +1,8 @@
-//! The embeddings stage: one vector for each text of the Episode's Scope that
-//! has none (ADR-0010, #36).
+//! The two stages that call the embedder. The Passage stage gives each Passage
+//! of the Episode its vector ([`run_passages`], ADR-0061).
+//!
+//! The embeddings stage stores one vector for each text of the Episode's Scope
+//! that has none (ADR-0010, #36).
 //!
 //! The stage runs after the Sentence stage, so a new Sentence has its vector
 //! when the call returns. It asks the Store's gap listing for the texts of
@@ -25,7 +28,7 @@
 use super::graph::Failure;
 use super::rerun::{Committer, Finish, commit_with_usage};
 use super::usage::{self, Metered};
-use super::{EmbeddingWrite, Timing};
+use super::{EmbeddingWrite, PassageEmbeddingWrite, Timing};
 use crate::embed::{EmbedError, Embedder, InputKind};
 use crate::model::attempt::{Model, Task, attempt};
 use crate::model::{AttemptBudget, Retries};
@@ -82,7 +85,7 @@ pub(super) async fn run(
     let last = batches.len() - 1;
     for (i, batch) in batches.iter().enumerate() {
         // A failed batch ends the stage. Earlier batches are stored.
-        let vectors = embed(&cx, batch).await?;
+        let vectors = embed(&cx, texts_of(batch)).await?;
         let stored: Vec<(&str, Vec<f32>)> =
             batch.iter().map(|m| m.hash.as_str()).zip(vectors).collect();
         let done = i == last;
@@ -98,6 +101,101 @@ pub(super) async fn run(
         }
     }
     Ok(out)
+}
+
+fn texts_of(batch: &[Missing]) -> Vec<String> {
+    batch.iter().map(|m| m.text.clone()).collect()
+}
+
+/// The Passage embedding stage (ADR-0061): one vector for each Passage of the
+/// Episode that has none, in batches as the embeddings stage sends them. The
+/// last batch commits with the stage record. It reads what is missing, so a
+/// retry embeds only that. There is no limit on the Passages of a run, as
+/// nothing else would embed the rest.
+pub(super) async fn run_passages(
+    cx: Context<'_>,
+    caller: &Caller<'_>,
+    tenant: TenantId,
+    episode: EpisodeId,
+    claim: &StageRecord,
+) -> Result<PassageEmbeddingWrite, Failure> {
+    let mut tx = caller.transaction(tenant).await?;
+    let missing = tx.passages_without_embedding(episode).await?;
+    tx.rollback().await?;
+    let mut out = PassageEmbeddingWrite::default();
+    let to = Committer {
+        caller,
+        tenant,
+        timing: cx.timing,
+    };
+    let mut batches = missing.chunks(cx.embedder.max_batch().max(1)).peekable();
+    loop {
+        // With nothing missing, one empty batch finishes the stage.
+        let batch = batches.next().unwrap_or_default();
+        let done = batches.peek().is_none();
+        let vectors = if batch.is_empty() {
+            Vec::new()
+        } else {
+            embed(&cx, batch.iter().map(|p| p.text.clone()).collect()).await?
+        };
+        let stored: Vec<(i32, Vec<f32>)> = batch.iter().map(|p| p.ordinal).zip(vectors).collect();
+        let usage = if done { cx.models.usage() } else { Vec::new() };
+        let finish = done.then_some(Finish {
+            claim,
+            then: None,
+            usage: &usage,
+        });
+        commit_passages(&to, episode, &stored, finish.as_ref()).await?;
+        out.passages
+            .extend(stored.iter().map(|(ordinal, _)| ordinal));
+        if done {
+            usage::trace(episode, &claim.stage, &usage);
+            return Ok(out);
+        }
+    }
+}
+
+/// [`commit`], for a batch of Passage vectors.
+async fn commit_passages(
+    to: &Committer<'_>,
+    episode: EpisodeId,
+    vectors: &[(i32, Vec<f32>)],
+    finish: Option<&Finish<'_>>,
+) -> Result<(), Failure> {
+    match commit_with_usage(to.timing, finish.map(|f| f.usage), |usage| {
+        store_passages(to, episode, vectors, finish, usage)
+    })
+    .await
+    {
+        Err(Error::InvalidWrite(_)) => Err(Failure::Stale),
+        other => Ok(other?),
+    }
+}
+
+/// The record is finished before the vectors are written, so this and an
+/// Erasure of the Episode take the record and then the Passages, and neither
+/// waits for the other while holding what it wants.
+async fn store_passages(
+    to: &Committer<'_>,
+    episode: EpisodeId,
+    vectors: &[(i32, Vec<f32>)],
+    finish: Option<&Finish<'_>>,
+    usage: Option<&[StageUsage]>,
+) -> Result<(), Error> {
+    let mut tx = to.caller.transaction(to.tenant).await?;
+    if let (Some(finish), Some(usage)) = (finish, usage) {
+        tx.write_stages(&[StageWrite::finish(
+            finish.claim,
+            StageOutcome::Succeeded,
+            usage.to_vec(),
+        )])
+        .await?;
+    }
+    for (ordinal, vector) in vectors {
+        tx.store_passage_embedding(episode, *ordinal, vector)
+            .await?;
+    }
+    tx.commit().await
 }
 
 /// The texts of the Versions the Episode cites that have no embedding, as
@@ -165,8 +263,7 @@ async fn gather_in(mut tx: crate::Transaction, scope: &Scope) -> Result<Vec<Miss
 
 /// One embedder call for a batch, sent again after a transient failure
 /// within the budget. The vectors come back in the order of the batch.
-async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Failure> {
-    let texts: Vec<String> = batch.iter().map(|m| m.text.clone()).collect();
+async fn embed(cx: &Context<'_>, texts: Vec<String>) -> Result<Vec<Vec<f32>>, Failure> {
     let mut retries = Retries::new(cx.budget);
     let model = Model::of_embedder(cx.embedder);
     let mut number = 1;
@@ -186,7 +283,7 @@ async fn embed(cx: &Context<'_>, batch: &[Missing]) -> Result<Vec<Vec<f32>>, Fai
         number += 1;
     };
     cx.models.embedded(&model.name, embedded.usage.as_ref());
-    if embedded.vectors.len() != batch.len() {
+    if embedded.vectors.len() != texts.len() {
         return Err(Failure::Embed(EmbedError::UnexpectedResponse(
             "it does not embed each text once",
         )));
@@ -281,13 +378,13 @@ pub(super) async fn repair(
     let mut out = Repaired::default();
     for batch in missing.chunks(cx.embedder.max_batch().max(1)) {
         let mut stored: Vec<(&str, Vec<f32>)> = Vec::new();
-        match embed(cx, batch).await {
+        match embed(cx, texts_of(batch)).await {
             Ok(vectors) => {
                 stored.extend(batch.iter().map(|m| m.hash.as_str()).zip(vectors));
             }
             Err(Failure::Embed(e)) if rejects_input(&e) => {
                 for item in batch {
-                    match embed(cx, std::slice::from_ref(item)).await {
+                    match embed(cx, texts_of(std::slice::from_ref(item))).await {
                         Ok(vectors) => {
                             stored.extend(std::iter::once(item.hash.as_str()).zip(vectors));
                         }

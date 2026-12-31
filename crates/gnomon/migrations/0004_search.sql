@@ -1987,6 +1987,71 @@ create trigger search_text_derive_bits before insert or update of q on gnomon.se
 create trigger node_name_derive_bits before insert or update of q on gnomon.node_name
   for each row execute function gnomon.derive_bits();
 
+-- The Passages of an Episode that have no vector, in order, each with the text
+-- to embed: the Speaker's name, cut as for its words, then the Passage, or the
+-- Passage alone when there is no Speaker (ADR-0061). A blank Passage has
+-- nothing to embed. It runs as its caller, under row-level security.
+create function gnomon.passages_without_embedding(p_tenant_id uuid, p_episode_id uuid)
+  returns table (ordinal integer, embed_text text)
+  language sql stable security invoker set search_path = pg_catalog, pg_temp
+  as $$
+    select p.ordinal,
+           case when e.speaker ~ '[^[:space:]]'
+                then pg_catalog.left(e.speaker, 256) || ': ' || p.content
+                else p.content end
+    from gnomon.passage p
+    join gnomon.episode e
+      on e.tenant_id = p.tenant_id and e.scope = p.scope and e.id = p.episode_id
+    where p.tenant_id = p_tenant_id and p.episode_id = p_episode_id
+      and p.content ~ '[^[:space:]]'
+      and not exists (
+        select from gnomon.passage_embedding v
+        where v.episode_id = p.episode_id and v.ordinal = p.ordinal
+          and v.tenant_id = p.tenant_id and v.scope = p.scope)
+    order by p.ordinal
+  $$;
+
+-- Stores the vector of one Passage (ADR-0061). A Passage that has a vector
+-- keeps it. It holds the Episode's Scope lock shared, so it and the Erasure of
+-- that Scope wait for each other. The writer reads no Passage: the foreign key
+-- refuses one that is not there, and locks the one that is until the
+-- transaction ends, so an Erasure of the Episode removes the vector with it.
+-- It runs as `gnomon_writer`, under its policies (ADR-0009).
+create function gnomon.store_passage_embedding(
+  p_tenant_id uuid,
+  p_episode_id uuid,
+  p_ordinal integer,
+  p_embedding real[]
+)
+  returns void
+  language plpgsql volatile security definer set search_path from current
+  as $fn$
+  declare
+    v_vector vector;
+    v_scope text;
+  begin
+    perform gnomon.require_read_committed();
+    v_vector := gnomon.embedding_vector(p_embedding);
+    perform gnomon.lock_episode_scope(p_tenant_id, p_episode_id);
+    select e.scope into v_scope
+      from gnomon.episode e
+      where e.tenant_id = p_tenant_id and e.id = p_episode_id;
+    if v_scope is null then
+      raise exception using errcode = '9GW01',
+        message = pg_catalog.format('Episode %s is not visible to the caller', p_episode_id);
+    end if;
+    perform gnomon.refuse_read_only_scope(v_scope);
+    begin
+      insert into gnomon.passage_embedding (tenant_id, scope, episode_id, ordinal, embedding)
+        values (p_tenant_id, v_scope, p_episode_id, p_ordinal, v_vector)
+        on conflict (episode_id, ordinal, tenant_id, scope) do nothing;
+    exception when foreign_key_violation then
+      raise exception using errcode = '9GW01',
+        message = pg_catalog.format('Episode %s has no Passage %s', p_episode_id, p_ordinal);
+    end;
+  end
+  $fn$;
+
 -- Stores the embedding of the text whose hash is `p_text_hash` in Scope
 -- `p_scope`, and attaches it to every search text and name row of the Scope
 -- with that hash, closed ones too. When a full vector of the text is stored

@@ -479,6 +479,7 @@ const EPISODE_TABLES: &[(&str, bool)] = &[
     // The Episode's own text and words, not derived from it: Search finds
     // replies too (ADR-0035).
     ("passage", false),
+    ("passage_embedding", false),
     ("passage_token", false),
     // Written by a Retraction from the retracted Version's Citations, and no
     // Citation names an Episode that is not evidence.

@@ -1102,7 +1102,10 @@ async fn a_sentence_the_model_wrote_while_its_name_was_erased_is_read_and_writte
         queued.wait = false;
         let stated = pipeline.add_episode(&caller, queued).await.unwrap().episode;
         let run_one = || pipeline.run_queue(&caller, w.tenant, Duration::from_secs(60), 1);
-        assert_eq!(run_one().await.unwrap().succeeded, 1);
+        // Its Passage's stage, and then its graph stage.
+        for _ in 0..2 {
+            assert_eq!(run_one().await.unwrap().succeeded, 1);
+        }
         let before = log.lock().unwrap().chat.len();
 
         let due = (Writes::Sentences, w.clone(), naming.episode);

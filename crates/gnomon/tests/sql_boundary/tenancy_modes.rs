@@ -411,6 +411,10 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
     // Their embeddings and the others', for Search (`0004_search.sql`). The
     // search texts and token rows are written with each source.
     embed_gaps(&single, None, "support", 8).await;
+    single
+        .store_passage_embedding(None, episode, 0, &support::vectors::Rng::new(9).unit())
+        .await
+        .unwrap();
     // A failure record of a gap (#39).
     single
         .record_gap_failure(
@@ -441,6 +445,7 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "stage_usage",
         "statement",
         "embedding",
+        "passage_embedding",
         "summary",
         "summary_citation",
         "community",

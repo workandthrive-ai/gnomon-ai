@@ -21,7 +21,7 @@ The bindings and the HTTP API share one list of operations, one set of request a
 
 Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the bindings or HTTP, where your application sets them:
 
-- `evidence: false` for an agent's reply. It is kept and read as background, nothing is derived from it, and the call returns `stages: []` with `complete: true`.
+- `evidence: false` for an agent's reply. It is kept and read as background, and nothing is derived from it. With an embedder its one stage is `passage_embeddings`, which embeds it for Search. With none, the call returns `stages: []` with `complete: true`.
 - `from_person: true` for a person's own message.
 - `authority` to rank a document or a tool result you trust. What people say has 0 and a Note -1.
 
@@ -584,8 +584,8 @@ So keep logs and traces for the shortest time that still lets you find a fault, 
 
 ### What stage rows cost
 
-An Episode gets one stage record for each stage it reaches: `graph`, `sentences` and, with an embedder configured, `embeddings`. Each stage also has one usage row for each model it called, and the `graph` stage can call more than one.
+An Episode gets one stage record for each stage it reaches: `graph` and `sentences` when it is evidence, and with an embedder configured `passage_embeddings` and, when it is evidence, `embeddings`. Each stage also has one usage row for each model it called, and the `graph` stage can call more than one.
 
 Nothing prunes these rows. They live as long as their Episode, and only an Erasure removes them.
 
-Count about 200 bytes for a stage record with its index, and 350 bytes for a usage row with its two indexes. An Episode with three stages and one model each then holds about 1.7 kB of them, or 1.7 GB for a million Episodes. These figures are worked out from the column widths with a Scope name of about 40 characters. They are not measured, and leave out the dead rows that autovacuum has yet to reclaim.
+Count about 200 bytes for a stage record with its index, and 350 bytes for a usage row with its two indexes. An Episode with four stages and one model each then holds about 2.2 kB of them, or 2.2 GB for a million Episodes. These figures are worked out from the column widths with a Scope name of about 40 characters. They are not measured, and leave out the dead rows that autovacuum has yet to reclaim.

@@ -10,9 +10,12 @@ use crate::child_span;
 use crate::{
     BranchRank, CommunityId, ConversationFilter, EdgeId, EpisodeHit, EpisodeId, Error,
     FullTextNameMatch, LastingCommunityId, Mention, NodeId, Passage, ResolutionCandidate, Scope,
-    SearchHit, SearchRequest, SearchResult, SearchResults, SignalRank, SummaryId, VectorNameMatch,
-    VersionId, Versioned,
+    SearchHit, SearchRequest, SearchResult, SearchResults, SignalRank, SummaryId,
+    UnembeddedPassage, VectorNameMatch, VersionId, Versioned,
 };
+
+/// The columns of a row of `gnomon.passages_without_embedding`.
+const UNEMBEDDED: [&str; 2] = ["ordinal", "embed_text"];
 
 /// Search, Resolution and embeddings.
 impl Transaction {
@@ -31,6 +34,57 @@ impl Transaction {
                 (&self.tenant.0, Type::UUID),
                 (&scope.as_str(), Type::TEXT),
                 (&text_hash, Type::TEXT),
+                (&embedding, Type::FLOAT4_ARRAY),
+            ],
+        )
+        .await?;
+        self.done(call, ())
+    }
+
+    /// As
+    /// [`Caller::passages_without_embedding`](crate::Caller::passages_without_embedding),
+    /// in this transaction.
+    pub async fn passages_without_embedding(
+        &mut self,
+        episode: EpisodeId,
+    ) -> Result<Vec<UnembeddedPassage>, Error> {
+        let call = self.call();
+        let rows = self
+            .query(
+                "select ordinal, embed_text from gnomon.passages_without_embedding($1, $2)",
+                &[(&self.tenant.0, Type::UUID), (&episode.0, Type::UUID)],
+            )
+            .await?;
+        let passages = rows
+            .iter()
+            .map(|row| {
+                let columns =
+                    Columns::new(row, 0, &UNEMBEDDED, "gnomon.passages_without_embedding");
+                Ok(UnembeddedPassage {
+                    ordinal: columns.get(0)?,
+                    text: columns.get(1)?,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        self.done(call, passages)
+    }
+
+    /// As
+    /// [`Caller::store_passage_embedding`](crate::Caller::store_passage_embedding),
+    /// in this transaction.
+    pub async fn store_passage_embedding(
+        &mut self,
+        episode: EpisodeId,
+        ordinal: i32,
+        embedding: &[f32],
+    ) -> Result<(), Error> {
+        let call = self.call();
+        self.query(
+            "select gnomon.store_passage_embedding($1, $2, $3, $4)",
+            &[
+                (&self.tenant.0, Type::UUID),
+                (&episode.0, Type::UUID),
+                (&ordinal, Type::INT4),
                 (&embedding, Type::FLOAT4_ARRAY),
             ],
         )

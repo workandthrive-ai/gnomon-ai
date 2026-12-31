@@ -8,7 +8,7 @@ The Store's Search returns candidates from three branches, each an invoker funct
 
 - The vector branch is exact over the rows the caller can see.
   - Each Node Version, Edge Version, Summary and Community has one search text row (#86), described below. It holds the `bit` form of its text's vector, from `binary_quantize`, and the four time columns, in a covering B-tree on `(tenant_id, scope)`.
-  - The full vector is stored once for each distinct text in a Scope, keyed by a hash of that text. Versions, Summaries, Communities, and Node names and Aliases share it.
+  - The full vector is stored once for each distinct text in a Scope, keyed by a hash of that text. Versions, Summaries, Communities, and Node names and Aliases share it. A Passage's vector is not among them: each Passage has its own (ADR-0061).
   - The top 400 by bit distance are re-ranked at full precision. They are one pool of candidates across Versions, Summaries and Communities, which therefore compete for its places.
 - The full-text branch reads a token table maintained by trigger in the write's transaction, through a B-tree on leakproof equality. One token table covers every search text. Its BM25 counts are kept per Scope and summed over the caller's allowed Scopes.
 - The full-text branch bounds the work it spends on common words. This is built (#87), in `gnomon.search_full_text`, whose comment gives the detail.

@@ -106,6 +106,11 @@ impl Script {
     }
 }
 
+/// Whether a call is the embeddings stage's.
+fn of_this_stage(texts: &[String], kind: InputKind) -> bool {
+    kind == InputKind::Document && texts != [TEXT]
+}
+
 fn vector_of(text: &str) -> Vec<f32> {
     let mut v = vec![0.0; DIM];
     v[0] = 1.0;
@@ -125,9 +130,10 @@ impl Embedder for Script {
 
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
         // The graph stage embeds the mentions' names as queries for
-        // Resolution. They are not this stage's calls, so they are not kept
-        // and the handler never sees them.
-        let n = (kind == InputKind::Document).then(|| {
+        // Resolution, and the Passage stage embeds the content
+        // (passage_embedding_stage.rs). Neither is this stage's call, so
+        // they are not kept and the handler never sees them.
+        let n = of_this_stage(texts, kind).then(|| {
             let mut calls = self.calls.lock().unwrap();
             calls.push((texts.to_vec(), kind));
             calls.len() - 1
@@ -203,9 +209,9 @@ fn request(w: &World) -> AddEpisode {
 }
 
 fn embeddings(result: &AddEpisodeResult) -> &StageReport {
-    assert_eq!(result.stages.len(), 3);
-    assert_eq!(result.stages[2].stage, "embeddings");
-    &result.stages[2].report
+    assert_eq!(result.stages.len(), 4);
+    assert_eq!(result.stages[3].stage, "embeddings");
+    &result.stages[3].report
 }
 
 /// The texts of the Scope that still have no embedding.
@@ -268,7 +274,7 @@ async fn the_stage_embeds_each_missing_text_as_a_document_and_records_its_usage(
         .stage_records(w.tenant, result.episode)
         .await
         .unwrap();
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 4);
     assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
     let record = records.iter().find(|r| r.stage == "embeddings").unwrap();
     assert_eq!(record.usage.len(), 1);
@@ -334,7 +340,7 @@ async fn a_repeated_text_and_a_retry_cost_no_call() {
     let mut retry = request(&w);
     retry.id = Some(first.episode);
     let again = pipeline.add_episode(&w.caller(), retry).await.unwrap();
-    assert!(matches!(again.stages[2].report, StageReport::Unchanged));
+    assert!(matches!(again.stages[3].report, StageReport::Unchanged));
 
     // Another Episode that says the same: its Nodes, Edge and Sentence have
     // texts the Scope has vectors for, so the stage has nothing to embed.
@@ -582,8 +588,8 @@ async fn an_episode_whose_sentence_stage_failed_gains_no_embeddings_stage_from_a
         .await
         .unwrap();
 
-    assert_eq!(result.stages[0].report, StageReport::Unchanged);
-    assert_eq!(result.stages[1].report, refused);
+    assert_eq!(result.stages[1].report, StageReport::Unchanged);
+    assert_eq!(result.stages[2].report, refused);
     assert_eq!(*embeddings(&result), StageReport::Pending);
     assert!(embedder.calls().is_empty());
 }
@@ -693,7 +699,7 @@ impl Embedder for ErasesWhileEmbedding {
 
     fn embed<'a>(&'a self, texts: &'a [String], kind: InputKind) -> EmbedFuture<'a> {
         Box::pin(async move {
-            if kind == InputKind::Document
+            if of_this_stage(texts, kind)
                 && !self.done.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 let id: uuid::Uuid = self

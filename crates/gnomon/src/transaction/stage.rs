@@ -38,23 +38,25 @@ impl Transaction {
         episode: Option<EpisodeId>,
         lease: Duration,
     ) -> Result<Option<StageRecord>, Error> {
-        self.claim_stage_within(episode, lease, None).await
+        self.claim_stage_within(episode, lease, None, None).await
     }
 
     /// As [`claim_stage`](Self::claim_stage), and with a `limit` it marks a
-    /// record past it failed and goes on to the next (ADR-0060).
+    /// record past it failed and goes on to the next (ADR-0060). It passes
+    /// over the records of the stage `skip`.
     pub(crate) async fn claim_stage_within(
         &mut self,
         episode: Option<EpisodeId>,
         lease: Duration,
         limit: Option<RetryLimit>,
+        skip: Option<&str>,
     ) -> Result<Option<StageRecord>, Error> {
         let call = self.call();
         let rows = self
             .query(
                 &format!(
                     "select {} from gnomon.claim_stage($1, $2, $3 * interval '1 second', \
-                     $4, $5 * interval '1 second')",
+                     $4, $5 * interval '1 second', $6)",
                     STAGE_RECORD.join(", ")
                 ),
                 &[
@@ -63,6 +65,7 @@ impl Transaction {
                     (&lease.as_secs_f64(), Type::FLOAT8),
                     (&limit.map(|l| l.attempts), Type::INT4),
                     (&limit.map(|l| l.span.as_secs_f64()), Type::FLOAT8),
+                    (&skip, Type::TEXT),
                 ],
             )
             .await?;

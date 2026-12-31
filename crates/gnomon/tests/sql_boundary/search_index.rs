@@ -231,6 +231,15 @@ async fn a_caller_cannot_write_the_search_texts_token_rows_or_counts_directly_ev
             ),
             format!("update gnomon.passage_token set tf = 99 where scope = '{scope}'"),
             format!("delete from gnomon.passage_token where scope = '{scope}'"),
+            // A Passage's vector, which only `store_passage_embedding` writes.
+            format!(
+                "insert into gnomon.passage_embedding (tenant_id, scope, episode_id, ordinal,
+                                                       embedding)
+                 values ('{t}', '{scope}', '{own_episode}', 0,
+                         array_fill(1::real, array[gnomon.embedding_dimension()]))"
+            ),
+            format!("update gnomon.passage_embedding set ordinal = 1 where scope = '{scope}'"),
+            format!("delete from gnomon.passage_embedding where scope = '{scope}'"),
             format!(
                 "insert into gnomon.search_token_frequency (tenant_id, scope, token, versions)
                  values ('{t}', '{scope}', 'forged', 1000)"

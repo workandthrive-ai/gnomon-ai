@@ -85,7 +85,7 @@ pub use node::{
 pub use resolution::{FullTextNameMatch, Mention, ResolutionCandidate, VectorNameMatch};
 pub use search::{
     BranchRank, ConversationFilter, EpisodeHit, Passage, SearchHit, SearchRequest, SearchResult,
-    SearchResults, SearchWeights, SignalRank, Versioned,
+    SearchResults, SearchWeights, SignalRank, UnembeddedPassage, Versioned,
 };
 pub use stage::{
     DueCount, DuePair, MaintainClaim, MaintainOutcome, StageError, StageOutcome, StageRecord,

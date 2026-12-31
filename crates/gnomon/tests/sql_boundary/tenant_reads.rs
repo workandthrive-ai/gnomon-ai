@@ -195,6 +195,12 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "select g.* from pg_catalog.unnest($5) e(id),
                              gnomon.list_episode_gaps($1, 'support', e.id, 100) g",
         ),
+        // An Episode's Passages that have no vector.
+        (
+            "passages_without_embedding",
+            "select p.* from pg_catalog.unnest($5) e(id),
+                             gnomon.passages_without_embedding($1, e.id) p",
+        ),
         (
             "read_gap_failures",
             "select * from gnomon.read_gap_failures($1, 'support')",

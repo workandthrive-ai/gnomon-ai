@@ -4,7 +4,7 @@ status: accepted
 
 # The Store splits each Episode into Passages as it stores it
 
-ADR-0035 has Search find Episodes, and splits a long one into Passages, each with its own words. ADR-0036 promises that full-text Search finds an Episode's words as soon as `add_episode` returns. This record settles who splits an Episode, where it is cut, what is indexed and which locks cover the write. It amends ADR-0010 and ADR-0035.
+ADR-0035 has Search find Episodes, and splits a long one into Passages, each with its own words. ADR-0036 promises that full-text Search finds an Episode's words as soon as `add_episode` returns, and embeds its Passages in a stage of its own. This record settles who splits an Episode, where it is cut, what is indexed, how a Passage gets its vector and which locks cover the writes. It amends ADR-0010, ADR-0035 and ADR-0036.
 
 ## Who splits
 
@@ -36,12 +36,25 @@ Passages do not overlap, and joined in order they are the content. The content i
 
 Passages have BM25 counts of their own, so an Episode changes the ranking of no Version, Summary or Community. The three count tables hold both, told apart by a `passage` column in their keys, and one commit-time apply keeps them in one order of locks.
 
+## Each Passage's vector
+
+With an embedder, the Pipeline embeds an Episode's Passages in a stage of its own, `passage_embeddings`. `add_episode` queues it in the transaction that stores the Episode, for an Episode that is evidence and for one that is not, which has this stage alone. It is outside the arrival order (ADR-0060), and `gnomon.claim_stage` takes it before any other stage it may claim. Without an embedder no record is written. A later `add_episode` of the same ID by a Pipeline with an embedder queues it, and nothing else does: `maintain` and the gap listing do not cover Passages. So an Episode stored with no embedder, or recorded through the Store alone, has no vectors until then.
+
+- The text that is embedded is `Speaker: Passage`, with the Speaker's name cut to 256 characters as for the words, or the Passage alone when there is no Speaker. `gnomon.passages_without_embedding` gives that text, so the Store defines it (ADR-0010). A blank Passage gets no vector.
+- The vector is a row of `gnomon.passage_embedding`, keyed as its Passage is, and written by `gnomon.store_passage_embedding`, a definer owned by `gnomon_writer` (ADR-0009). Each Passage has its own, so ADR-0010's one vector for each distinct text in a Scope does not cover Passages. The table holds no bits and has no scan index, and Search does not read it.
+- The priority is within what one claim sees. The server's worker and `run_due` give out turns by Tenant and Scope pair (ADR-0060), so the stage still waits for its pair's turn behind other pairs' stages. ADR-0036 promises no time for a vector.
+- Each batch commits, so a retry embeds only the Passages that still lack a vector. A temporary failure is retried for 24 hours and a permanent one fails at once, as for any stage. There is no limit on the Passages of one run, because nothing else would embed the rest.
+- A waiting `add_episode` runs this stage first. If the attempt fails, the call records it, leaves the stage to a later attempt and goes on, which is what `p_skip_stage` of `gnomon.claim_stage` is for. Stopping there would let an embedder outage block Extraction where no worker runs.
+- A retracted Episode is embedded too, because a read at an earlier Recorded time finds it.
+- A worker with no embedder that claims the stage records `stage.no_embedder`, and it is retried.
+
 ## Locks and Erasure
 
 - A write of an Episode already takes its Scope's lock in shared mode before the insert (ADR-0052), and the trigger runs inside that insert. So Erase Scope waits for it or makes it wait, and Erase Episode cannot name an Episode that has not committed. No new advisory lock is taken.
-- A Passage is the Episode's own words and not generated text, so no erasure count is checked (ADR-0054).
+- A Passage is the Episode's own words and not generated text, so no erasure count is checked for it or its vector (ADR-0054).
+- A write of a Passage's vector holds the Episode's Scope lock in shared mode, so it and Erase Scope wait for each other. Its foreign key locks the Passage, so Erase Episode either removes the vector with the Passage or leaves the write no Passage, and it is refused. No new advisory lock is taken. The Pipeline finishes the stage record before it writes the last batch, the order in which an Erasure takes the record and the Passages.
 - The count rows of the Scope are changed at commit, as for any search text.
-- Erase Episode and Erase Scope delete the token rows and then the Passages in `gnomon.erase_episode_rows`. Foreign keys that cascade from the Episode back this up.
+- Erase Episode and Erase Scope delete the token rows, the vectors and then the Passages in `gnomon.erase_episode_rows`. Foreign keys that cascade from the Episode back this up.
 - Episode Retraction, Erase Node and Erase Edge keep the Passages, as they keep the Episode.
 
 A retried `add_episode` finds the Episode under its ID and inserts nothing, so no Passage is written twice.
@@ -63,6 +76,8 @@ A retried `add_episode` finds the Episode under its ID and inserts nothing, so n
 - Count tables of their own for Passages. The existing Search functions would not change, and the two count triggers and their locking would exist twice.
 - Limits in model tokens. The Store has no tokenizer, and a deployment chooses its models.
 - Passages that overlap. A sentence cut at a boundary would be whole in one of them, and its words would count twice.
+- Passage vectors as rows of `gnomon.embedding`, shared by the hash of the text. `gnomon.passage` would need new columns and indexes and the writer a right to update it, `store_embedding`, the cleanup of unused vectors and every Erasure would change, and Erase Episode would take an advisory lock for each Passage's vector (ADR-0052). It saves only the embedding of a message repeated word for word.
+- A `due_pairs` that returns the pairs with a Passage stage first. It changes the scheduler's function and the turn rule of ADR-0060, for a time ADR-0036 does not promise.
 - A Passage that keeps only its offsets. Each read of its text would read the whole content again.
 
 ## Consequences
@@ -72,4 +87,5 @@ A retried `add_episode` finds the Episode under its ID and inserts nothing, so n
 - A transaction that records an Episode and then changes its Tenant claim is refused at commit (ADR-0056).
 - A role that inserts an Episode itself, such as a later migration file, needs claims for its Tenant and Scope, as one that inserts a Version does.
 - A delete by hand of an Episode whose Passages hold words, with no Tenant claim in a multi-tenant deployment, is refused at the statement by row-level security on the count changes, before the check of ADR-0056 at commit. A delete by hand of a searched text with words is refused the same way.
-- Embedding the Passages, and so searching them by vector, is not built.
+- With an embedder, every Episode costs an embedder call of its own when it is stored.
+- Searching Passages by vector is not built.

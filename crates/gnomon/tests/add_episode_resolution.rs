@@ -13,7 +13,9 @@ use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{
     AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models, ReplyUsage,
 };
-use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, StageReport, Timing};
+use gnomon::pipeline::{
+    AddEpisode, AddEpisodeResult, KindBrief, Ontology, Pipeline, StageReport, Timing,
+};
 use gnomon::{
     AsOf, DIFFERENT_FROM_KIND, DerivedCitation, Direction, NewSummary, NodeId, Scope, Traversal,
     ValidTime,
@@ -167,6 +169,13 @@ fn offered(call: &ModelRequest, mention: usize) -> Vec<String> {
         .collect()
 }
 
+/// The report of the graph stage, which follows the Passage stage when the
+/// Pipeline has an embedder.
+fn graph(result: &AddEpisodeResult) -> &StageReport {
+    let stage = result.stages.iter().find(|s| s.stage == "graph");
+    &stage.unwrap().report
+}
+
 fn node_ids(report: &StageReport) -> Vec<NodeId> {
     let StageReport::Written(write) = report else {
         panic!("{report:?}")
@@ -192,7 +201,7 @@ async fn one_exact_match_resolves_with_no_model_call_and_adds_no_alias() {
         .unwrap();
 
     // The Alias "ACME" matches "acme" exactly, ignoring case.
-    let ids = node_ids(&result.stages[0].report);
+    let ids = node_ids(graph(&result));
     assert_eq!(ids[1], acme);
     assert!(model.judgements().is_empty(), "no judgement call");
     assert_eq!(nodes(&w).await, 2, "Jo is new, acme is not");
@@ -287,7 +296,7 @@ async fn a_doubtful_answer_creates_a_new_node_and_records_nothing() {
         .await
         .unwrap();
 
-    let ids = node_ids(&result.stages[0].report);
+    let ids = node_ids(graph(&result));
     assert_ne!(ids[0], a);
     assert_eq!(nodes(&w).await, 3);
     assert!(aliases(&w, a).await.is_empty());
@@ -342,7 +351,7 @@ async fn a_judged_match_that_already_holds_the_mention_as_its_name_or_an_alias_g
             .unwrap();
 
         assert_eq!(model.judgements().len(), 1, "{candidate}");
-        let StageReport::Written(write) = &result.stages[0].report else {
+        let StageReport::Written(write) = graph(&result) else {
             panic!("{:?}", result.stages)
         };
         assert_eq!(write.nodes.len(), 1, "{candidate}");
@@ -377,7 +386,7 @@ async fn a_candidate_named_confusable_is_recorded_different_from_and_not_propose
         .await
         .unwrap();
 
-    let new = node_ids(&first.stages[0].report)[0];
+    let new = node_ids(graph(&first))[0];
     assert_ne!(new, a);
     assert_eq!(different_from(&w, new).await, vec![a]);
     assert_eq!(
@@ -391,7 +400,7 @@ async fn a_candidate_named_confusable_is_recorded_different_from_and_not_propose
         .add_episode(&w.caller(), request(&w, "Acme Ltd again."))
         .await
         .unwrap();
-    assert_eq!(node_ids(&again.stages[0].report)[0], new);
+    assert_eq!(node_ids(graph(&again))[0], new);
     assert_eq!(model.judgements().len(), 1);
 
     // A third spelling finds both Nodes. They are marked different, so
@@ -433,7 +442,7 @@ async fn the_two_episodes_of_issue_592_record_no_different_from_when_no_candidat
         .add_episode(&w.caller(), request(&w, "Ana: I work at Acme."))
         .await
         .unwrap();
-    let before = node_ids(&one.stages[0].report);
+    let before = node_ids(graph(&one));
 
     let second = Script::new(
         vec![("Ana", "node"), ("Initech", "node")],
@@ -450,7 +459,7 @@ async fn the_two_episodes_of_issue_592_record_no_different_from_when_no_candidat
     let calls = second.judgements();
     assert_eq!(calls.len(), 1);
     assert_eq!(offered(&calls[0], 0).len(), 2);
-    let initech = node_ids(&two.stages[0].report)[1];
+    let initech = node_ids(graph(&two))[1];
     assert!(!before.contains(&initech));
     assert!(different_from(&w, initech).await.is_empty());
     for node in before {
@@ -484,7 +493,7 @@ async fn only_the_candidate_the_judgement_names_is_recorded() {
     let sent = offered(&model.judgements()[0], 0);
     assert_eq!(sent.len(), 3);
     let named = seeded.iter().find(|(name, _)| *name == sent[1]).unwrap().1;
-    let new = node_ids(&result.stages[0].report)[0];
+    let new = node_ids(graph(&result))[0];
     assert_eq!(different_from(&w, new).await, vec![named]);
     for (_, node) in seeded {
         let expected = if node == named { vec![new] } else { vec![] };
@@ -511,7 +520,7 @@ async fn a_same_or_unsure_answer_records_nothing_though_it_names_a_candidate() {
             .await
             .unwrap();
 
-        let node = node_ids(&result.stages[0].report)[0];
+        let node = node_ids(graph(&result))[0];
         for n in [a, b, node] {
             assert!(different_from(&w, n).await.is_empty(), "{decision}");
         }
@@ -631,7 +640,7 @@ async fn candidates_come_by_vector_too_when_the_pipeline_has_an_embedder() {
             .text
             .contains("Gavin Belson Industries")
     );
-    assert_eq!(node_ids(&result.stages[0].report)[1], company);
+    assert_eq!(node_ids(graph(&result))[1], company);
     // The names went in one call, as queries.
     let queries: Vec<_> = embedder
         .calls()
@@ -694,7 +703,7 @@ async fn a_failed_embed_call_falls_back_to_text_and_the_stage_succeeds() {
         .unwrap();
 
     assert!(
-        matches!(result.stages[0].report, StageReport::Written(_)),
+        matches!(graph(&result), StageReport::Written(_)),
         "{result:?}"
     );
     assert!(embedder.calls().iter().any(|(_, k)| *k == InputKind::Query));

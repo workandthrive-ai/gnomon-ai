@@ -41,9 +41,9 @@ export interface AddEpisodeRequest {
   episode_id?: string | null
   /**
    * Whether Versions may be derived from the Episode. An agent's reply is
-   * not evidence: gnomon keeps it and reads it as background, and runs no
-   * stage on it, so the call returns no stages and is complete. Left out,
-   * it is `true`.
+   * not evidence: gnomon keeps it and reads it as background, and derives
+   * nothing from it. Its one stage embeds its Passages, and it has none
+   * without an embedder. Left out, it is `true`.
    */
   evidence?: boolean
   /**
@@ -83,8 +83,8 @@ export interface AddEpisodeRequest {
  */
 export interface AddEpisodeResponse {
   /**
-   * Whether every stage is committed. It is `true` for an Episode that is
-   * not evidence, which has none.
+   * Whether every stage is committed. It is `true` for an Episode that has
+   * no stages.
    */
   complete: boolean
   /**
@@ -93,7 +93,7 @@ export interface AddEpisodeResponse {
   episode_id: string
   /**
    * One entry for each stage, in order. An Episode that is not evidence
-   * has none.
+   * has only `passage_embeddings`, and none without an embedder.
    */
   stages: StageView[]
 }

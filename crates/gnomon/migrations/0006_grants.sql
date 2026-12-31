@@ -323,6 +323,12 @@ grant select on gnomon.passage, gnomon.passage_token to authenticated, gnomon_wo
 grant insert on gnomon.passage, gnomon.passage_token to gnomon_definer;
 grant select, delete on gnomon.passage, gnomon.passage_token to gnomon_eraser;
 
+-- The writer reads a Passage's vector so that a second insert of it can do
+-- nothing.
+grant select on gnomon.passage_embedding to authenticated, gnomon_worker;
+grant select, insert on gnomon.passage_embedding to gnomon_writer;
+grant select, delete on gnomon.passage_embedding to gnomon_eraser;
+
 grant select on gnomon.search_token_frequency to authenticated, gnomon_worker;
 grant select, insert, delete, update on gnomon.search_token_frequency to gnomon_definer;
 
@@ -590,7 +596,7 @@ grant execute on function gnomon.queue_lock_key(uuid, text)
   to gnomon_writer;
 grant execute on function gnomon.claimable_stages(uuid, text[], uuid)
   to gnomon_writer;
-grant execute on function gnomon.claim_stage(uuid, uuid, interval, integer, interval)
+grant execute on function gnomon.claim_stage(uuid, uuid, interval, integer, interval, text)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.finish_stage(uuid, uuid, text, integer, gnomon.stage_status, text, integer, interval)
   to authenticated, gnomon_worker;
@@ -650,6 +656,10 @@ grant execute on function gnomon.search_full_text(uuid, text, timestamptz, times
 grant execute on function gnomon.embedding_vector(real[])
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.store_embedding(uuid, text, text, real[])
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.passages_without_embedding(uuid, uuid)
+  to authenticated, gnomon_worker;
+grant execute on function gnomon.store_passage_embedding(uuid, uuid, integer, real[])
   to authenticated, gnomon_worker;
 grant execute on function gnomon.search_vector(uuid, real[], timestamptz, timestamptz, integer)
   to authenticated, gnomon_worker;
@@ -771,7 +781,7 @@ begin
         'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
         'add_stage_usage', 'write_summary', 'write_community', 'end_community',
-        'store_embedding',
+        'store_embedding', 'store_passage_embedding',
         'store_sentence', 'record_gap_failure', 'reset_gap_failures',
         'schedule_maintain', 'claim_maintain', 'finish_maintain', 'count_due'])
   loop

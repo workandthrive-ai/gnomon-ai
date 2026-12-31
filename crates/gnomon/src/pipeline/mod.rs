@@ -89,6 +89,11 @@ pub const SENTENCE_STAGE: &str = "sentences";
 /// when it has an embedder.
 pub const EMBEDDING_STAGE: &str = "embeddings";
 
+/// The name of the stage that embeds an Episode's Passages (ADR-0061). The
+/// Pipeline has it only when it has an embedder, for every Episode, evidence
+/// or not. It runs outside the arrival order and before any other stage.
+pub const PASSAGE_EMBEDDING_STAGE: &str = "passage_embeddings";
+
 /// A stage of the Pipeline, in the order an Episode passes through them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -369,8 +374,8 @@ pub struct AddEpisode {
     /// As [`NewEpisode::conversation`](crate::NewEpisode::conversation).
     pub conversation: Option<Conversation>,
     /// As [`NewEpisode::evidence`](crate::NewEpisode::evidence). One that is
-    /// not evidence gets no Extraction, so the call runs no stage and its
-    /// result lists none.
+    /// not evidence gets no Extraction, so its one stage embeds its
+    /// Passages, and it has none without an embedder.
     pub evidence: bool,
     /// As [`NewEpisode::from_person`](crate::NewEpisode::from_person).
     pub from_person: bool,
@@ -449,6 +454,14 @@ pub struct EmbeddingWrite {
     pub texts: Vec<String>,
 }
 
+/// What the Passage embedding stage wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct PassageEmbeddingWrite {
+    /// The ordinal of each Passage that gained a vector in this call.
+    pub passages: Vec<i32>,
+}
+
 /// How one stage stands after the call.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -459,6 +472,8 @@ pub enum StageReport {
     Sentences(SentenceWrite),
     /// This call ran the embeddings stage and committed what it lists.
     Embeddings(EmbeddingWrite),
+    /// This call ran the Passage embedding stage and committed what it lists.
+    PassageEmbeddings(PassageEmbeddingWrite),
     /// An earlier call committed the stage, so this call wrote nothing.
     Unchanged,
     /// The stage failed, with the error its record holds.
@@ -484,8 +499,8 @@ pub struct StageResult {
 pub struct AddEpisodeResult {
     /// The Episode's ID.
     pub episode: EpisodeId,
-    /// One entry for each stage, in order. There are none for an Episode
-    /// that is not evidence.
+    /// One entry for each stage, in order. An Episode that is not evidence
+    /// has only the Passage embedding stage, and none without an embedder.
     pub stages: Vec<StageResult>,
 }
 
@@ -498,6 +513,7 @@ impl AddEpisodeResult {
                 StageReport::Written(_)
                     | StageReport::Sentences(_)
                     | StageReport::Embeddings(_)
+                    | StageReport::PassageEmbeddings(_)
                     | StageReport::Unchanged
             )
         })
@@ -709,16 +725,21 @@ impl Pipeline {
         self
     }
 
-    /// The stages this Pipeline runs for an Episode, in order. Each stage's
-    /// commit writes the pending record of the next. There are none for one
-    /// that is not evidence, which gets no Extraction.
+    /// The stages this Pipeline runs for an Episode, in order. With an
+    /// embedder, every Episode has the Passage embedding stage, which is
+    /// queued with the Episode. One that is evidence has Extraction's stages
+    /// too, each of which writes the pending record of the next as it commits.
     fn stages(&self, evidence: bool) -> Vec<&'static str> {
-        if !evidence {
-            return Vec::new();
+        let embeds = self.embedder.is_some();
+        let mut stages = Vec::new();
+        if embeds {
+            stages.push(PASSAGE_EMBEDDING_STAGE);
         }
-        let mut stages = vec![GRAPH_STAGE, SENTENCE_STAGE];
-        if self.embedder.is_some() {
-            stages.push(EMBEDDING_STAGE);
+        if evidence {
+            stages.extend([GRAPH_STAGE, SENTENCE_STAGE]);
+            if embeds {
+                stages.push(EMBEDDING_STAGE);
+            }
         }
         stages
     }
@@ -743,7 +764,8 @@ impl Pipeline {
     ) -> Result<AddEpisodeResult, PipelineError> {
         let mut request = request;
         request.background = self.check_background(caller, &request).await?;
-        let (episode, tenant, share) = store_episode(caller, &request).await?;
+        let embeds = self.embedder.is_some();
+        let (episode, tenant, share) = store_episode(caller, &request, embeds).await?;
         let mut wrote = Vec::new();
         if request.wait {
             let stages = self.run_stages(caller, tenant, episode, &request.background);
@@ -815,7 +837,9 @@ impl Pipeline {
     }
 
     /// Runs due stages of the Episode until each is committed, failed, or
-    /// held by another call that has finished with it.
+    /// held by another call that has finished with it. A failed Passage
+    /// embedding stage is left to a later attempt and the call goes on, so an
+    /// embedder that fails holds back no Extraction (ADR-0036).
     async fn run_stages(
         &self,
         caller: &Caller<'_>,
@@ -824,6 +848,7 @@ impl Pipeline {
         background: &[EpisodeId],
     ) -> Result<Vec<Written>, PipelineError> {
         let mut wrote = Vec::new();
+        let mut skip = None;
         self.queue_embeddings(caller, tenant, episode).await?;
         loop {
             let claim = caller
@@ -832,11 +857,15 @@ impl Pipeline {
                     Some(episode),
                     self.timing.lease(),
                     self.timing.retry_limit(),
+                    skip,
                 )
                 .await?;
             let Some(claim) = claim else {
                 let records = caller.stage_records(tenant, episode).await?;
-                if records.iter().any(|r| r.status == StageStatus::Running) {
+                if records
+                    .iter()
+                    .any(|r| r.status == StageStatus::Running && Some(r.stage.as_str()) != skip)
+                {
                     // Another call holds a stage. Wait for it to commit, or
                     // for its lease to end.
                     tokio::time::sleep(self.timing.poll_interval).await;
@@ -863,6 +892,9 @@ impl Pipeline {
                 .record_failure(caller, tenant, &claim, failure, &metered, Duration::ZERO)
                 .await?
             {
+                Recorded::Recorded(_) if claim.stage == PASSAGE_EMBEDDING_STAGE => {
+                    skip = Some(PASSAGE_EMBEDDING_STAGE);
+                }
                 Recorded::Recorded(_) => return Ok(wrote),
                 // Another call took the stage after our lease ended.
                 Recorded::ClaimLost => continue,
@@ -1012,6 +1044,23 @@ impl Pipeline {
                 .await
                 .map(Written::Embeddings)
             }
+            PASSAGE_EMBEDDING_STAGE => {
+                let embedder = self.embedder.as_deref().ok_or(graph::Failure::NoEmbedder)?;
+                embeddings::run_passages(
+                    embeddings::Context {
+                        models,
+                        embedder,
+                        timing: &self.timing,
+                        budget: self.embed_budget,
+                    },
+                    caller,
+                    tenant,
+                    episode,
+                    claim,
+                )
+                .await
+                .map(Written::PassageEmbeddings)
+            }
             // Any caller may queue a stage of any name of the right shape
             // (`graph::Failure::UnknownStage`).
             _ => Err(graph::Failure::UnknownStage),
@@ -1032,6 +1081,7 @@ enum Written {
     Graph(GraphWrite),
     Sentences(SentenceWrite),
     Embeddings(EmbeddingWrite),
+    PassageEmbeddings(PassageEmbeddingWrite),
 }
 
 impl Written {
@@ -1040,6 +1090,7 @@ impl Written {
             Written::Graph(_) => GRAPH_STAGE,
             Written::Sentences(_) => SENTENCE_STAGE,
             Written::Embeddings(_) => EMBEDDING_STAGE,
+            Written::PassageEmbeddings(_) => PASSAGE_EMBEDDING_STAGE,
         }
     }
 }
@@ -1053,6 +1104,7 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
             Some(Written::Graph(write)) => StageReport::Written(write),
             Some(Written::Sentences(write)) => StageReport::Sentences(write),
             Some(Written::Embeddings(write)) => StageReport::Embeddings(write),
+            Some(Written::PassageEmbeddings(write)) => StageReport::PassageEmbeddings(write),
             None => StageReport::Unchanged,
         },
         StageStatus::Failed | StageStatus::Retry => match &record.last_error {
@@ -1064,10 +1116,13 @@ fn report(record: Option<&StageRecord>, wrote: Option<Written>) -> StageReport {
 }
 
 /// Stores the Episode, or finds it again under its ID, and writes the
-/// pending record of the first stage, if it has one, in one transaction.
+/// pending records of the stages it is queued for, in one transaction: the
+/// Passage embedding stage when the Pipeline `embeds`, and the graph stage
+/// when the Episode is evidence.
 async fn store_episode(
     caller: &Caller<'_>,
     request: &AddEpisode,
+    embeds: bool,
 ) -> Result<(EpisodeId, TenantId, Option<TenantId>), PipelineError> {
     let new = NewEpisode {
         tenant: request.tenant,
@@ -1102,6 +1157,10 @@ async fn store_episode(
                 },
             },
         };
+        if embeds {
+            let passages = StageWrite::pending(id, PASSAGE_EMBEDDING_STAGE);
+            tx.write_stages(&[passages]).await?;
+        }
         if new.evidence {
             // The queue applies Extraction in arrival order, and a call that
             // waits runs its own outside that order (ADR-0060). A record that

@@ -54,7 +54,7 @@
           },
           "evidence": {
             "default": true,
-            "description": "Whether Versions may be derived from the Episode. An agent's reply is\nnot evidence: gnomon keeps it and reads it as background, and runs no\nstage on it, so the call returns no stages and is complete. Left out,\nit is `true`.",
+            "description": "Whether Versions may be derived from the Episode. An agent's reply is\nnot evidence: gnomon keeps it and reads it as background, and derives\nnothing from it. Its one stage embeds its Passages, and it has none\nwithout an embedder. Left out, it is `true`.",
             "type": "boolean"
           },
           "from_person": {
@@ -103,7 +103,7 @@
         "description": "The Episode `add_episode` stored, and how each stage stands.",
         "properties": {
           "complete": {
-            "description": "Whether every stage is committed. It is `true` for an Episode that is\nnot evidence, which has none.",
+            "description": "Whether every stage is committed. It is `true` for an Episode that has\nno stages.",
             "type": "boolean"
           },
           "episode_id": {
@@ -112,7 +112,7 @@
             "type": "string"
           },
           "stages": {
-            "description": "One entry for each stage, in order. An Episode that is not evidence\nhas none.",
+            "description": "One entry for each stage, in order. An Episode that is not evidence\nhas only `passage_embeddings`, and none without an embedder.",
             "items": {
               "$ref": "#/components/schemas/StageView"
             },

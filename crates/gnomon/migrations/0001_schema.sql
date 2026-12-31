@@ -1637,6 +1637,37 @@ create index passage_token_episode on gnomon.passage_token
 
 alter table gnomon.passage_token enable row level security;
 
+-- The full vector of one Passage, of its Speaker's name and its text. The
+-- Passage embedding stage writes it, and a Passage never changes, so its
+-- vector never does. Each Passage has its own, also when another says the
+-- same (ADR-0061). No bits and no scan index: Search reads none of these yet.
+create table gnomon.passage_embedding (
+  tenant_id uuid not null,
+  scope text not null,
+  episode_id uuid not null,
+  ordinal integer not null,
+  embedding vector not null
+    check (vector_dims(embedding) = gnomon.embedding_dimension())
+    check (vector_norm(embedding) > 0),
+  -- The Episode leads, as in `passage`.
+  primary key (episode_id, ordinal, tenant_id, scope),
+  foreign key (tenant_id, scope, episode_id, ordinal)
+    references gnomon.passage (tenant_id, scope, episode_id, ordinal) on delete cascade
+);
+
+-- Stored as a full vector of `embedding` is, and for the same reason.
+do $$
+begin
+  if gnomon.embedding_dimension() <= 1900 then
+    alter table gnomon.passage_embedding alter column embedding set storage plain;
+  else
+    alter table gnomon.passage_embedding alter column embedding set storage external;
+  end if;
+end
+$$;
+
+alter table gnomon.passage_embedding enable row level security;
+
 -- A gap whose last attempt failed for a reason a retry cannot change, such as
 -- a model's refusal (#39). The gap listing skips it until the record is
 -- reset. A record names one gap: an Edge Version without a Sentence, a Node
@@ -1821,6 +1852,7 @@ begin
       ('search_token',         false, false, null, null, false, 'all', null, null),
       ('passage',              false, false, null, null, false, 'all', null, null),
       ('passage_token',        false, false, null, null, false, 'all', null, null),
+      ('passage_embedding',    true,  true,  null, null, false, null, null, null),
       ('embedding',            true,  true,  null, null, false, 'all', null, null),
       ('summary',              true,  true,
          'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select',

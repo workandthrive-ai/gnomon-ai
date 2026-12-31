@@ -8,7 +8,7 @@ The Store's read functions are `SECURITY INVOKER` and run as the caller under ro
 
 | Role | Owns | Its policies reach |
 |---|---|---|
-| `gnomon_writer` | every write function: recording an Episode, creating and writing Nodes and Edges, statements, Retract Episode, stage records, Summaries, Communities, embeddings and Sentences | the caller's Tenant and allowed Scopes for reads, and Scopes that are writable as well for writes |
+| `gnomon_writer` | every write function: recording an Episode, creating and writing Nodes and Edges, statements, Retract Episode, stage records, Summaries, Communities, embeddings, Passage vectors and Sentences | the caller's Tenant and allowed Scopes for reads, and Scopes that are writable as well for writes |
 | `gnomon_definer` | Kind registration, the merge-rule setter (`gnomon.set_merge_rule`) and the five search index trigger functions (`gnomon.index_changed_search_texts`, `gnomon.index_episode_passages`, `gnomon.record_search_count_delta`, `gnomon.apply_search_count_delta` and `gnomon.delete_unused_vector`) | the caller's Tenant for the Ontology, the caller's allowed Scopes for the search tables, and, on the BM25 counts, the changes of its own transaction in any Scope of the Tenant |
 | `gnomon_eraser` | the four Erasures: `gnomon.erase_episode`, `gnomon.erase_node`, `gnomon.erase_edge` and `gnomon.erase_scope`, and two trigger functions, `gnomon.forget_gap_failure` and `gnomon.request_maintain_after_erasure` | every Scope of the caller's Tenant |
 | `gnomon_scheduler` | one read, `gnomon.due_pairs`, which finds the Tenant and Scope pairs with due work (ADR-0060) | every Tenant and Scope of the stage records and the `maintain` requests, and of those the columns its grants name |

@@ -303,6 +303,17 @@ pub struct EpisodeHit {
     pub full_text: Option<BranchRank<f64>>,
 }
 
+/// A Passage that has no vector, and the text to embed for it (ADR-0061).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnembeddedPassage {
+    /// Its place among the Episode's Passages, from 0.
+    pub ordinal: i32,
+    /// The Speaker's name, cut to 256 characters, then the Passage, or the
+    /// Passage alone when there is no Speaker.
+    pub text: String,
+}
+
 /// One Passage of an Episode, and where it sits (ADR-0061).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

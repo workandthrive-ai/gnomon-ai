@@ -11,8 +11,9 @@
 //! The claim keeps arrival order (ADR-0060): the queued Extractions of a
 //! Scope run one at a time across all workers, in the order their Episodes
 //! were recorded, and one waiting for a retry holds back the later ones.
-//! Sentence and embedding stages are outside that order, and so are the
-//! stages of an `add_episode` that waits.
+//! Sentence and embedding stages are outside that order, and so are Passage
+//! embedding stages, which the claim takes before any other, and the stages
+//! of an `add_episode` that waits.
 //!
 //! A `maintain` run is queued the same way, by Scope, in
 //! `gnomon.maintain_request`: an Erasure asks for one in its own transaction,
@@ -361,8 +362,13 @@ impl Pipeline {
         ends: Option<Instant>,
         stop: &Stop,
     ) -> Result<Unit, PipelineError> {
-        let claim =
-            caller.claim_stage_within(tenant, None, self.timing.lease(), self.timing.retry_limit());
+        let claim = caller.claim_stage_within(
+            tenant,
+            None,
+            self.timing.lease(),
+            self.timing.retry_limit(),
+            None,
+        );
         if let Some(claim) = untraced(claim).await? {
             let stage = self.queue_stage(caller, tenant, claim, ends, stop);
             return Ok(Unit::Stage(for_tenant(share, stage).await?));
