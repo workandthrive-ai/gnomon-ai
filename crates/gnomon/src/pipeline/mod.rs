@@ -70,7 +70,7 @@ pub use summaries::{SummaryOutcome, SummaryRefresh};
 pub use turns::{DueReport, Slot, Turns};
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
@@ -697,8 +697,9 @@ impl Pipeline {
     /// Gives the Pipeline an embedder, so `add_episode` embeds the Passages of
     /// every Episode first, and for one that is evidence ends with the
     /// embeddings stage: a vector for each text of the Scope that has none.
-    /// Without one, no stage embeds anything, and Search finds only by text
-    /// until `maintain` runs with one.
+    /// Without one, no stage embeds anything, and Search finds only by text.
+    /// A `maintain` run with one embeds the other texts, and not the Passages
+    /// of Episodes already stored (ADR-0061).
     pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Pipeline {
         self.embedder = Some(embedder);
         self
@@ -755,9 +756,9 @@ impl Pipeline {
     ///
     /// A call that waits runs its stages outside the Scope's arrival order.
     /// One that does not wait queues the Extraction in that order, and a
-    /// later call that waits for the same Episode reports its stages as
-    /// pending while an earlier Extraction of the Scope is not done
-    /// (ADR-0060).
+    /// later call that waits for the same Episode reports its Extraction
+    /// and the stages after it as pending while an earlier Extraction of the
+    /// Scope is not done (ADR-0060). It still runs the Passage embedding stage.
     ///
     /// A call with an ID that exists resumes at the first unfinished stage.
     /// A second call that runs while another holds a stage waits for it, then
@@ -881,6 +882,7 @@ impl Pipeline {
                 return Ok(wrote);
             };
             let metered = usage::Metered::new(&self.models);
+            let began = Instant::now();
             let run = deadline::within(
                 self.timing.stage_deadline,
                 self.run_stage(caller, tenant, episode, &claim, &metered, background),
@@ -895,8 +897,10 @@ impl Pipeline {
                 Some(Err(failure)) => failure,
                 None => graph::Failure::Deadline,
             };
+            let last = self.timing.retry_limit().passed_by(&claim, began.elapsed());
+            let after = (!last).then_some(Duration::ZERO);
             match self
-                .record_failure(caller, tenant, &claim, failure, &metered, Duration::ZERO)
+                .record_failure(caller, tenant, &claim, failure, &metered, after)
                 .await?
             {
                 Recorded::Recorded(_) if claim.stage == PASSAGE_EMBEDDING_STAGE => {
@@ -910,8 +914,8 @@ impl Pipeline {
     }
 
     /// Records a failed attempt on its claim: retry after `retry_after`, or
-    /// failed for good when the failure is permanent or the attempt was the
-    /// last one of the retry limit. The attempt's usage is recorded with it.
+    /// failed for good when the failure is permanent or `retry_after` is
+    /// `None`, because the attempt was the last one of the retry limit. The attempt's usage is recorded with it.
     async fn record_failure(
         &self,
         caller: &Caller<'_>,
@@ -919,16 +923,12 @@ impl Pipeline {
         claim: &StageRecord,
         failure: graph::Failure,
         metered: &usage::Metered<'_>,
-        retry_after: Duration,
+        retry_after: Option<Duration>,
     ) -> Result<Recorded, PipelineError> {
         let (error, permanent) = failure.record();
-        let outcome = if permanent || self.timing.retry_limit().passed_by(claim) {
-            StageOutcome::Failed { error }
-        } else {
-            StageOutcome::Retry {
-                error,
-                after: retry_after,
-            }
+        let outcome = match retry_after {
+            Some(after) if !permanent => StageOutcome::Retry { error, after },
+            _ => StageOutcome::Failed { error },
         };
         let status = match outcome {
             StageOutcome::Failed { .. } => StageStatus::Failed,

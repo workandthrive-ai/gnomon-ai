@@ -216,12 +216,14 @@ pub(crate) struct RetryLimit {
 }
 
 impl RetryLimit {
-    /// Whether the attempt `claim` holds is the last one. The claim's time is
-    /// the record's `updated_at`, so both times are the database's.
-    pub(crate) fn passed_by(&self, claim: &StageRecord) -> bool {
+    /// Whether the attempt `claim` holds, which took `ran`, is the last one.
+    /// The time is counted to the end of the attempt, as `gnomon.claim_stage`
+    /// counts it. The claim's time is the record's `updated_at`, so the time
+    /// before the attempt is the database's.
+    pub(crate) fn passed_by(&self, claim: &StageRecord, ran: Duration) -> bool {
         let queued = claim.updated_at.duration_since(claim.created_at);
-        claim.attempts >= self.attempts
-            && u128::try_from(queued.as_nanos()).unwrap_or(0) >= self.span.as_nanos()
+        let queued = u128::try_from(queued.as_nanos()).unwrap_or(0) + ran.as_nanos();
+        claim.attempts >= self.attempts && queued >= self.span.as_nanos()
     }
 }
 

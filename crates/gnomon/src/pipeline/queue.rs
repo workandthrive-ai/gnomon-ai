@@ -393,6 +393,7 @@ impl Pipeline {
         stop: &Stop,
     ) -> Result<Ran, PipelineError> {
         let metered = usage::Metered::new(&self.models);
+        let began = Instant::now();
         let run = deadline::within(
             self.timing.stage_deadline,
             self.run_stage(caller, tenant, claim.episode, &claim, &metered, &[]),
@@ -406,7 +407,8 @@ impl Pipeline {
             Some(Err(failure)) => failure,
             None => graph::Failure::Deadline,
         };
-        let after = self.queue.backoff(claim.attempts);
+        let last = self.timing.retry_limit().passed_by(&claim, began.elapsed());
+        let after = (!last).then(|| self.queue.backoff(claim.attempts));
         Ok(
             match self
                 .record_failure(caller, tenant, &claim, failure, &metered, after)

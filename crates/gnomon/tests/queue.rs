@@ -1797,6 +1797,54 @@ async fn a_retry_set_before_the_24_hours_passed_runs_when_it_falls_due_after_the
     );
 }
 
+/// The 24 hours are counted to the end of an attempt. A last attempt that
+/// starts before they pass and fails after them has no other to wait for, so
+/// it fails for good and holds back no later Episode of its Scope.
+#[tokio::test]
+async fn a_last_attempt_that_outlasts_the_24_hours_fails_for_good_at_its_end() {
+    const LEFT: Duration = Duration::from_secs(5);
+    let w = World::new().await;
+    let model = Script::new(|r| {
+        let reply = canned(r);
+        let slow = about(r, "morning");
+        Box::pin(async move {
+            if slow {
+                tokio::time::sleep(LEFT).await;
+                return Err(rate_limited());
+            }
+            Ok(reply)
+        })
+    });
+    let queue = QueueSettings {
+        retry_backoff: HOUR,
+        ..settings()
+    };
+    let p = pipeline(&model, two_attempts(), queue);
+    let morning = queue_episode(&w, &p, MORNING).await;
+    let evening = queue_episode(&w, &p, EVENING).await;
+    die_on(&w, 2).await;
+    pass(&w, DAY - LEFT).await;
+    // However long the test took to get here, the morning has `LEFT` left.
+    w.db.admin()
+        .await
+        .execute(
+            "update gnomon.stage_record set created_at = now() - $2 * interval '1 second'
+             where episode_id = $1::text::uuid",
+            &[&morning.0.to_string(), &(DAY - LEFT).as_secs_f64()],
+        )
+        .await
+        .unwrap();
+
+    let report = p.run_queue(&w.caller(), w.tenant, LONG, 10).await.unwrap();
+
+    let record = w.stage_records_of(SCOPE, morning).await.remove(0);
+    assert_eq!((record.status, record.attempts), (StageStatus::Failed, 3));
+    assert_eq!(record.last_error.unwrap().code, "model.status");
+    assert_eq!((report.failed, report.retried), (1, 0), "{report:?}");
+    let records = w.stage_records_of(SCOPE, evening).await;
+    assert!(records.iter().all(|r| r.status == StageStatus::Succeeded));
+}
+
 /// A stage that is waiting for a retry and is past the limit, as when the
 /// limit was lowered since, keeps the error of its last attempt. A waiting
 /// call that claims it runs nothing.
