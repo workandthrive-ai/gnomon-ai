@@ -22,8 +22,8 @@
   kinds: the eraser's, which check the Tenant alone, the search index trigger's on the BM25
   counts of its own transaction, and the scheduler's two, which read every row of the stage records
   and the `maintain` requests. Every gnomon function sets a search path that starts with
-  `pg_catalog` and ends with `pg_temp`. `gnomon.search`, `search_episodes`, `search_full_text`,
-  `search_vector` and `resolve_full_text` set `jit = off` as well (#122, and #86 for `search_vector`), and the catalog
+  `pg_catalog` and ends with `pg_temp`. `gnomon.search`, `search_episodes`,
+  `search_episodes_full_text`, `search_episodes_vector`, `search_full_text`, `search_vector` and `resolve_full_text` set `jit = off` as well (#122, and #86 for `search_vector`), and the catalog
   test fails if one of them does not. Temporary domains a caller names like built-in types run
   nothing of the caller's as `gnomon_definer`, `gnomon_writer` or `gnomon_eraser`, through Kind
   registration, the merge-rule setter, recording an Episode, creating and writing a Node, which

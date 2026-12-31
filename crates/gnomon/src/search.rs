@@ -1,7 +1,7 @@
 //! Search (ADR-0010).
 //!
-//! [`Caller::search`](crate::Caller::search) is the one Search call a
-//! consumer runs. It returns [`SearchResults`]: one list of Versions,
+//! [`Caller::search`](crate::Caller::search) is the Store's one Search call.
+//! It returns [`SearchResults`]: one list of Versions,
 //! Summaries and Communities, and one of Episodes (ADR-0035). For the first
 //! it fuses the vector, full-text and neighbourhood branches by reciprocal
 //! rank fusion, then

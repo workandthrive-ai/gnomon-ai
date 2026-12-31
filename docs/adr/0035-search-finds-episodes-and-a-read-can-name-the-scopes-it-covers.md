@@ -45,8 +45,8 @@ This answers what the record left open: a caller of `search` that sent no embedd
 
 - With an embedder, `search` embeds the query text when the caller sends no embedding, with the query input type, on every Surface and binding. The Store still makes no model call. In the Rust crate `Pipeline::search` embeds and then calls the Store, and `Caller::search` does not.
 - So such a caller now gets vector matches for Versions, Summaries and Communities too, and not for Episodes alone. Their `results` are ranked differently from before.
-- It makes one attempt. When that fails the Search is by text alone, and the response says `embedded: false`, as `context` does.
+- It makes one attempt. When that fails, or the reply is not one vector the Store can search by (of its embedding dimension, finite and not all zeros), the Search is by text alone, and the response says `embedded: false`, as `context` does.
 - It makes no call for a text that is empty or only white space, or for a vector weight of 0.
 - The Tenant is checked before the call, in a transaction that ends before it.
-- A binding's `deadline_ms` drops the whole call, the embedding with it, and it fails with `unavailable`, as `context` does. So an embedder that hangs gets no fallback within a deadline. Without one, a built-in embedder ends its attempt after `models.request_timeout_seconds`, 120 by default, and the Search goes on by text. Giving the embedder a share of the time left was considered and not taken.
+- A binding's `deadline_ms` drops the whole call, the embedding with it, and it fails with `unavailable`, as `context` does. So an embedder that hangs gets no fallback within a deadline. Without one, a built-in embedder ends its attempt after `models.request_timeout_seconds`, 120 by default, and the Search goes on by text. The server applies `server.request_deadline_seconds`, 60 by default, to `search` as to `context`, with the same result as a `deadline_ms`, so with both defaults a hung embedder gets no fallback there. Giving the embedder a share of the time left was considered and not taken.
 - An Episode hit gains `vector`, the cosine distance of its nearest Passage and its rank.

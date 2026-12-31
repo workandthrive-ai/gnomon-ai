@@ -341,9 +341,9 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 
 ### The query's embedding
 
-With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries, Communities and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
+With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries, Communities and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, or its reply is not one vector of the Store's embedding dimension, finite and not all zeros, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
 
-A call with no [deadline](#a-deadline-on-a-call) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
+A call with no [deadline](#a-deadline-on-a-call) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. Over HTTP and MCP the server's `server.request_deadline_seconds`, 60 by default, ends the whole call before that, with `unavailable` and no search by text. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
 
 In the Rust crate, `Pipeline::search` does this. `Caller::search` searches with what it is given and makes no model call.
 

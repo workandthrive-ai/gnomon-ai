@@ -1445,18 +1445,22 @@ impl Caller<'_> {
     /// Each result reports where each branch and signal ranked it.
     ///
     /// An Episode is found by the words of its content and of its Speaker's
-    /// name, as soon as the call that recorded it returns (ADR-0035,
-    /// ADR-0061). It comes back once, with the Passage of it that BM25 scores
-    /// highest, the first of those that tie, and where that Passage starts.
+    /// name, as soon as the call that recorded it returns, and, when the
+    /// query carries an embedding, by the vectors of its Passages, once they
+    /// are stored (ADR-0035, ADR-0061). It comes back once, with one Passage
+    /// and where that starts: the one that BM25 scores highest or the one
+    /// nearest the embedding, from the branch that ranks the Episode better,
+    /// and the full text's when both rank it the same.
     /// Episodes have BM25 counts of their own, so they change no other
     /// result's ranking, and the same bound on common words. Only the
     /// known-at instant applies to an Episode, which has no Valid time: one
     /// recorded after it, or retracted by it, is left out. The request's
     /// [`conversation`](SearchRequest::conversation) keeps one Conversation's
-    /// Episodes, or leaves them out. An Episode's score is the full-text
-    /// weight over 60 plus its rank, and equal BM25 scores go to the newer
-    /// Episode: the later Reference time, then the later Recorded time. No
-    /// graph signal, embedding or seed reorders or adds an Episode.
+    /// Episodes, or leaves them out. An Episode's score is the vector
+    /// weight over 60 plus its vector rank, plus the full-text weight over 60
+    /// plus its full-text rank. Equal scores, in a branch and fused, go to the
+    /// newer Episode: the later Reference time, then the later Recorded time.
+    /// No graph signal or seed reorders or adds an Episode.
     ///
     /// A `limit` below 1, an `episode_limit` below 0, a depth other than 1 or
     /// 2, a weight below 0 or not finite, or an embedding that [`store_embedding`](Self::store_embedding)
