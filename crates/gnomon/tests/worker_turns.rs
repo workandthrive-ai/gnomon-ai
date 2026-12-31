@@ -67,6 +67,10 @@ impl Queue {
         let db = TestDb::migrated().await;
         db.switch_to_multi_tenant().await;
         db.note_claims().await;
+        Queue::on(db).await
+    }
+
+    async fn on(db: TestDb) -> Queue {
         let store = db.store().await;
         let model = Arc::new(Model::default());
         let pipeline = Pipeline::new(
@@ -611,4 +615,123 @@ async fn a_pair_whose_claim_fails_does_not_stop_the_call() {
     assert_eq!((report.succeeded, report.errors), (2, 1));
     assert_eq!(report.stopped, QueueStop::Empty);
     assert!(report.work_left);
+}
+
+/// The Scopes with a finished `maintain` run, and their Tenant.
+async fn maintained(q: &Queue) -> Vec<(TenantId, String)> {
+    q.db.admin()
+        .await
+        .query(
+            "select tenant_id::text, scope from gnomon.maintain_request
+             where last_run_at is not null order by 1, 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let tenant = TenantId(row.get::<_, String>(0).parse().unwrap());
+            (tenant, row.get(1))
+        })
+        .collect()
+}
+
+/// Runs one slot of a worker restricted by `only` for a few polls.
+async fn poll(q: &Queue, only: WorkerConfig) -> WorkerReport {
+    let (turns, slot, stop) = (Turns::new(only), Slot::default(), Stop::new());
+    let settings = WorkerSettings {
+        poll_interval: Duration::from_millis(50),
+        ..WorkerSettings::default()
+    };
+    let stopping = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        stop.stop();
+    };
+    let working = q
+        .pipeline
+        .work_due(&q.store, &turns, &slot, &settings, &stop);
+    tokio::join!(working, stopping).0
+}
+
+/// The Scopes a worker or a call is restricted to.
+fn listed(tenant: Option<TenantId>, scopes: &[&str]) -> WorkerConfig {
+    WorkerConfig {
+        tenant: tenant.map(|t| t.0),
+        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        ..WorkerConfig::default()
+    }
+}
+
+const HOURLY: QueueSettings = QueueSettings {
+    retry_backoff: Duration::from_secs(5),
+    retry_backoff_max: Duration::from_secs(3600),
+    deadline_grace: Duration::from_secs(30),
+    maintain_lease: Duration::from_secs(3600),
+    maintain_every: Some(Duration::from_secs(3600)),
+};
+
+/// A listed Scope is on the `maintain` schedule whether or not it has due
+/// work, and each is run once in the interval.
+#[tokio::test]
+async fn the_worker_schedules_maintain_for_a_listed_scope_with_no_due_work() {
+    let mut q = Queue::new().await;
+    q.pipeline = q.pipeline.with_queue(HOURLY);
+    let tenant = support::tenant();
+
+    let report = poll(&q, listed(Some(tenant), &["support", "sales"])).await;
+
+    assert_eq!((report.maintained, report.errors), (2, 0));
+    let expected = ["sales", "support"].map(|s| (tenant, s.to_owned()));
+    assert_eq!(maintained(&q).await, expected);
+}
+
+/// A list with no Tenant names the default Tenant of a single-tenant
+/// deployment.
+#[tokio::test]
+async fn a_list_with_no_tenant_is_scheduled_in_the_default_tenant() {
+    let db = TestDb::migrated().await;
+    let mut q = Queue::on(db).await;
+    q.pipeline = q.pipeline.with_queue(HOURLY);
+    let caller = q.store.as_worker(None, Scope::new("support"), None);
+    let default = caller.transaction(None).await.unwrap().tenant();
+
+    let report = poll(&q, listed(None, &["support"])).await;
+
+    assert_eq!((report.maintained, report.errors), (1, 0));
+    assert_eq!(maintained(&q).await, [(default, "support".to_owned())]);
+}
+
+/// In a multi-tenant deployment a list with no Tenant names no pair, so the
+/// worker schedules nothing and still runs what is due.
+#[tokio::test]
+async fn a_list_with_no_tenant_schedules_nothing_across_tenants() {
+    let mut q = Queue::new().await;
+    q.pipeline = q.pipeline.with_queue(HOURLY);
+
+    let report = poll(&q, listed(None, &["support"])).await;
+
+    assert_eq!(report, WorkerReport::default());
+    assert_eq!(maintained(&q).await, []);
+}
+
+#[tokio::test]
+async fn one_call_schedules_maintain_for_the_listed_scopes_and_says_when_some_are_left() {
+    let mut q = Queue::new().await;
+    q.pipeline = q.pipeline.with_queue(HOURLY);
+    let tenant = support::tenant();
+    let turns = Turns::new(listed(Some(tenant), &["support", "sales"]));
+    let minute = Duration::from_secs(60);
+
+    let first = q.run_due(&turns, None, minute, 1).await;
+    assert_eq!(
+        (first.maintained, first.stopped),
+        (1, QueueStop::StageLimit)
+    );
+    assert!(first.work_left, "the other Scope was not scheduled");
+
+    let second = q.run_due(&turns, None, minute, 100).await;
+    assert_eq!((second.maintained, second.stopped), (1, QueueStop::Empty));
+    assert!(!second.work_left);
+    let expected = ["sales", "support"].map(|s| (tenant, s.to_owned()));
+    assert_eq!(maintained(&q).await, expected);
 }

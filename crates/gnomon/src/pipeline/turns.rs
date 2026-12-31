@@ -13,6 +13,10 @@
 //! another claim holds its Scope's queue lock or an Erasure holds the Scope,
 //! or because its work is done, is not handed out again until the next read.
 //!
+//! With [`QueueSettings::maintain_every`](super::QueueSettings) set, each read
+//! also gives a turn to every Scope that the [`WorkerConfig`] lists, due or
+//! not, because working a pair is what puts its Scope on the schedule.
+//!
 //! [`Pipeline::run_due`] is the same turn as one bounded call (#429), for an
 //! application with no server: it reads the pairs, runs them one stage at a
 //! time until its deadline, its stage limit or the last of them, and returns.
@@ -130,6 +134,34 @@ impl Turns {
         Ok(pairs)
     }
 
+    /// The pairs that `only` lists by name, due or not: its Scopes in its
+    /// Tenant, or in the default Tenant of a single-tenant deployment. With no
+    /// Tenant in a multi-tenant deployment the list names no pair. A read that
+    /// takes longer than `limit` fails.
+    async fn listed(&self, store: &Store, limit: Duration) -> Result<Vec<DuePair>, Error> {
+        if self.only.scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tenant = match self.only.tenant {
+            Some(tenant) => Some(TenantId(tenant)),
+            None => at_most(limit, store.default_tenant())
+                .await
+                .unwrap_or_else(|| {
+                    Err(Error::Unavailable {
+                        reason: UnavailableReason::Lost,
+                        source: "the read of the default Tenant did not answer".into(),
+                    })
+                })?,
+        };
+        let pairs = tenant.into_iter().flat_map(|tenant| {
+            self.only.scopes.iter().map(move |scope| DuePair {
+                tenant,
+                scope: Scope::new(scope),
+            })
+        });
+        Ok(pairs.collect())
+    }
+
     /// The next pair in turn of `due`, a list one bounded call holds. A call
     /// for one `tenant` leaves the turn between the Tenants where it is, so
     /// it takes no other Tenant's turn away.
@@ -144,12 +176,20 @@ impl Turns {
     /// The next pair in turn, reading the pairs again first when the last
     /// read is `every` old. A read that fails, or takes longer than
     /// [`READ_LIMIT`], counts as a read, so the slots do not retry it sooner.
-    async fn next(&self, store: &Store, every: Duration) -> Result<Next, Error> {
+    /// With `scheduled`, the listed Scopes get a turn after each read too.
+    async fn next(&self, store: &Store, every: Duration, scheduled: bool) -> Result<Next, Error> {
         let mut state = self.state.lock().await;
         if state.read.is_none_or(|read| read.elapsed() >= every) {
             let pairs = self.read(store, READ_LIMIT).await;
             state.read = Some(Instant::now());
             state.replace(pairs?);
+            if scheduled {
+                let listed = self.listed(store, READ_LIMIT).await;
+                state.read = Some(Instant::now());
+                for pair in listed? {
+                    state.insert(&pair);
+                }
+            }
         }
         Ok(match state.take() {
             Some(pair) => Next::Run(pair),
@@ -271,8 +311,9 @@ pub struct DueReport {
     /// Whether work remains: a pair still had due work when the call
     /// returned, or the call abandoned a stage or could not write its end, so
     /// it is due again when its lease ends. It is true too when the call could
-    /// not find out, as when its deadline passed. A stage waiting for a retry
-    /// is not due, and is not counted.
+    /// not find out, as when its deadline passed, or when its stage limit left
+    /// a listed Scope that it had yet to schedule `maintain` for. A stage
+    /// waiting for a retry is not due, and is not counted.
     pub work_left: bool,
     /// Why the call returned.
     pub stopped: QueueStop,
@@ -309,8 +350,10 @@ impl Pipeline {
     /// database does not answer.
     ///
     /// With [`QueueSettings::maintain_every`](super::QueueSettings) set, a
-    /// Scope is scheduled when the call works it, so one that never had due
-    /// work is not.
+    /// Scope is scheduled when the call works it. The Scopes that `turns`
+    /// lists are worked whether or not they have due work, in the Tenant it
+    /// names or the default Tenant of a single-tenant deployment. Any other
+    /// Scope that never had due work is not scheduled.
     ///
     /// The call fails only when the pairs cannot be read at its start.
     ///
@@ -332,6 +375,16 @@ impl Pipeline {
                 .into_iter()
                 .filter(wanted),
         );
+        // The listed Scopes that this call has yet to put on the schedule.
+        let mut unscheduled = Due::default();
+        if self.queue.maintain_every.is_some() {
+            let left = ends.saturating_duration_since(Instant::now());
+            let listed = turns.listed(store, left.min(READ_LIMIT)).await?;
+            for pair in listed.iter().filter(|pair| wanted(pair)) {
+                due.insert(pair);
+                unscheduled.insert(pair);
+            }
+        }
         let mut report = DueReport {
             stages: 0,
             succeeded: 0,
@@ -356,6 +409,7 @@ impl Pipeline {
             let Some(pair) = turns.turn_of(&due, tenant).await else {
                 break;
             };
+            unscheduled.remove(&pair);
             let caller = store.as_worker(pair.tenant, pair.scope.clone(), None);
             // A stage has a limit of its own. This one also bounds the claim
             // before it and the write of its end.
@@ -391,6 +445,7 @@ impl Pipeline {
         // to read.
         report.work_left = report.abandoned > 0
             || report.errors > 0
+            || !unscheduled.0.is_empty()
             || left.is_zero()
             || match turns.read(store, left.min(READ_LIMIT)).await {
                 Ok(pairs) => pairs.iter().any(wanted),
@@ -415,8 +470,10 @@ impl Pipeline {
     /// is set gets the grace period.
     ///
     /// With [`QueueSettings::maintain_every`](super::QueueSettings) set, a
-    /// Scope is scheduled when the slot works it, so one that never had due
-    /// work is not.
+    /// Scope is scheduled when a slot works it. The Scopes that `turns` lists
+    /// are worked after every read of the pairs, whether or not they have due
+    /// work, in the Tenant it names or the default Tenant of a single-tenant
+    /// deployment. Any other Scope that never had due work is not scheduled.
     ///
     /// It starts no task. The caller runs each slot on one (ADR-0016).
     pub async fn work_due(
@@ -428,8 +485,10 @@ impl Pipeline {
         stop: &Stop,
     ) -> WorkerReport {
         let mut total = WorkerReport::default();
+        let scheduled = self.queue.maintain_every.is_some();
         while !stop.is_stopped() {
-            let wait = match turns.next(store, settings.poll_interval).await {
+            let next = turns.next(store, settings.poll_interval, scheduled);
+            let wait = match next.await {
                 Ok(Next::Run(pair)) => {
                     slot.set(Some(pair.scope.clone()));
                     let caller = store.as_worker(pair.tenant, pair.scope.clone(), None);

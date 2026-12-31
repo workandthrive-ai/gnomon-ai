@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
+use tokio_postgres::Row;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
@@ -22,7 +23,8 @@ use crate::connect::{ConnectOptions, Limits};
 use crate::migrations::{ACCEPTED_SCHEMA_VERSIONS, EmbeddingDimension, SCHEMA_VERSION};
 use crate::transaction::RetryLimit;
 use crate::transaction::{
-    CLAIMS, Conn, DUE_PAIRS, SCHEMA_CHECK, Transaction, call_tenant, due_pair, ledger_and_dimension,
+    CLAIMS, Conn, DEFAULT_TENANT, DUE_PAIRS, SCHEMA_CHECK, Transaction, call_tenant,
+    default_tenant, due_pair, ledger_and_dimension,
 };
 use crate::{
     AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, DuePair,
@@ -148,14 +150,27 @@ impl Store {
         child_span::within(span, self.read_due_pairs(), child_span::of_store).await
     }
 
-    /// Runs [`due_pairs`](Self::due_pairs) in a transaction of its own. A
-    /// connection that turns out to be dead is closed, and the read runs once
-    /// more on another.
+    /// Runs [`due_pairs`](Self::due_pairs) in a transaction of its own.
     async fn read_due_pairs(&self) -> Result<Vec<DuePair>, Error> {
+        let rows = self.read_as_worker(DUE_PAIRS).await?;
+        rows.iter().map(due_pair).collect()
+    }
+
+    /// The default Tenant of a single-tenant deployment, and `None` in a
+    /// multi-tenant one. It opens no span.
+    pub(crate) async fn default_tenant(&self) -> Result<Option<TenantId>, Error> {
+        let rows = self.read_as_worker(DEFAULT_TENANT).await?;
+        default_tenant(&rows)
+    }
+
+    /// Runs `sql`, which reads and takes no parameter, as `gnomon_worker` with
+    /// no claims, in a transaction of its own. A connection that turns out to
+    /// be dead is closed, and the read runs once more on another.
+    async fn read_as_worker(&self, sql: &str) -> Result<Vec<Row>, Error> {
         let mut replaced = false;
         loop {
             let mut conn = self.connection().await?;
-            match self.due_pairs_on(&mut conn).await {
+            match self.read_as_worker_on(&mut conn, sql).await {
                 // Dropping `conn` closes it, since its transaction is open.
                 Err(e) if e.is_lost_connection() && !replaced => replaced = true,
                 Err(e) => {
@@ -164,17 +179,17 @@ impl Store {
                     }
                     return Err(e);
                 }
-                Ok(pairs) => return Ok(pairs),
+                Ok(rows) => return Ok(rows),
             }
         }
     }
 
-    async fn due_pairs_on(&self, conn: &mut Conn) -> Result<Vec<DuePair>, Error> {
+    async fn read_as_worker_on(&self, conn: &mut Conn, sql: &str) -> Result<Vec<Row>, Error> {
         self.check_once(conn).await?;
         conn.begin(CallerRole::Worker.name()).await?;
-        let rows = conn.query(DUE_PAIRS, &[]).await?;
+        let rows = conn.query(sql, &[]).await?;
         conn.commit().await?;
-        rows.iter().map(due_pair).collect()
+        Ok(rows)
     }
 
     /// Acts as an end user. `claims` are the user's verified JWT claims; they

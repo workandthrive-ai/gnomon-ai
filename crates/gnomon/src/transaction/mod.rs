@@ -616,6 +616,16 @@ impl Transaction {
     }
 }
 
+/// The statement that reads the default Tenant.
+pub(crate) const DEFAULT_TENANT: &str = "select gnomon.default_tenant()";
+
+/// The default Tenant from the rows of [`DEFAULT_TENANT`], or `None` in a
+/// multi-tenant deployment.
+pub(crate) fn default_tenant(rows: &[Row]) -> Result<Option<TenantId>, Error> {
+    let default: Option<uuid::Uuid> = columns::scalar(rows, "gnomon.default_tenant")?;
+    Ok(default.map(TenantId))
+}
+
 /// Which Tenant's model slots work takes.
 impl Transaction {
     /// The Tenant to run this transaction's model calls
@@ -624,9 +634,8 @@ impl Transaction {
     /// Tenant's share (#300).
     pub(crate) async fn share_tenant(&mut self) -> Result<Option<TenantId>, Error> {
         let call = self.call();
-        let rows = self.query("select gnomon.default_tenant()", &[]).await?;
-        let default: Option<uuid::Uuid> = columns::scalar(&rows, "gnomon.default_tenant")?;
-        let share = (default != Some(self.tenant.0)).then_some(self.tenant);
+        let rows = self.query(DEFAULT_TENANT, &[]).await?;
+        let share = (default_tenant(&rows)? != Some(self.tenant)).then_some(self.tenant);
         self.done(call, share)
     }
 }

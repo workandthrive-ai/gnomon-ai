@@ -62,8 +62,10 @@ pub struct QueueSettings {
     /// How long a `maintain` run's lease lasts, and the longest it runs.
     pub maintain_lease: Duration,
     /// When set, each Scope the worker may write is due for `maintain` this
-    /// long after its last run, and at once if it never ran. An Erasure asks
-    /// for a run whether this is set or not.
+    /// long after its last run, and at once if it never ran.
+    /// [`Pipeline::work_due`] and [`Pipeline::run_due`] schedule the Scopes
+    /// their configuration lists, and any other Scope only when they work it.
+    /// An Erasure asks for a run whether this is set or not.
     pub maintain_every: Option<Duration>,
 }
 

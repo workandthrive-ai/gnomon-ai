@@ -54,7 +54,7 @@ The function is `gnomon.due_pairs()`, and `Store::due_pairs` calls it. Beside th
 
 ## Turns between Tenants
 
-The worker asks for the due pairs and hands its free slots to Tenants in turn, and within a Tenant to its Scopes in turn. A slot runs one stage or one `maintain` run of one pair and is then free again. The position in the turn is held in the worker's memory. A configured Tenant and Scope list filters the pairs.
+The worker asks for the due pairs and hands its free slots to Tenants in turn, and within a Tenant to its Scopes in turn. A slot runs one stage or one `maintain` run of one pair and is then free again. The position in the turn is held in the worker's memory. A configured Tenant and Scope list filters the pairs. When the Rust setting `QueueSettings::maintain_every` puts `maintain` on a schedule, each Scope of that list gets a turn after every read of the pairs, due or not, because a turn is what schedules it. A list with no Tenant means the default Tenant of a single-tenant deployment here, and in a multi-tenant one it schedules nothing.
 
 ## Considered options
 
