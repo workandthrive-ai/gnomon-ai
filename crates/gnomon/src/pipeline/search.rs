@@ -26,7 +26,8 @@ impl Pipeline {
     ///
     /// It makes no call for a text that is empty or only white space, or for a
     /// vector weight of 0. It makes one attempt, and searches by text alone
-    /// when that fails. The Tenant is checked before the call, in a
+    /// when that fails or its vector is not one the Store can search by, such
+    /// as one of another length than the embedding dimension. The Tenant is checked before the call, in a
     /// transaction of its own that ends before it, so no connection is held
     /// during the call.
     ///
@@ -46,7 +47,7 @@ impl Pipeline {
             let mut probe = caller.transaction(tenant).await?;
             let share = probe.share_tenant().await;
             probe.rollback().await?;
-            self.embed_query(share?, request.text).await
+            self.embed_query(caller, share?, request.text).await?
         } else {
             None
         };
@@ -60,14 +61,19 @@ impl Pipeline {
     }
 
     /// The vector of `query`, from one attempt on the embedder, or `None`
-    /// with no embedder or when the attempt fails. `tenant` is the one the
-    /// call is charged to.
+    /// with no embedder, when the attempt fails, and when it does not answer
+    /// with one vector that `caller`'s Store can search by. `tenant` is the
+    /// one the call is charged to.
     pub(super) async fn embed_query(
         &self,
+        caller: &Caller<'_>,
         tenant: Option<TenantId>,
         query: &str,
-    ) -> Option<Vec<f32>> {
-        let embedder = self.embedder.as_ref()?;
+    ) -> Result<Option<Vec<f32>>, Error> {
+        let Some(embedder) = self.embedder.as_ref() else {
+            return Ok(None);
+        };
+        let dimension = usize::from(caller.embedding_dimension().await?.get());
         let texts = [query.to_owned()];
         // The call itself runs inside `for_tenant`, so an embedder that reads
         // the Tenant before its future starts sees it.
@@ -79,13 +85,23 @@ impl Pipeline {
         let span = child_span!(target: "gnomon::pipeline", "pipeline.embed_query");
         let step = for_tenant(tenant, embed);
         let done = child_span::within(span, step, |done| match done {
-            Ok(done) if done.vectors.len() == 1 => "ok".into(),
+            Ok(done) if the_one_vector(&done.vectors, dimension).is_some() => "ok".into(),
             Ok(_) => "embedder.unexpected_response".into(),
             Err(error) => error.outcome().into(),
         });
-        match done.await {
-            Ok(mut done) if done.vectors.len() == 1 => done.vectors.pop(),
-            _ => None,
-        }
+        let vectors = done.await.map(|done| done.vectors).unwrap_or_default();
+        Ok(the_one_vector(&vectors, dimension).map(<[f32]>::to_vec))
     }
+}
+
+/// The vector of a reply that holds one alone, of the Store's `dimension`,
+/// finite and not of length zero, as `gnomon.embedding_vector` requires. The
+/// Store would refuse any other, and fail the Search of a caller who sent
+/// none.
+fn the_one_vector(vectors: &[Vec<f32>], dimension: usize) -> Option<&[f32]> {
+    let [vector] = vectors else { return None };
+    let usable = vector.len() == dimension
+        && vector.iter().all(|x| x.is_finite())
+        && vector.iter().any(|x| *x != 0.0);
+    usable.then_some(vector.as_slice())
 }

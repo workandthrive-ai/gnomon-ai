@@ -30,11 +30,12 @@ impl ModelClient for NoChat {
 }
 
 /// An embedder that gives every text the vector `toward(0.0)`, keeps each
-/// call, and fails while `down` is set.
+/// call, and fails while `down` is set. With `vector` set, it gives that one.
 #[derive(Default)]
 struct Script {
     calls: Mutex<Vec<(Vec<String>, InputKind)>>,
     down: AtomicBool,
+    vector: Option<Vec<f32>>,
 }
 
 impl Script {
@@ -59,8 +60,9 @@ impl Embedder for Script {
                 let reason = "no answer".to_owned();
                 return Err(EmbedError::Timeout { reason });
             }
+            let vector = self.vector.clone().unwrap_or_else(|| toward(0.0));
             Ok(Embedded {
-                vectors: texts.iter().map(|_| toward(0.0)).collect(),
+                vectors: vec![vector; texts.len()],
                 usage: None,
             })
         })
@@ -154,6 +156,79 @@ async fn search_falls_back_to_text_alone_when_the_embedder_fails() {
     assert!(!found.embedded);
     // One attempt: a Search does not retry.
     assert_eq!(embedder.calls().len(), 1);
+}
+
+/// Vectors the Store refuses: of another length than its embedding dimension,
+/// holding a number that is not finite, and of length zero.
+fn unusable_vectors() -> [Vec<f32>; 5] {
+    let holding = |x: f32| {
+        let mut v = toward(0.0);
+        v[2] = x;
+        v
+    };
+    [
+        vec![1.0; 3],
+        vec![1.0; DIM + 1],
+        holding(f32::NAN),
+        holding(f32::NEG_INFINITY),
+        vec![0.0; DIM],
+    ]
+}
+
+#[tokio::test]
+async fn search_falls_back_to_text_alone_when_the_embedder_returns_an_unusable_vector() {
+    let w = World::new().await;
+    said(&w, "My car needs new tyres.", &toward(10.0)).await;
+    let by_words = said(&w, "The automobile is red.", &toward(80.0)).await;
+
+    for (case, vector) in unusable_vectors().into_iter().enumerate() {
+        let embedder = Arc::new(Script {
+            vector: Some(vector),
+            ..Script::default()
+        });
+
+        let found = search(&w, &pipeline(&embedder), json!({ "text": "automobile" })).await;
+
+        assert_eq!(episodes(&found), [by_words.0], "vector {case}");
+        assert!(found.episodes[0].vector.is_none(), "vector {case}");
+        assert!(!found.embedded, "vector {case}");
+        assert_eq!(embedder.calls().len(), 1, "vector {case}");
+    }
+}
+
+#[tokio::test]
+async fn context_goes_on_without_an_unusable_vector_too() {
+    let w = World::new().await;
+    for (case, vector) in unusable_vectors().into_iter().enumerate() {
+        let embedder = Arc::new(Script {
+            vector: Some(vector),
+            ..Script::default()
+        });
+        let request = serde_json::from_value(json!({
+            "tenant": w.tenant.0, "query": "automobile"
+        }))
+        .unwrap();
+
+        let context = api::context(&pipeline(&embedder), &w.caller(), &request)
+            .await
+            .unwrap();
+
+        assert!(!context.embedded, "vector {case}");
+    }
+}
+
+#[tokio::test]
+async fn a_callers_own_embedding_of_another_length_is_still_refused() {
+    let w = World::new().await;
+    let embedder = Arc::new(Script::default());
+    let request = request(&w, json!({ "text": "automobile", "embedding": [1.0, 0.0] }));
+
+    let refused = api::search(&pipeline(&embedder), &w.caller(), &request)
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code(), ErrorCode::Database, "{refused}");
+    assert_eq!(embedder.calls(), []);
 }
 
 #[tokio::test]

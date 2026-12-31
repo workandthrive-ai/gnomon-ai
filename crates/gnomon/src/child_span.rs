@@ -35,8 +35,9 @@
 //! - `pipeline.embed_query` and `pipeline.rerank`, its two model steps, each
 //!   the parent of the span of its attempt. A step that failed leaves Context
 //!   to go on without it, and has the outcome its attempt has, or
-//!   `embedder.unexpected_response` for a reply without the one vector. A
-//!   `search` that embeds its query has `pipeline.embed_query` too;
+//!   `embedder.unexpected_response` for a reply that is not one vector the
+//!   Store can search by. A `search` that embeds its query has
+//!   `pipeline.embed_query` too;
 //! - `pipeline.maintain`, a `maintain` run.
 
 use std::borrow::Cow;

@@ -136,7 +136,8 @@ pub struct Context {
     /// by Kind, and keeps rank order within each group.
     pub text: String,
     /// Whether the query was embedded. When it is not, because there is no
-    /// embedder or its call failed, Search used the text alone.
+    /// embedder, its call failed or its vector is not one the Store can
+    /// search by, Search used the text alone.
     pub embedded: bool,
     /// Whether the reranker ordered the rows. When it did not, because there
     /// is none, its call failed, or fewer than two candidates were found, the
@@ -647,7 +648,7 @@ impl Pipeline {
             probe.rollback().await?;
             share = read?;
         }
-        let embedding = self.embed_query(share, &request.query).await;
+        let embedding = self.embed_query(caller, share, &request.query).await?;
         let embedded = embedding.is_some();
 
         let g = Gather {

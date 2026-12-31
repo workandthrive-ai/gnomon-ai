@@ -369,6 +369,12 @@ macro_rules! single {
 }
 
 impl Caller<'_> {
+    /// The embedding dimension of this caller's Store, as
+    /// [`Store::embedding_dimension`].
+    pub(crate) async fn embedding_dimension(&self) -> Result<EmbeddingDimension, Error> {
+        self.store.embedding_dimension().await
+    }
+
     /// The same caller, whose Operation calls name `surface` on their spans
     /// (ADR-0051). A server or a binding says which Surface it is.
     #[must_use]
