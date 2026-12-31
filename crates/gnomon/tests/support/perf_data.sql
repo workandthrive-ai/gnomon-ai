@@ -294,6 +294,59 @@ on conflict (tenant_id, scope, text_hash) do nothing
 update gnomon.search_text st set q = null
 where st.tenant_id = $1 and st.id = any($2)
 -- @@
+-- episodes only
+-- The Episodes (#684), of words of the same vocabulary, recorded over the
+-- same 600 days as the Node Versions. One in ten says `noted` and nothing
+-- else, one in fifty has 400 words, which is two Passages, and the others 5
+-- to 79.
+select setseed(0.684);
+create unlogged table perf.episode as
+  with e as (
+    select i,
+           case when i % 10 = 0 then 0
+                when i % 50 = 1 then 400
+                else 5 + floor(random() * 75)::int end as n,
+           timestamptz '2024-01-01 00:00:00+00' + floor(random() * 600) * interval '1 day' as at
+    from generate_series(1, {{episodes}}) i)
+  select e.i, e.at,
+         coalesce((select string_agg(perf.word(random()), ' ')
+                   from generate_series(1, e.n) g(k)), 'noted') as content
+  from e;
+alter table perf.episode add primary key (i);
+-- @@
+-- episodes only
+-- Inserted with triggers on, so the Store writes the Passages, their words
+-- and their counts. The short Episodes that say the same have no Speaker, so
+-- they tie. Ten Episodes spread over the data are in one small Conversation,
+-- and the others in Conversations of twenty.
+-- @@episodes@@
+-- per batch
+insert into gnomon.episode (tenant_id, scope, id, content, reference_time, recorded_at, speaker,
+                            conversation)
+select '{{tenant}}', '{{scope}}', md5('perf episode ' || i)::uuid, content, at, at,
+       case when i % 10 <> 0 then 's' || (i % 200) end,
+       case when i % ({{episodes}} / 10) = 3 then 'perf small' else 'perf ' || (i / 20) end
+from perf.episode
+where i > $1 and i <= $1 + $2
+order by i
+-- @@
+-- episodes only
+-- One Episode in fifty is retracted, a day after it was recorded.
+begin;
+set local session_replication_role = replica;
+insert into gnomon.episode_retraction (tenant_id, scope, episode_id, recorded_at)
+  select '{{tenant}}', '{{scope}}', md5('perf episode ' || i)::uuid, at + interval '1 day'
+  from perf.episode where i % 50 = 7;
+commit;
+drop table perf.episode;
+-- How many Passages of Episodes that are not retracted hold each word.
+create table perf.passage_word_df as
+  select t.token, count(*) as visible_passages
+  from gnomon.passage_token t
+  where not exists (select from gnomon.episode_retraction r
+                    where r.tenant_id = t.tenant_id and r.episode_id = t.episode_id)
+  group by t.token;
+-- @@
 drop table perf.vers, perf.tx, perf.node, perf.pool;
 drop function perf.normal_vec(float8, int);
 -- @@
