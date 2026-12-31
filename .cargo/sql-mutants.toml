@@ -4358,3 +4358,52 @@ operator = ">="
 original = "t.partial + v_bound >= v_threshold"
 replacement = "t.partial + v_bound > v_threshold"
 reason = "Equivalent: with words still to score, each part is strictly below its bound, so a Passage at exactly the threshold here has a whole score below it."
+
+# gnomon.passages_without_embedding (0004_search.sql) joins a Passage to its
+# Episode and looks for its vector by the whole key. An Episode's ID is unique
+# in its Tenant and has one Scope, and the foreign keys give a Passage and its
+# vector their Episode's Tenant and Scope. So the Tenant and Scope terms of
+# these joins remove no row.
+[[accepted]]
+function = "gnomon.passages_without_embedding"
+operator = "drop term"
+original = "e.tenant_id = p.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on episode and passage holds both to the caller's Tenant."
+
+[[accepted]]
+function = "gnomon.passages_without_embedding"
+operator = "drop term"
+original = "e.scope = p.scope"
+replacement = "true"
+reason = "Equivalent: the Passage's foreign key names its Episode's Scope, and an Episode has one Scope."
+
+[[accepted]]
+function = "gnomon.passages_without_embedding"
+operator = "drop term"
+original = "v.tenant_id = p.tenant_id"
+replacement = "true"
+reason = "Equivalent: row-level security on passage_embedding and passage holds both to the caller's Tenant."
+
+[[accepted]]
+function = "gnomon.passages_without_embedding"
+operator = "drop term"
+original = "v.scope = p.scope"
+replacement = "true"
+reason = "Equivalent: the vector's foreign key names its Passage's Scope, and a Passage has one Scope."
+
+# The explicit delete of an Episode's Passage vectors in
+# gnomon.erase_episode_rows, like the deletes of its Passages and their words.
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "drop term"
+original = "v.tenant_id = p_tenant_id"
+replacement = "true"
+reason = "Equivalent: only the Erasure definers call this, each refuses a Tenant other than the caller's first, and row-level security on the table repeats the predicate."
+
+[[accepted]]
+function = "gnomon.erase_episode_rows"
+operator = "="
+original = "v.tenant_id = p_tenant_id"
+replacement = "v.tenant_id <> p_tenant_id"
+reason = "Equivalent: row-level security shows only the caller's Tenant, so the delete finds no row, but the delete from gnomon.episode at the end of erase_episode_rows removes the Passage vectors too, because the foreign keys cascade."

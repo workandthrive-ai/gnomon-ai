@@ -20,6 +20,8 @@ use gnomon::model::{
 use gnomon::pipeline::{AddEpisode, AddEpisodeResult, Ontology, Pipeline, StageReport, Timing};
 use gnomon::{EpisodeId, NewEpisode, Scope, StageError, StageStatus};
 use support::erasure::{SCOPE, World, at};
+use tokio_postgres::types::Type;
+use uuid::Uuid;
 
 const DIM: usize = support::DEFAULT_DIMENSION as usize;
 
@@ -645,6 +647,22 @@ async fn a_passages_vector_is_stored_once_and_only_by_a_caller_that_sees_its_epi
         .store_passage_embedding(w.tenant, episode, 0, &[1.0])
         .await;
     assert_eq!(short.unwrap_err().sqlstate(), Some("22023"));
+    // The Store refuses a call that names another Tenant, so this one is SQL.
+    let mut client = w.db.login().await;
+    let tx = w.raw(&mut client).await;
+    let elsewhere_tenant = tx
+        .query_typed(
+            "select gnomon.store_passage_embedding($1, $2, 0, $3)",
+            &[
+                (&Uuid::new_v4(), Type::UUID),
+                (&episode.0, Type::UUID),
+                (&first, Type::FLOAT4_ARRAY),
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(elsewhere_tenant.code().map(|c| c.code()), Some("9GW01"));
+    drop(tx);
 
     for vector in [&first, &vector_of("second")] {
         caller
@@ -676,4 +694,36 @@ async fn a_passages_vector_is_stored_once_and_only_by_a_caller_that_sees_its_epi
         .unwrap()
         .get(0);
     assert_eq!(seen, 0, "a caller of another Scope reads the vector");
+}
+
+#[tokio::test]
+async fn a_passages_vector_is_stored_in_the_scope_of_its_own_episode() {
+    let w = World::new().await;
+    let here = recorded(&w, "here").await;
+    let there = w.episode_in("billing", at(2024, 3, 1), "there").await;
+    let caller = w.seeing(&[SCOPE, "billing"]);
+
+    for episode in [here, there] {
+        caller
+            .store_passage_embedding(w.tenant, episode, 0, &vector_of("v"))
+            .await
+            .unwrap();
+    }
+
+    let stored: Vec<(Uuid, String)> =
+        w.db.admin()
+            .await
+            .query(
+                "select episode_id, scope from gnomon.passage_embedding order by scope",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+    assert_eq!(
+        stored,
+        [(there.0, "billing".to_owned()), (here.0, SCOPE.to_owned())]
+    );
 }
