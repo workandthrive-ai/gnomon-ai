@@ -580,6 +580,7 @@ async fn run_contradiction(live: &Arc<Models>, case: &ContradictionCase) -> Cont
         id: case.id.clone(),
         expected_label: case.expected_label.clone(),
         actual_label,
+        also_accepted: Vec::new(),
         effect_ok,
     }
 }
@@ -759,6 +760,7 @@ fn report() {
             std::fs::read_to_string(dir.join(format!("{section}.jsonl"))).unwrap_or_default();
         records.extend(text.lines().map(|l| grade::from_line(l).unwrap()));
     }
+    grade::accept_case_labels(&mut records, &grade::load_cases().contradiction);
     let verdicts = grade::verdict(&records, &grade::THRESHOLDS);
     let mut md =
         String::from("| score | value | threshold | cases | met |\n|---|---|---|---|---|\n");

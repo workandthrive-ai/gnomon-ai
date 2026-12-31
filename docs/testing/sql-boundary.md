@@ -76,7 +76,9 @@
   Tenant's or Scope's Node, a closed Version or another Node's Version, and that a Correction closes
   the earlier Version with no way to reopen or rewrite it. For Retract Episode they show that it
   deletes no committed row and closes a Version in Recorded time only, and that no caller retracts
-  an Episode of another Tenant or in a Scope it cannot see. For Erasure they show that the
+  an Episode of another Tenant or in a Scope it cannot see, and that no transaction both writes a
+  row naming an Episode and retracts it, with its checks deferred or immediate (ADR-0028). For
+  Erasure they show that the
   migrations grant `gnomon.erase_episode` to no role and hand it to `gnomon_eraser`, that a caller
   without the grant cannot erase, that a caller with it cannot erase in another Tenant, with claims
   of another Tenant, or an Episode of another Tenant or of a Scope it cannot see, and that nothing
@@ -120,8 +122,9 @@
   `gnomon.request_maintain_after_erasure`, each call `gnomon.refuse_changed_tenant`, an invoker that
   reads no table and that only `gnomon_definer` and `gnomon_eraser` execute (ADR-0056). A test lists
   the deferrable triggers from the catalog and fails for one that is neither of these nor named as
-  following another rule (the vector cleanup, which refuses a change of either claim, and the two
-  invoker checks of a concurrent write). Another fires each trigger alone, with the other cleanup
+  following another rule (the vector cleanup, which refuses a change of either claim, and the
+  invoker checks: the two of a write that cites a retracted Episode, and the one that keeps a Node in
+  one Community). Another fires each trigger alone, with the other cleanup
   triggers turned off in its own transaction. After the write it changes the claims to another
   Tenant's, with the Scope and with none, and to claims that bind no Tenant, and expects `42501` and
   the rows as they were. A superuser's delete by hand with no claims is refused the same way. A

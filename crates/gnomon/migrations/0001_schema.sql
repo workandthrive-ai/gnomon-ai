@@ -1083,6 +1083,9 @@ create table gnomon.stage_record (
   -- Whether the record is in the arrival order of its Scope, which the claim
   -- keeps (ADR-0060). It is set when the record is written.
   in_order boolean not null default false,
+  -- Names the latest claim. A UUID, which no other claim gets: an Episode
+  -- erased and recorded again under the same id counts `attempts` from 1.
+  claim_id uuid,
   last_error_code text
     constraint stage_record_last_error_code_shape
     check (last_error_code ~ '^[a-z][a-z0-9_.]{0,62}$'),
@@ -1727,6 +1730,10 @@ alter table gnomon.gap_failure enable row level security;
 -- it claims a stage record, and a finish sets the next due time. A request
 -- made after a claim has a larger `request_seq` than the claim's
 -- `claimed_seq`, so the finish leaves the row due.
+--
+-- A finish names the `claim_id` its claim set, a UUID that no other claim
+-- gets. `attempts` cannot name a claim: a success sets it back to 0, and an
+-- Erasure of the whole Scope deletes the row.
 create table gnomon.maintain_request (
   tenant_id uuid not null,
   scope text not null check (gnomon.require_scope(scope)),
@@ -1734,6 +1741,7 @@ create table gnomon.maintain_request (
   lease_until timestamptz,
   request_seq bigint not null default 1,
   claimed_seq bigint not null default 0,
+  claim_id uuid,
   attempts integer not null default 0 check (attempts >= 0),
   last_error_code text
     constraint maintain_request_error_code_shape check (last_error_code ~ '^[a-z][a-z0-9_.]{0,62}$'),

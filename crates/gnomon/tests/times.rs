@@ -246,7 +246,7 @@ async fn a_retry_delay_that_ends_past_the_range_of_a_timestamp_is_refused() {
             &[StageWrite::Finish {
                 episode,
                 stage: "graph".into(),
-                attempt: claim.attempts,
+                claim_id: claim.claim_id,
                 outcome: StageOutcome::Retry {
                     error: StageError {
                         code: "model_unavailable".into(),

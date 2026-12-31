@@ -24,7 +24,7 @@ Before it takes a marked record, the claim takes an exclusive advisory lock of t
 
 A stage has passed the retry limit when it has had its most attempts and was queued 24 hours ago or longer, and it is then not claimed again. For a stage that waits for a retry, the 24 hours are counted to the end of its last attempt, so a retry set before they passed still runs. The claim marks it failed and goes on to the next record, so an Episode that kills its worker on every attempt does not hold its Scope for good.
 
-A running record is first even when an earlier one has since appeared. So an abandoned worker cannot commit beside a new claim: either it finishes before its record is claimed again, or the new claim moves the attempt count and its write is refused.
+A running record is first even when an earlier one has since appeared. So an abandoned worker cannot commit beside a new claim: either it finishes before its record is claimed again, or the new claim gives the record a new `claim_id` and its write is refused.
 
 A claim takes the first attempt of a Passage embedding stage before any other stage it may claim (ADR-0061). A later attempt takes its turn by due time with the rest. Otherwise an embedder that fails could keep a Passage stage always due, and no Extraction of the Scope would be claimed.
 

@@ -621,8 +621,9 @@ async fn a_stage_call_naming_another_tenant_reaches_none_of_the_callers_records(
     assert_eq!(held.attempts, 1);
 
     let other = uuid::Uuid::new_v4();
-    let finish =
-        "select gnomon.finish_stage($1, $2, 'graph', 1, 'failed', 'store_error', null, null)";
+    let finish = "select gnomon.finish_stage($1, $2, 'graph', \
+         (select claim_id from gnomon.stage_record where episode_id = $2 and stage = 'graph'), \
+         'failed', 'store_error', null, null)";
     let usage = "select gnomon.add_stage_usage($1, $2, 'graph', 'a-model', 1, 10, 1, null)";
     let mut client = w.db.login().await;
     for (sql, episode, refusal) in [

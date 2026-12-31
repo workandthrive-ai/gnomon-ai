@@ -177,9 +177,10 @@ async fn commit_passages(
 /// waits for the other while holding what it wants.
 ///
 /// An Episode may be erased and recorded again under its ID while the
-/// embedder call is out. Its new record can be at the attempt this claim had,
-/// so [`still_claimed`] compares the records. It looks after the writes: they
-/// lock the record or the Passages, so no Erasure commits before this does.
+/// embedder call is out. Only the last batch finishes the record, which
+/// refuses a lost claim, so [`still_claimed`] looks for the claim's id in every
+/// batch. It looks after the writes: they lock the record or the Passages, so
+/// no Erasure commits before this does.
 async fn store_passages(
     to: &Committer<'_>,
     claim: &StageRecord,
@@ -203,19 +204,19 @@ async fn store_passages(
     if !still_claimed(&tx.stage_records(claim.episode).await?, claim) {
         tx.rollback().await?;
         return Err(Error::StageClaimLost(format!(
-            "Episode {} was recorded again after its stage {} was claimed",
-            claim.episode, claim.stage
+            "the claim of stage {} of Episode {} is no longer held",
+            claim.stage, claim.episode
         )));
     }
     tx.commit().await
 }
 
-/// Whether `records` holds the record `claim` took, and not a later one of the
-/// same Episode ID and stage.
+/// Whether the latest claim of the stage in `records` is `claim`, and not one
+/// of another worker or of an Episode recorded again under the same ID.
 fn still_claimed(records: &[StageRecord], claim: &StageRecord) -> bool {
     records
         .iter()
-        .any(|r| r.stage == claim.stage && r.created_at == claim.created_at)
+        .any(|r| r.stage == claim.stage && r.claim_id == claim.claim_id)
 }
 
 /// The texts of the Versions the Episode cites that have no embedding, as

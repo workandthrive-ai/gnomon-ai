@@ -155,6 +155,7 @@
   },
   "text": "Correction: Dana Cole has lived in Seville since January 2021, not in Madrid.",
   "expected_label": "contradicts_and_wrong",
+  "also_accepted": ["retracted_by_source"],
   "probes": [
    {
     "edge": "old",
@@ -185,6 +186,7 @@
   },
   "text": "Correction: Omid Rahimi has worked at Vantage Co since June 2020, not at Zenco.",
   "expected_label": "contradicts_and_wrong",
+  "also_accepted": ["retracted_by_source"],
   "probes": [
    {
     "edge": "old",

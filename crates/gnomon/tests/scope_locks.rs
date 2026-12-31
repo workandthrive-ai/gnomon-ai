@@ -270,8 +270,9 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             "finish_stage",
             None,
             format!(
-                "select gnomon.finish_stage('{t}', '{f}', 'claimed', 1, 'succeeded', null, null, \
-                 null)"
+                "select gnomon.finish_stage('{t}', '{f}', 'claimed', \
+                 (select claim_id from gnomon.stage_record \
+                  where episode_id = '{f}' and stage = 'claimed'), 'succeeded', null, null, null)"
             ),
         ),
         (
@@ -289,7 +290,11 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
             Some(format!(
                 "select gnomon.claim_maintain('{t}', interval '1 hour')"
             )),
-            format!("select gnomon.finish_maintain('{t}', 'billing', 1, null, null, null)"),
+            format!(
+                "select gnomon.finish_maintain('{t}', 'billing', \
+                 (select claim_id from gnomon.maintain_request where scope = 'billing'), null, \
+                 null, null)"
+            ),
         ),
         (
             "write_summary",
@@ -1206,8 +1211,9 @@ async fn a_call_locks_the_scopes_it_reaches_and_no_other() {
         ),
         (
             format!(
-                "select gnomon.finish_stage('{t}', '{f}', 'claimed', 1, 'succeeded', null, null, \
-                 null)"
+                "select gnomon.finish_stage('{t}', '{f}', 'claimed', \
+                 (select claim_id from gnomon.stage_record \
+                  where episode_id = '{f}' and stage = 'claimed'), 'succeeded', null, null, null)"
             ),
             billing,
         ),

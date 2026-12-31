@@ -738,6 +738,71 @@ async fn an_episode_recorded_again_during_the_embedder_call_gets_no_vector_of_th
     }
 }
 
+/// An embedder that, on its first call, ends the lease of the stage the call
+/// is for and claims the stage again, as another worker would.
+struct ReclaimsWhileEmbedding {
+    world: Arc<World>,
+    calls: AtomicUsize,
+}
+
+impl Embedder for ReclaimsWhileEmbedding {
+    fn max_batch(&self) -> usize {
+        1
+    }
+
+    fn embed<'a>(&'a self, texts: &'a [String], _: InputKind) -> EmbedFuture<'a> {
+        Box::pin(async move {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let w = &self.world;
+                w.db.admin()
+                    .await
+                    .batch_execute(
+                        "update gnomon.stage_record set lease_until = now()
+                         where status = 'running'",
+                    )
+                    .await
+                    .unwrap();
+                let claim = w
+                    .caller()
+                    .claim_stage(w.tenant, None, Duration::from_secs(60))
+                    .await
+                    .unwrap();
+                assert_eq!(claim.unwrap().attempts, 2);
+            }
+            Ok(Embedded {
+                vectors: texts.iter().map(|t| vector_of(t)).collect(),
+                usage: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_worker_whose_stage_another_worker_claimed_stores_no_further_batch() {
+    let w = Arc::new(World::new().await);
+    let mut r = reply(&w, &"a".repeat(1600));
+    r.wait = false;
+    pipeline(&Script::new())
+        .add_episode(&w.caller(), r)
+        .await
+        .unwrap();
+    let embedder = Arc::new(ReclaimsWhileEmbedding {
+        world: w.clone(),
+        calls: AtomicUsize::new(0),
+    });
+
+    let report = pipeline_without_embedder()
+        .with_embedder(embedder.clone())
+        .run_queue(&w.caller(), w.tenant, Duration::from_secs(30), 1)
+        .await
+        .unwrap();
+
+    // The first of two batches, which finishes nothing, is refused.
+    assert_eq!(report.succeeded, 0, "{report:?}");
+    assert_eq!(all_vectors(&w).await, 0);
+    assert_eq!(embedder.calls.load(Ordering::SeqCst), 1);
+}
+
 /// Records an Episode of `content` with no stage, so no Passage of it has a
 /// vector.
 async fn recorded(w: &World, content: &str) -> EpisodeId {

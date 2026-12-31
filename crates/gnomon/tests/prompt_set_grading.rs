@@ -114,6 +114,7 @@ fn con(id: &str, expected: &str, actual: &str, effect_ok: bool) -> Contradiction
         id: id.into(),
         expected_label: expected.into(),
         actual_label: actual.into(),
+        also_accepted: Vec::new(),
         effect_ok,
     }
 }
@@ -127,6 +128,29 @@ fn contradiction_scores_labels_and_effects_separately() {
     ]);
     assert_eq!((s.labels_ok, s.total), (2, 3));
     assert_eq!(s.effects_ok, 1);
+}
+
+#[test]
+fn a_case_can_accept_a_second_label() {
+    let mut records: Vec<_> = ["con-05", "con-06", "con-25"]
+        .map(|id| {
+            Record::Contradiction(con(
+                id,
+                "contradicts_and_wrong",
+                "retracted_by_source",
+                true,
+            ))
+        })
+        .into();
+    grade::accept_case_labels(&mut records, &grade::load_cases().contradiction);
+    let graded: Vec<_> = records
+        .into_iter()
+        .map(|r| match r {
+            Record::Contradiction(r) => r,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(grade::score_contradiction(&graded).labels_ok, 2);
 }
 
 fn rel(expected: &str, actual: &str, effect_ok: bool) -> RelationRecord {

@@ -24,6 +24,8 @@ A survivor is never filed as an issue. It is killed or accepted in the change th
 
 A mutant is accepted only when no test can tell it apart from the original: an equivalent mutant, such as dropping a Tenant predicate that row-level security repeats, or a comparison that differs only at an exact instant of the clock. A survivor that guards a security property is killed even when that needs a seam, such as control of the clock.
 
+A Tenant predicate inverted from `=` to `<>` is also accepted when row-level security then leaves its subquery empty and the entry's written reason shows that the result is unchanged. No test loosens row-level security to kill it. This does not cover a function or role that can bypass row-level security.
+
 ## Each mutant's tests come from a coverage map
 
 `cargo-llvm-cov` runs the suite once with instrumentation, and a script turns each test binary's coverage into a map from source file to the test files that execute it. The map is per test file, not per test, and is committed. Each sweep regenerates it before it starts. The generator fails when a test file exists that the map does not name, so a new test file cannot be left out without anyone noticing.

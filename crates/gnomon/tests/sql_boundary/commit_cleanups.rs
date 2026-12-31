@@ -31,12 +31,13 @@ struct CleanupDriver {
 /// its own, stricter rule: it must see the Scope of a full vector to check it,
 /// so it refuses a change of either claim
 /// (`a_transaction_that_changes_its_claims_commits_no_vector_its_commit_cannot_check`).
-/// The other two are invoker checks that guard against a concurrent write and
-/// not against a caller. A commit check read under the caller's claims can be
+/// The others are invoker checks, the two of a write of a retracted Episode
+/// among them. None calls this check. A commit check read under the caller's claims can be
 /// passed by changing them, and ADR-0024 says so.
 const COMMIT_TRIGGERS_WITH_OTHER_RULES: &[&str] = &[
     "gnomon.delete_unused_vector()",
     "gnomon.write_of_retracted_episode_check()",
+    "gnomon.retraction_of_written_episode_check()",
     "gnomon.community_member_exclusive()",
 ];
 
@@ -413,7 +414,7 @@ async fn each_deferred_cleanup_trigger_calls_the_tenant_check_or_is_named_as_fol
         cleanups, drivers,
         "the cleanup triggers, and the triggers this suite fires"
     );
-    // The vector cleanup and the two invoker checks are the only others.
+    // The vector cleanup and the invoker checks are the only others.
     let mut others: Vec<&str> = listed
         .iter()
         .map(|(_, _, f, _)| f.as_str())

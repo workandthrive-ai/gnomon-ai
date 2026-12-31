@@ -299,7 +299,7 @@ grant insert (tenant_id, episode_id) on gnomon.episode_retraction to gnomon_writ
 grant select on gnomon.stage_record to authenticated, gnomon_worker;
 grant select, insert on gnomon.stage_record to gnomon_writer;
 grant select, delete on gnomon.stage_record to gnomon_eraser;
-grant update (status, attempts, last_error_code, last_error_status, retry_at, lease_until, updated_at) on gnomon.stage_record to gnomon_writer;
+grant update (status, attempts, claim_id, last_error_code, last_error_status, retry_at, lease_until, updated_at) on gnomon.stage_record to gnomon_writer;
 
 grant select on gnomon.stage_usage to authenticated, gnomon_worker;
 grant select, insert on gnomon.stage_usage to gnomon_writer;
@@ -374,7 +374,7 @@ grant select, delete on gnomon.gap_failure to gnomon_eraser;
 grant select on gnomon.maintain_request to authenticated, gnomon_worker;
 grant select on gnomon.maintain_request to gnomon_writer;
 grant insert (tenant_id, scope, due_at) on gnomon.maintain_request to gnomon_writer;
-grant update (due_at, lease_until, claimed_seq, attempts, last_error_code, last_run_at)
+grant update (due_at, lease_until, claimed_seq, claim_id, attempts, last_error_code, last_run_at)
   on gnomon.maintain_request to gnomon_writer;
 grant select, insert, update, delete on gnomon.maintain_request to gnomon_eraser;
 
@@ -598,7 +598,7 @@ grant execute on function gnomon.claimable_stages(uuid, text[], uuid)
   to gnomon_writer;
 grant execute on function gnomon.claim_stage(uuid, uuid, interval, integer, interval, text)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.finish_stage(uuid, uuid, text, integer, gnomon.stage_status, text, integer, interval)
+grant execute on function gnomon.finish_stage(uuid, uuid, text, uuid, gnomon.stage_status, text, integer, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.add_stage_usage(uuid, uuid, text, text, integer, bigint, bigint, numeric)
   to authenticated, gnomon_worker;
@@ -705,7 +705,7 @@ grant execute on function gnomon.schedule_maintain(uuid, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.claim_maintain(uuid, interval)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.finish_maintain(uuid, text, integer, text, interval, interval)
+grant execute on function gnomon.finish_maintain(uuid, text, uuid, text, interval, interval)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.count_due(uuid) to authenticated, gnomon_worker;
 grant execute on function gnomon.due_pairs() to gnomon_worker;

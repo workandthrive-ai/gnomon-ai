@@ -181,7 +181,7 @@ impl Transaction {
             &[
                 (&self.tenant.0, Type::UUID),
                 (&claim.scope.as_str(), Type::TEXT),
-                (&claim.attempt, Type::INT4),
+                (&claim.id, Type::UUID),
                 (&code, Type::TEXT),
                 (&retry, Type::FLOAT8),
                 (&next, Type::FLOAT8),
@@ -228,13 +228,14 @@ impl RetryLimit {
 /// The columns of a stage record, as `gnomon.claim_stage` and
 /// `gnomon.read_stage_records` return it, in the order [`stage_record`] reads
 /// them.
-const STAGE_RECORD: [&str; 12] = [
+const STAGE_RECORD: [&str; 13] = [
     "tenant_id",
     "scope",
     "episode_id",
     "stage",
     "status::text",
     "attempts",
+    "claim_id",
     "last_error_code",
     "last_error_status",
     "retry_at",
@@ -256,7 +257,7 @@ const STAGE_USAGE: [&str; 6] = [
 
 /// The columns of `gnomon.claim_maintain`, in the order [`maintain_claim`]
 /// reads them.
-const MAINTAIN_CLAIM: [&str; 2] = ["scope", "attempts"];
+const MAINTAIN_CLAIM: [&str; 3] = ["scope", "attempts", "claim_id"];
 
 /// The columns of `gnomon.count_due`, in the order [`due_count`] reads them.
 const DUE_COUNT: [&str; 2] = ["stages", "maintains"];
@@ -279,10 +280,10 @@ pub(crate) fn due_pair<R: ColumnSource>(row: &R) -> Result<DuePair, Error> {
 /// A stage record from `columns`, a shape of [`STAGE_RECORD`], with no usage
 /// counts, which another function returns.
 fn stage_record<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<StageRecord, Error> {
-    let last_error = match columns.get::<Option<String>>(6)? {
+    let last_error = match columns.get::<Option<String>>(7)? {
         Some(code) => Some(StageError {
             code,
-            status: columns.get(7)?,
+            status: columns.get(8)?,
         }),
         None => None,
     };
@@ -293,11 +294,12 @@ fn stage_record<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<StageRecord
         stage: columns.get(3)?,
         status: columns.parse(4)?,
         attempts: columns.get(5)?,
+        claim_id: columns.get(6)?,
         last_error,
-        retry_at: columns.get(8)?,
-        lease_until: columns.get(9)?,
-        created_at: columns.get(10)?,
-        updated_at: columns.get(11)?,
+        retry_at: columns.get(9)?,
+        lease_until: columns.get(10)?,
+        created_at: columns.get(11)?,
+        updated_at: columns.get(12)?,
         usage: Vec::new(),
     })
 }
@@ -323,6 +325,7 @@ fn maintain_claim<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<MaintainC
     Ok(MaintainClaim {
         scope: Scope::new(columns.get::<String>(0)?),
         attempt: columns.get(1)?,
+        id: columns.get(2)?,
     })
 }
 
@@ -381,7 +384,7 @@ async fn write_stage(tx: &Transaction, write: &StageWrite) -> Result<(), Error> 
         StageWrite::Finish {
             episode,
             stage,
-            attempt,
+            claim_id,
             outcome,
             usage,
         } => {
@@ -410,7 +413,7 @@ async fn write_stage(tx: &Transaction, write: &StageWrite) -> Result<(), Error> 
                     (&tenant.0, Type::UUID),
                     (&episode.0, Type::UUID),
                     (stage, Type::TEXT),
-                    (attempt, Type::INT4),
+                    (claim_id, Type::UUID),
                     (&status.as_sql(), Type::TEXT),
                     (&error.map(|e| e.code.as_str()), Type::TEXT),
                     (&error.and_then(|e| e.status), Type::INT4),
@@ -455,6 +458,7 @@ mod tests {
             .with(&"graph", Type::TEXT)
             .with(&"retry", Type::TEXT)
             .with(&2_i32, Type::INT4)
+            .with(&Some(id(3)), Type::UUID)
             .with(&Some("model.status"), Type::TEXT)
             .with(&Some(503_i32), Type::INT4)
             .with(&Some(at("2024-03-04T00:00:00Z")), Type::TIMESTAMPTZ)
@@ -483,6 +487,7 @@ mod tests {
                 stage: "graph".into(),
                 status: StageStatus::Retry,
                 attempts: 2,
+                claim_id: Some(id(3)),
                 last_error: Some(StageError {
                     code: "model.status".into(),
                     status: Some(503),
@@ -494,7 +499,8 @@ mod tests {
                 usage: Vec::new(),
             }
         );
-        let fresh = decode_record(&record_row().nulled(6).nulled(8).nulled(9)).unwrap();
+        let fresh = decode_record(&record_row().nulled(6).nulled(7).nulled(9).nulled(10)).unwrap();
+        assert_eq!(fresh.claim_id, None);
         assert_eq!(fresh.last_error, None);
         assert_eq!(fresh.retry_at, None);
         assert_eq!(fresh.lease_until, None);
@@ -506,7 +512,7 @@ mod tests {
             &record_row(),
             "gnomon.read_stage_records",
             &STAGE_RECORD,
-            &[6, 7, 8, 9],
+            &[6, 7, 8, 9, 10],
             &[],
             decode_record,
         );
@@ -569,7 +575,8 @@ mod tests {
     fn a_maintain_claim_decodes_and_refuses_a_row_that_does_not_match() {
         let row = FakeRow::default()
             .with(&"people", Type::TEXT)
-            .with(&3_i32, Type::INT4);
+            .with(&3_i32, Type::INT4)
+            .with(&uuid::Uuid::from_u128(7), Type::UUID);
         let decode = |row: &FakeRow| {
             maintain_claim(&Columns::new(
                 row,
@@ -584,6 +591,7 @@ mod tests {
             MaintainClaim {
                 scope: Scope::new("people"),
                 attempt: 3,
+                id: uuid::Uuid::from_u128(7),
             }
         );
         assert_refuses(

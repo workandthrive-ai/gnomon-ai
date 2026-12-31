@@ -125,8 +125,9 @@ pub const TENANT_REQUIRED: &str = "9GT01";
 pub const TENANT_MISMATCH: &str = "9GT02";
 
 /// The SQLSTATE a stage write raises when it finishes a stage record that is
-/// no longer running at the attempt its claim returned, because another
-/// claim took the record after its lease expired.
+/// no longer running under the claim it names, because another claim took
+/// the record after its lease expired, or a finish of a `maintain` run whose
+/// claim is no longer held.
 pub const STAGE_CLAIM_LOST: &str = "9GS01";
 
 /// The SQLSTATE every function a caller can execute that writes or erases
