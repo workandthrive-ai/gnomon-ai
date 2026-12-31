@@ -244,7 +244,7 @@ A stage that stops part way, because its call was cancelled or its process froze
 
 `add_episode` waits for its stages by default. With `wait: false` it returns once the Episode is stored, and the stages wait in the queue.
 
-The queue runs Extraction for the Episodes of a Scope one at a time, in the order they were stored, however many workers run. An Extraction that waits for a retry holds back the later Episodes of its Scope and of no other. One that failed for good holds nothing back. An `add_episode` that waits is outside this order. When it names an Episode that is queued behind another, it returns the stages as `pending`.
+The queue runs Extraction for the Episodes of a Scope one at a time, in the order they were stored, however many workers run. An Extraction that waits for a retry holds back the later Episodes of its Scope and of no other. One that failed for good holds nothing back. An `add_episode` that waits is outside this order. When it names an Episode that is queued behind another, it still runs the `passage_embeddings` stage, and returns Extraction and the stages after it as `pending`.
 
 A stage that fails in a way that can pass with time, such as a network error, a rate limit or a 5xx, is retried for 24 hours. The queue waits 5 seconds after the first failed attempt, twice as long after each one that follows, and at most an hour. A stage that cannot succeed fails for good on that attempt: a refusal, a 429 that reports a spend or quota cap, or another 4xx from a chat model or an embedder, except 408, 409 and 425. A failed stage does not run again.
 
@@ -343,7 +343,7 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 
 With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries, Communities and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, or its reply is not one vector of the Store's embedding dimension, finite and not all zeros, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
 
-A call with no [deadline](#a-deadline-on-a-call) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. Over HTTP and MCP the server's `server.request_deadline_seconds`, 60 by default, ends the whole call before that, with `unavailable` and no search by text. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
+A call with no [deadline](#a-deadline-on-context-search-and-add_episode) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. Over HTTP and MCP the server's `server.request_deadline_seconds`, 60 by default, ends the whole call before that, with `unavailable` and no search by text. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
 
 In the Rust crate, `Pipeline::search` does this. `Caller::search` searches with what it is given and makes no model call.
 
