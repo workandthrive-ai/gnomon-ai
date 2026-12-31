@@ -847,6 +847,34 @@ impl Dataset {
         store.as_worker(self.tenant(), gnomon::Scope::new(SCOPE), None)
     }
 
+    /// The Node Versions and the Passages a Search at [`known_at`] can reach:
+    /// about half of `visible` and of `passages`, because the rows were
+    /// recorded evenly over twice that time.
+    pub async fn visible_at_known_at(&self) -> (i64, i64) {
+        let row = Server::get()
+            .await
+            .admin(&self.db)
+            .await
+            .query_typed(
+                "select (select count(*) from gnomon.version
+                         where node_id is not null and valid_from <= $1 and $1 < valid_to
+                           and recorded_from <= $2 and $2 < recorded_to),
+                        (select count(*) from gnomon.passage p
+                         join gnomon.episode e on e.tenant_id = p.tenant_id and e.id = p.episode_id
+                         where e.recorded_at <= $2
+                           and not exists (select from gnomon.episode_retraction r
+                                           where r.tenant_id = e.tenant_id and r.episode_id = e.id
+                                             and r.recorded_at <= $2))",
+                &[
+                    (&valid_at(), Type::TIMESTAMPTZ),
+                    (&known_at(), Type::TIMESTAMPTZ),
+                ],
+            )
+            .await
+            .unwrap();
+        (row[0].get(0), row[0].get(1))
+    }
+
     /// Recounts the Passages from the Episodes and their token rows.
     pub async fn passage_mismatches(&self) -> Mismatches {
         let admin = Server::get().await.admin(&self.db).await;

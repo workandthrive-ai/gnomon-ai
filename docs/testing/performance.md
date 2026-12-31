@@ -70,9 +70,11 @@ It asserts:
   the p50 the suite measured after #84 on the slower image, and ADR-0007 records them.
 
 - the fused Search budgets with Episodes and Passages counted as visible rows (#684, ADR-0010,
-  ADR-0061), for a rare word, a mid word and a natural-language question, at the current belief and
-  at a known-at, and for a question under a filter for a small Conversation. A query of one common
-  word is recorded only, under every read;
+  ADR-0061), for a rare word, a mid word and a natural-language question at the current belief, and
+  for a question under a filter for a small Conversation. The same three classes have the same
+  budgets at a known-at, where about half of those rows are visible: about 100,000 at the 200,000
+  size and 25,000 at the 50,000 size. A query of one common word, and of the word the short Episodes share,
+  is recorded only;
 - `add_episode` with `wait: false` under 100 ms at p95 with 200,000 visible rows (ADR-0036), for a
   message of 5 to 79 words and for one of 400 words.
 
@@ -93,7 +95,12 @@ How a case measures:
   and class, asking for 10 Episodes, then as many of `gnomon.search_episodes` alone, as the worker.
   The classes are those of the word-frequency cases and the word the short Episodes share. The rare
   and mid words are those that some Passage holds. The small Conversation is timed with a common
-  word and a question. No recall of Episode Search against unpruned BM25 is measured.
+  word and a question. A question there often finds no Episode, because the cutoff drops its common
+  words and ten Episodes seldom hold the other two: at the 200,000 size a mid or rare word of the
+  question is in them for 4 of the 50 timed calls. The record holds, for each class, how many timed
+  calls found an Episode (`timed_calls_that_found_an_episode`), and the case fails when a class has
+  none. It also holds the rows visible at the known-at. No recall of Episode Search against unpruned
+  BM25 is measured.
 - `add_episode` is timed on a copy of the 200,000-row data set, dropped afterwards, through a
   Pipeline whose model and embedder panic when called. Each call has a Speaker and a Conversation.
   For each length it takes 5 discarded calls and 100 timed ones, commit included. It runs in the

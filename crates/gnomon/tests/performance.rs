@@ -24,6 +24,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gnomon::embed::{EmbedFuture, Embedder, InputKind};
@@ -807,9 +808,12 @@ impl EpisodeRead {
 
 /// The fused Search over a data set with Episodes, about `visible_target`
 /// visible rows of which half are Passages (#684). A rare word, a mid word and
-/// a question have the budget of their size on every read. A query of one
-/// common word is recorded only, as in [`WORD_BUDGETED_50K`]. Episode Search
-/// alone is timed beside it, for the record.
+/// a question have the budget of their size at the current belief and at the
+/// known-at, which reads about half of the rows, and a question has it in the
+/// small Conversation. A query of one common word is recorded only, as in
+/// [`WORD_BUDGETED_50K`]. Episode Search alone is timed beside it, for the
+/// record. Every class must find an Episode in at least one timed call, so no
+/// class times Searches that all find none.
 async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, assert: bool) {
     let _one = ONE_AT_A_TIME.lock().await;
     let data = episode_data(visible_target).await;
@@ -821,11 +825,17 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
     let centres = data.centres().await;
     let tenant = data.tenant();
     let small = Conversation::new(perf::SMALL_CONVERSATION);
+    let (known_versions, known_passages) = data.visible_at_known_at().await;
+    println!(
+        "{case}: at the known-at, {known_versions} visible Node Versions and {known_passages} \
+         visible Passages"
+    );
     let record = Record::start(case, &data.db).await;
 
     let mut classes = vec![];
     let mut searched = vec![];
     let mut failures = vec![];
+    let mut found_none = vec![];
     for read in [
         EpisodeRead::Current,
         EpisodeRead::KnownAt,
@@ -852,9 +862,11 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                         EpisodeClass::Words(QueryClass::Question)
                     )
             );
+            let with_episodes = AtomicUsize::new(0);
             let fused = Stats::of(
                 &time_calls(|i| {
                     let (caller, small, (text, q)) = (&caller, &small, &queries[i]);
+                    let with_episodes = &with_episodes;
                     async move {
                         let request = read.request(text, q, small);
                         let found = caller.search(tenant, &request, 10).await.unwrap();
@@ -866,6 +878,9 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                             !finds_episodes || !found.episodes.is_empty(),
                             "a search found no Episode for {text:?}"
                         );
+                        if i >= WORD_WARM_UP && !found.episodes.is_empty() {
+                            with_episodes.fetch_add(1, Ordering::Relaxed);
+                        }
                         if class == EpisodeClass::Tied {
                             assert_eq!(found.episodes.len(), EPISODE_LIMIT as usize);
                             assert!(
@@ -880,6 +895,10 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                 })
                 .await,
             );
+            let with_episodes = with_episodes.into_inner();
+            if with_episodes == 0 {
+                found_none.push(name.clone());
+            }
             let alone = Stats::of(
                 &time_calls(|i| {
                     let (branches, (text, _)) = (&branches, &queries[i]);
@@ -906,7 +925,8 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                     && class == EpisodeClass::Words(QueryClass::Question));
             println!(
                 "{case}: {name}: fused Search p50 {:.1} ms, p95 {:.1} ms; Episode Search alone \
-                 p50 {:.1} ms, p95 {:.1} ms (budget {budget_ms} ms at p95, {})",
+                 p50 {:.1} ms, p95 {:.1} ms (budget {budget_ms} ms at p95, {}); {with_episodes} \
+                 of {WORD_SAMPLES} found an Episode",
                 fused.p50,
                 fused.p95,
                 alone.p50,
@@ -930,6 +950,7 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
                 "episode_search_alone": alone.to_json(),
                 "budget_p95_ms": budget_ms,
                 "budget_asserted": asserted,
+                "timed_calls_that_found_an_episode": with_episodes,
             }));
             searched.push((read, name, queries[0].clone()));
         }
@@ -938,6 +959,7 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
         "visible_rows": data.visible + data.passages,
         "visible_node_versions": data.visible,
         "visible_passages": data.passages,
+        "visible_rows_at_known_at": known_versions + known_passages,
         "texts": data.texts,
         "episode_limit": EPISODE_LIMIT,
         "warm_up_discarded": WORD_WARM_UP,
@@ -948,6 +970,11 @@ async fn episode_search_case(case: &str, visible_target: usize, budget_ms: f64, 
         let request = read.request(text, q, &small);
         take_search_plans_as(&mut written, &data, name, &request).await;
     }
+    assert!(
+        found_none.is_empty(),
+        "no timed Search found an Episode for: {}",
+        found_none.join("; ")
+    );
     let loaded = written.load_flag;
     assert!(
         !assert || failures.is_empty(),
