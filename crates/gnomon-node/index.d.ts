@@ -230,7 +230,7 @@ export declare function errorCodes(): string[]
 /** The core's operations, in the documented order, from the native addon. */
 export declare function operations(): string[]
 
-/** The release, which the npm packages, the wheel, the server and the Rust crate share. */
+/** The release, which the npm packages, the server and the Rust crate share. */
 export declare const version: string
 
 /**

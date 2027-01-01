@@ -9,8 +9,7 @@
 //! route, error code or existing key changes. Not every key there is one:
 //! `tenant_model_calls` shares out the model slots and refuses nothing. A
 //! refusal is [`ApiError::RateLimited`], which is
-//! `rate_limited`: HTTP 429 with `Retry-After`, a tool error on MCP, and
-//! `RateLimitedError` in the Python binding.
+//! `rate_limited`: HTTP 429 with `Retry-After`, and a tool error on MCP.
 
 use std::collections::HashMap;
 use std::fmt;

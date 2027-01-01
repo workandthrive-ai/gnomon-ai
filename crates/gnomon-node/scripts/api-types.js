@@ -2,8 +2,7 @@
 // Writes TypeScript types for every request and response of the API, from the
 // OpenAPI document that crates/gnomon-server builds from the same Rust types
 // (ADR-0017). The Node binding takes and returns those types' JSON, so its
-// `.d.ts` files are generated from them, as the Python stub is generated from
-// PyO3 (ADR-0016).
+// `.d.ts` files are generated from them (ADR-0016).
 //
 //   node scripts/api-types.js [openapi.json [output [--routes-only]]]
 //

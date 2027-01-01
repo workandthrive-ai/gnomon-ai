@@ -6,7 +6,7 @@ The fields are a refusal's `category`, a status's `code`, a network error's `rea
 
 ## Why this is out of scope
 
-The built-in adapters keep a category or a code only when it is an identifier, the Python and Node callbacks set neither, and gnomon's Telemetry and stage records do not keep this text. It reaches only a Rust application that wrote its own client, and only in an error that the application itself prints. That application already holds the Episode text, and no one outside it can cause this.
+The built-in adapters keep a category or a code only when it is an identifier, the Node callbacks set neither, and gnomon's Telemetry and stage records do not keep this text. It reaches only a Rust application that wrote its own client, and only in an error that the application itself prints. That application already holds the Episode text, and no one outside it can cause this.
 
 A type would break the public API and still leave `reason` and `violation` open, because both hold sentences.
 

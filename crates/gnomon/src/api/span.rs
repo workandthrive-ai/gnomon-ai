@@ -44,8 +44,6 @@ pub enum Surface {
     Http,
     /// The server's MCP tools, over HTTP or standard input and output.
     Mcp,
-    /// The Python binding.
-    Python,
     /// The Node binding.
     Node,
 }
@@ -57,7 +55,6 @@ impl Surface {
             Surface::Rust => "rust",
             Surface::Http => "http",
             Surface::Mcp => "mcp",
-            Surface::Python => "python",
             Surface::Node => "node",
         }
     }

@@ -1,20 +1,18 @@
 # Builds every release artifact and smoke tests each on its target (#69):
 #
-# - abi3 wheels for manylinux_2_28 and musllinux_1_2 on x86_64 and aarch64, and
-#   for macOS on Apple silicon;
-# - the Node addon for the same five targets, packed as one npm package per
-#   platform plus the main package;
+# - the Node addon for manylinux_2_28 and musl on x86_64 and aarch64, and for
+#   macOS on Apple silicon, packed as one npm package per platform plus the
+#   main package;
 # - the static musl server binary for Linux x64 and arm64, and a container
 #   image from it;
-# - the two HTTP clients, gnomon-ai-client for npm and PyPI. They hold no
-#   compiled code, so one build and one install serve every platform
-#   (ADR-0041).
+# - the HTTP client, gnomon-ai-client for npm. It holds no compiled code, so one
+#   build and one install serve every platform (ADR-0041).
 #
 # The smoke tests install each artifact as a user would, the glibc ones inside
 # Amazon Linux 2023 and the musl ones inside Alpine, each on an x64 and an arm64
-# runner, and the macOS ones on an Apple silicon runner. The wheels, the npm
-# packages and the server binary call run_queue against a migrated database, the
-# image answers GET /readyz on one, and the HTTP clients call no server.
+# runner, and the macOS ones on an Apple silicon runner. The npm packages and
+# the server binary call run_queue against a migrated database, the image
+# answers GET /readyz on one, and the HTTP client calls no server.
 #
 # release.yml calls this workflow on a version tag and publishes only when
 # every job here passes. It runs on its own on a pull request that changes
@@ -36,7 +34,6 @@ on:
       - .mise/**
       - clients/**
       - crates/gnomon-node/**
-      - crates/gnomon-python/**
       - crates/gnomon-server/Dockerfile
       - crates/gnomon-server/Cargo.toml
       - scripts/build-linux.sh
@@ -57,8 +54,6 @@ permissions:
 env:
   MISE_VERSION: "2026.12.7"
   MISE_LOCKED: "1" # a tool mise.lock does not hold fails the install
-  # The oldest Python the wheels support, which the smoke tests install into.
-  SMOKE_PYTHON_VERSION: "3.12"
   # The oldest macOS the Apple silicon builds load on. It is the first release
   # for Apple silicon.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -81,36 +76,6 @@ jobs:
           test -n "$version" && test -n "$toolchain"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
-
-  wheels:
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: manylinux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, manylinux: "2_28" }
-          - { name: manylinux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2_28" }
-          - { name: musllinux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
-          - { name: musllinux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
-          - { name: macos-arm64, runner: macos-26, target: aarch64-apple-darwin }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          working-directory: crates/gnomon-python
-          target: ${{ matrix.target }}
-          manylinux: ${{ matrix.manylinux }}
-          rust-toolchain: ${{ needs.version.outputs.toolchain }}
-          args: --release --locked --out ${{ github.workspace }}/dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheel-${{ matrix.name }}
-          path: dist/*.whl
-          if-no-files-found: error
 
   node-addons:
     needs: version
@@ -177,7 +142,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      MISE_ENABLE_TOOLS: node,python,uv
+      MISE_ENABLE_TOOLS: node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -192,18 +157,13 @@ jobs:
           name: client-npm
           path: dist/npm/*.tgz
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: client-wheel
-          path: dist/wheels/*.whl
-          if-no-files-found: error
 
   # Any job of a run can upload an artifact or replace one, and the jobs below
   # run code that no lockfile pins. So this job writes down what the build jobs
   # made before any of them starts, and release.yml publishes only files that
   # match. A job's output, unlike an artifact, cannot be changed by another job.
   sums:
-    needs: [wheels, npm, clients, server]
+    needs: [npm, clients, server]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -211,17 +171,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: wheel-*
-          merge-multiple: true
-          path: wheels
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
           name: npm
           path: npm
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: client-wheel
-          path: client-wheel
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: client-npm
@@ -233,18 +184,18 @@ jobs:
           path: server
       - id: sums
         run: |
-          sha256sum wheels/* npm/* client-wheel/* client-npm/* server/* > sums
+          sha256sum npm/* client-npm/* server/* > sums
           cat sums
           { echo "sha256sums<<END"; cat sums; echo END; } >> "$GITHUB_OUTPUT"
 
-  # A job of its own: it installs the wheel's dependencies from PyPI and runs
-  # them, so it starts after the sums are taken.
+  # A job of its own: it installs what was built and runs it, so it starts after
+  # the sums are taken.
   smoke-clients:
     needs: [version, sums]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      MISE_ENABLE_TOOLS: node,python
+      MISE_ENABLE_TOOLS: node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -257,15 +208,11 @@ jobs:
         with:
           name: client-npm
           path: dist/npm
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: client-wheel
-          path: dist/wheels
-      # The oldest Node and Python the clients support.
-      - name: Install both clients
+      # The oldest Node the client supports.
+      - name: Install the client
         run: |
           mise exec node@24.0.0 -- \
-            env SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" scripts/smoke/clients.sh dist "$VERSION"
+            scripts/smoke/clients.sh dist "$VERSION"
         env:
           VERSION: ${{ needs.version.outputs.version }}
 
@@ -345,11 +292,6 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: wheel-*
-          merge-multiple: true
-          path: dist/wheels
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
           name: npm
           path: dist/npm
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -369,10 +311,8 @@ jobs:
         if: matrix.libc == 'gnu'
         run: |
           docker run --rm --network host -v "$PWD:/src:ro" -w /src \
-            -e SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" -e SMOKE_PYTHON_VERSION \
             amazonlinux:2023@sha256:3d8551cc614021b91b8079a8924cc32b8e95c556da686740db2ac38dec438987 sh -euc '
-              dnf install -y -q "python$SMOKE_PYTHON_VERSION" "python$SMOKE_PYTHON_VERSION-pip" \
-                nodejs24 nodejs24-npm openssl tar gzip findutils >/dev/null
+              dnf install -y -q nodejs24 nodejs24-npm openssl tar gzip findutils >/dev/null
               scripts/smoke/run.sh dist "$0" "$1"' "$VERSION" "$URL"
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -381,7 +321,7 @@ jobs:
         if: matrix.libc == 'musl'
         run: |
           docker run --rm --network host -v "$PWD:/src:ro" -w /src \
-            "python:$SMOKE_PYTHON_VERSION-alpine3.23" sh -euc '
+            alpine:3.23 sh -euc '
               apk add --no-cache bash nodejs npm openssl curl >/dev/null
               scripts/smoke/run.sh dist "$0" "$1"' "$VERSION" "$URL"
         env:
@@ -398,8 +338,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     env:
-      MISE_ENABLE_TOOLS: node,python
-      SMOKE_PARTS: python node
+      MISE_ENABLE_TOOLS: node
+      SMOKE_PARTS: node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -408,10 +348,6 @@ jobs:
         with:
           version: ${{ env.MISE_VERSION }}
           cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: wheel-macos-arm64
-          path: dist/wheels
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm
@@ -430,7 +366,7 @@ jobs:
       - name: Install and call run_queue
         run: |
           mise exec node@24.0.0 -- \
-            env SMOKE_PYTHON="python$SMOKE_PYTHON_VERSION" scripts/smoke/run.sh dist "$VERSION" "$URL"
+            scripts/smoke/run.sh dist "$VERSION" "$URL"
         env:
           VERSION: ${{ needs.version.outputs.version }}
           URL: ${{ steps.db.outputs.url }}

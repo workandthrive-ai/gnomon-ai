@@ -1,7 +1,7 @@
 //! The request and response types the surfaces share, and the one error
 //! code list (ADR-0017).
 //!
-//! The Rust API, both bindings, the HTTP API and the MCP tools take and
+//! The Rust API, the Node binding, the HTTP API and the MCP tools take and
 //! return these types, and the conformance suite replays each case through
 //! every surface and compares what comes back. Every type derives
 //! [`schemars::JsonSchema`], the derive rmcp uses for tool schemas

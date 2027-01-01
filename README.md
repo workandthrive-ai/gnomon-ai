@@ -15,11 +15,11 @@ The name fits on both counts. A gnomon tells the time by the shadow it casts, an
 
 ## Status
 
-The data model is in place, and so is the packaging of the Python package, the npm package, the two HTTP clients, the server binary and its container image. No `v*` tag exists yet, so nothing is released. Until the first tag the schema's migration files may still be rewritten, and a database built from them has to be rebuilt at 0.1 ([Upgrading](#upgrading)).
+The data model is in place, and so is the packaging of the npm package, the HTTP client, the server binary and its container image. No `v*` tag exists yet, so nothing is released. Until the first tag the schema's migration files may still be rewritten, and a database built from them has to be rebuilt at 0.1 ([Upgrading](#upgrading)).
 
 ## Using gnomon
 
-An application reaches gnomon through the Rust crate, the Python package `gnomon-ai`, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the packages, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings. An application that calls the server over HTTP can use `gnomon-ai-client`, in TypeScript ([`clients/typescript`](clients/typescript)) or Python ([`clients/python`](clients/python)). Upgrade the server before the client: the server refuses a request field it does not know.
+An application reaches gnomon through the Rust crate, the npm package `gnomon-ai`, or the server's HTTP API and MCP endpoint. `docs/consumer-guide.md` helps you choose one and use it safely: which hosts run the package, how to pass a verified caller, cancellation and deadlines, running the queue, and the pool settings. An application that calls the server over HTTP from TypeScript or JavaScript can use `gnomon-ai-client` ([`clients/typescript`](clients/typescript)). Upgrade the server before the client: the server refuses a request field it does not know.
 
 ## Installing the schema
 
@@ -92,7 +92,7 @@ A file never changes once a `v*` tag has released it, pre-release tags such as `
 
 Each 0.x release accepts one schema version, so an upgrade is a stop-the-world deploy (ADR-0029). Do these steps in order:
 
-1. Stop every binary of the older release: servers, workers and applications that use the bindings. Once the new files are applied, an older binary's Store refuses the database.
+1. Stop every binary of the older release: servers, workers and applications that use the binding. Once the new files are applied, an older binary's Store refuses the database.
 2. Apply the new files.
 3. Start the new release.
 
@@ -284,7 +284,7 @@ let store = Store::connect(&url, &ConnectOptions::default()).await?;
 store.check().await?; // optional: fail at startup if the schema is not the one this build expects
 ```
 
-`Store::connect` opens no connection. The Store keeps a small pool: it opens a connection when a call needs one and none is free, keeps at most 10 by default (`ConnectOptions::max_connections`), and runs no background task. A call waits at most 30 seconds for a free connection (`wait_timeout`) and then fails with `Error::Unavailable`. `connect_timeout` (10 seconds by default) bounds opening a connection, from the DNS lookup to the login, and fails the call with `Error::Unavailable` and reason `Connect` when it expires. `idle_timeout` closes a connection that sat idle longer than it, when a call would take it next. The server and the bindings take these from the configuration's `[pool]` section (`max`, and `idle_timeout`, `wait_timeout` and `connect_timeout` in seconds), where `max` defaults to 10 in the server and 2 in a binding and `idle_timeout` defaults to 300 seconds. The first connection checks the schema version and the embedding dimension, and `Store::check` runs that check on its own.
+`Store::connect` opens no connection. The Store keeps a small pool: it opens a connection when a call needs one and none is free, keeps at most 10 by default (`ConnectOptions::max_connections`), and runs no background task. A call waits at most 30 seconds for a free connection (`wait_timeout`) and then fails with `Error::Unavailable`. `connect_timeout` (10 seconds by default) bounds opening a connection, from the DNS lookup to the login, and fails the call with `Error::Unavailable` and reason `Connect` when it expires. `idle_timeout` closes a connection that sat idle longer than it, when a call would take it next. The server and the binding take these from the configuration's `[pool]` section (`max`, and `idle_timeout`, `wait_timeout` and `connect_timeout` in seconds), where `max` defaults to 10 in the server and 2 in a binding and `idle_timeout` defaults to 300 seconds. The first connection checks the schema version and the embedding dimension, and `Store::check` runs that check on its own.
 
 Every transaction the Store opens also sets three limits on itself, and a fourth applies to the calls that run long. Each has a `ConnectOptions` setter and a `[pool]` key of the same name, in seconds:
 
@@ -299,7 +299,7 @@ The Store sets them locally, so they hold behind a transaction-mode pooler (ADR-
 
 `maintain` runs under `statement_timeout`, not the long one. On a Scope of 50,000 Nodes, 50,000 Edges, 200,000 statements and 100,000 bound statements, with a Summary for every Node but one in a hundred, 500 Communities and every text embedded but about one in a hundred, its longest statement took 0.78 seconds. That was the read of the Scope's Edge Versions and their Sentences that the Community detector starts from (`gnomon.read_scope_edges`). The read of the Scope's Summaries took 0.39 seconds at most, and a page of 200 gaps from the gap listing 0.24 seconds. No write took as long as 0.1 seconds. The numbers are from a PostgreSQL 17 server with default settings and its data in memory, on a 48-core machine whose load average was between 1.6 and 3.1, so expect longer on a disk. The longest read grows with the Scope, so for a Scope hundreds of times larger, raise `statement_timeout`, or set it to 0, in the process that runs `maintain`. The statement timeout does not bound a `maintain` run: the first run on that Scope took 674 seconds and a second, with nothing left to write, 277 seconds, in thousands of short statements, none over one second. A deadline around the run bounds it instead. A `maintain` call to the server or a binding ends at its `deadline_ms`, 25 seconds by default and at most 120, and answers `unavailable`; each repair commits on its own, so the call keeps what it repaired. A `maintain` that `run_queue` claims ends once that call's `deadline_ms` and `[pipeline] queue_grace` have passed, and is tried again later. `Pipeline::maintain`, called from Rust, has no deadline of its own, so run it under one, such as `tokio::time::timeout`. Those runs of 674 and 277 seconds called `Pipeline::maintain` directly.
 
-A statement or an idle transaction that reaches its limit saves nothing and fails with `Error::Timeout`, which names the limit. The server and the bindings report it with the error code `database`. With the idle timeout at 0, a session that the login role's own idle timeout ends usually arrives as `Error::Unavailable`, as a lost connection does.
+A statement or an idle transaction that reaches its limit saves nothing and fails with `Error::Timeout`, which names the limit. The server and the binding report it with the error code `database`. With the idle timeout at 0, a session that the login role's own idle timeout ends usually arrives as `Error::Unavailable`, as a lost connection does.
 
 Only a PostgreSQL server on Linux, macOS, illumos or a BSD can run the connection check. A server on another system, such as Windows, refuses a non-zero value, so every call fails there unless `connection_check_interval` is 0.
 
@@ -384,4 +384,4 @@ Report a vulnerability privately, as `SECURITY.md` describes. It also says which
 
 ## Licence
 
-gnomon is copyright 2026 Matt Gordon and licensed under the Apache License, Version 2.0, in `LICENSE`. The licences of the third-party code compiled into its artifacts are in `THIRD-PARTY-NOTICES`. The wheels, npm packages, container image and GitHub release of a gnomon version each carry a copy of both. The two HTTP clients, `gnomon-ai-client`, compile no third-party code in, so they carry `LICENSE` alone.
+gnomon is copyright 2026 Matt Gordon and licensed under the Apache License, Version 2.0, in `LICENSE`. The licences of the third-party code compiled into its artifacts are in `THIRD-PARTY-NOTICES`. The npm packages, container image and GitHub release of a gnomon version each carry a copy of both. The HTTP client, `gnomon-ai-client`, compiles no third-party code in, so it carries `LICENSE` alone.

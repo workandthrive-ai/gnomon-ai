@@ -8,8 +8,6 @@
 #   scripts/build-linux.sh node gnu      Node addon for glibc 2.28 and up
 #   scripts/build-linux.sh node musl     Node addon for musl (Alpine)
 #
-# The wheels are built by maturin's own containers, not here.
-#
 # The server binary links musl statically (Rust's musl target does so by
 # default), so it runs on any Linux of its architecture, and the container
 # image needs no libc. A musl cdylib cannot link the C runtime statically, so
