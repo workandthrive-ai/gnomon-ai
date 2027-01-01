@@ -429,172 +429,6 @@
         ],
         "type": "object"
       },
-      "CommunityRow": {
-        "description": "A Community and its Summary.",
-        "properties": {
-          "citations": {
-            "description": "The Episodes the Community was derived from, when the request asks.",
-            "items": {
-              "$ref": "#/components/schemas/CitationRow"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "community": {
-            "description": "The ID of the Community row.",
-            "type": "string"
-          },
-          "content": {
-            "description": "The Community's Summary.",
-            "type": "string"
-          },
-          "members": {
-            "description": "The names of the members that have one.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "community",
-          "members",
-          "content"
-        ],
-        "type": "object"
-      },
-      "CommunityView": {
-        "description": "What the run did for one Community, by its members.",
-        "oneOf": [
-          {
-            "description": "A new one was written, with this ID.",
-            "properties": {
-              "id": {
-                "description": "The ID of the new Summary or Community row.",
-                "format": "uuid",
-                "type": "string"
-              },
-              "outcome": {
-                "const": "written",
-                "type": "string"
-              }
-            },
-            "required": [
-              "outcome",
-              "id"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "The stored one is up to date.",
-            "properties": {
-              "outcome": {
-                "const": "fresh",
-                "type": "string"
-              }
-            },
-            "required": [
-              "outcome"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "The stored one is stale, and fewer changes than the minimum have\ncome since it was written.",
-            "properties": {
-              "changes": {
-                "description": "The changes since it was written.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "minimum": {
-                "description": "The changes a refresh waits for.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "outcome": {
-                "const": "deferred",
-                "type": "string"
-              }
-            },
-            "required": [
-              "outcome",
-              "changes",
-              "minimum"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "Nothing that still exists cites an Episode of the Scope, so none was\nwritten.",
-            "properties": {
-              "outcome": {
-                "const": "missing",
-                "type": "string"
-              }
-            },
-            "required": [
-              "outcome"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "An Edge it needs has no Sentence yet.",
-            "properties": {
-              "outcome": {
-                "const": "sentences_pending",
-                "type": "string"
-              }
-            },
-            "required": [
-              "outcome"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "None was written, with the code and status a stage records: the model\ncall failed, or Erasures outdated what was read for it as often as the\nrefresh reads again (`store.erasure_count_moved`).",
-            "properties": {
-              "code": {
-                "description": "The error code, such as `model.status`.",
-                "type": "string"
-              },
-              "outcome": {
-                "const": "failed",
-                "type": "string"
-              },
-              "status": {
-                "description": "The number the error carries, such as the provider's HTTP status.",
-                "format": "int32",
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              }
-            },
-            "required": [
-              "outcome",
-              "code"
-            ],
-            "type": "object"
-          }
-        ],
-        "properties": {
-          "members": {
-            "description": "The member Nodes, in order of ID.",
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "members"
-        ],
-        "type": "object"
-      },
       "ContextFormat": {
         "description": "A built-in format of Context's text.",
         "oneOf": [
@@ -764,20 +598,6 @@
             "properties": {
               "type": {
                 "const": "summary",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "$ref": "#/components/schemas/CommunityRow",
-            "description": "A Community and its Summary.",
-            "properties": {
-              "type": {
-                "const": "community",
                 "type": "string"
               }
             },
@@ -1542,25 +1362,6 @@
               "node"
             ],
             "type": "object"
-          },
-          {
-            "description": "The closed Community that lost its replacement.",
-            "properties": {
-              "community": {
-                "description": "The closed Community's ID.",
-                "format": "uuid",
-                "type": "string"
-              },
-              "type": {
-                "const": "community",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "community"
-            ],
-            "type": "object"
           }
         ]
       },
@@ -1737,33 +1538,6 @@
               "type",
               "summary",
               "node"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "A Community row, and the ID that lasts across its rows.",
-            "properties": {
-              "community": {
-                "description": "The Community row's ID.",
-                "format": "uuid",
-                "type": "string"
-              },
-              "lasting": {
-                "description": "The ID that lasts across the Community's rows.",
-                "format": "uuid",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "type": {
-                "const": "community",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "community"
             ],
             "type": "object"
           }
@@ -2017,7 +1791,7 @@
       },
       "MaintainRequest": {
         "additionalProperties": false,
-        "description": "Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,\nmissing embeddings, and missing or stale Node Summaries and Communities.",
+        "description": "Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,\nmissing embeddings, and missing or stale Node Summaries.",
         "properties": {
           "deadline_ms": {
             "description": "How long the run may take, in milliseconds. Left out, it is 25000; at\nmost 120000. A run still going then ends with `unavailable`. What it\nrepaired before is kept, and the next run repairs the rest.",
@@ -2057,24 +1831,9 @@
       "MaintainResponse": {
         "description": "What a `maintain` run did. It holds no text a model wrote.",
         "properties": {
-          "communities": {
-            "description": "Each Community of the new partition, and what the run did for it.",
-            "items": {
-              "$ref": "#/components/schemas/CommunityView"
-            },
-            "type": "array"
-          },
           "embeddings": {
             "description": "The hash of each text that gained a vector.",
             "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "ended_communities": {
-            "description": "The stored Communities the run closed.",
-            "items": {
-              "format": "uuid",
               "type": "string"
             },
             "type": "array"
@@ -2120,8 +1879,6 @@
           "sentences",
           "embeddings",
           "summaries",
-          "communities",
-          "ended_communities",
           "failed_permanently",
           "failures",
           "usage"
@@ -2755,7 +2512,7 @@
             "type": "array"
           },
           "results": {
-            "description": "The Versions, Summaries and Communities, best first.",
+            "description": "The Versions and Summaries, best first.",
             "items": {
               "$ref": "#/components/schemas/SearchResultView"
             },
@@ -2793,7 +2550,7 @@
           },
           "mentions": {
             "$ref": "#/components/schemas/SignalRankView",
-            "description": "The Episodes that cite what the result is about: a Version's Node or\nEdge, through any of its Versions valid at the Search's valid-at\ninstant, or the Summary or Community itself."
+            "description": "The Episodes that cite what the result is about: a Version's Node or\nEdge, through any of its Versions valid at the Search's valid-at\ninstant, or the Summary itself."
           },
           "neighbourhood": {
             "anyOf": [
@@ -3031,7 +2788,7 @@
             "description": "A new one was written, with this ID.",
             "properties": {
               "id": {
-                "description": "The ID of the new Summary or Community row.",
+                "description": "The ID of the new Summary row.",
                 "format": "uuid",
                 "type": "string"
               },

@@ -28,8 +28,7 @@
 //!
 //! In the flat formats the tables go in the order their Kind first appears
 //! in the rows, and the rows of a table keep their rank order. A Node, an
-//! Edge, a Summary and a Community each go in a table named for its Kind, or
-//! `summary` and `community`. When a Node Kind and an Edge Kind share a name,
+//! Edge and a Summary each go in a table named for its Kind, or `summary`. When a Node Kind and an Edge Kind share a name,
 //! those tables are named `node:<kind>` and `edge:<kind>`. A property that
 //! has the name of a fixed column goes in a column named `property.<name>`,
 //! and a list or object value is written as its compact JSON.
@@ -64,9 +63,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::context::{
-    BoundRow, CitationRow, CommunityRow, ContextRow, EdgeRow, NodeRow, SummaryRow,
-};
+use super::context::{BoundRow, CitationRow, ContextRow, EdgeRow, NodeRow, SummaryRow};
 
 /// Turns the rows of a Context into text.
 ///
@@ -221,7 +218,6 @@ enum RowType {
     Node,
     Edge,
     Summary,
-    Community,
 }
 
 fn describe(row: &ContextRow) -> (RowType, &str) {
@@ -229,7 +225,6 @@ fn describe(row: &ContextRow) -> (RowType, &str) {
         ContextRow::Node(n) => (RowType::Node, &n.kind),
         ContextRow::Edge(e) => (RowType::Edge, &e.kind),
         ContextRow::Summary(_) => (RowType::Summary, "summary"),
-        ContextRow::Community(_) => (RowType::Community, "community"),
     }
 }
 
@@ -384,23 +379,6 @@ fn cells(row: &ContextRow) -> Cells {
                 head: vec![
                     ("node", text(node)),
                     ("node_name", optional(node_name)),
-                    ("content", text(content)),
-                ],
-                properties: Vec::new(),
-                tail: c.iter().map(|c| ("citations", citations(c))).collect(),
-            }
-        }
-        ContextRow::Community(m) => {
-            let CommunityRow {
-                community,
-                members,
-                content,
-                citations: c,
-            } = m;
-            Cells {
-                head: vec![
-                    ("community", text(community)),
-                    ("members", Value::String(members.join("; "))),
                     ("content", text(content)),
                 ],
                 properties: Vec::new(),

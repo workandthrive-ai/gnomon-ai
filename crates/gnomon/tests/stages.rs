@@ -297,17 +297,15 @@ enum Output {
     Sentence,
     Embedding,
     Summary,
-    Community,
 }
 
-const OUTPUTS: [Output; 7] = [
+const OUTPUTS: [Output; 6] = [
     Output::Episode,
     Output::Node,
     Output::Edge,
     Output::Sentence,
     Output::Embedding,
     Output::Summary,
-    Output::Community,
 ];
 
 /// Whether a stage's output is saved, as a later caller sees it.
@@ -319,7 +317,6 @@ enum Saved {
     /// A gap the output repairs.
     Repairs(gnomon::Gap),
     Summary(gnomon::NodeId),
-    Community(gnomon::NodeId),
 }
 
 impl World {
@@ -351,11 +348,6 @@ impl World {
                 .await
                 .unwrap()
                 .is_empty(),
-            Saved::Community(n) => !c
-                .read_communities(self.tenant, *n, now)
-                .await
-                .unwrap()
-                .is_empty(),
         }
     }
 }
@@ -382,18 +374,6 @@ fn new_summary(node: gnomon::NodeId, e: gnomon::EpisodeId) -> gnomon::NewSummary
         scope: Scope::new(support::erasure::SCOPE),
         node,
         content: "A summary.".into(),
-        as_of_valid: at(2024, 1, 1),
-        citations: vec![gnomon::DerivedCitation::of(e)],
-    }
-}
-
-fn new_community(node: gnomon::NodeId, e: gnomon::EpisodeId) -> gnomon::NewCommunity {
-    gnomon::NewCommunity {
-        scope: Scope::new(support::erasure::SCOPE),
-        replaces: vec![],
-        inherits: None,
-        members: vec![node],
-        content: "A community.".into(),
         as_of_valid: at(2024, 1, 1),
         citations: vec![gnomon::DerivedCitation::of(e)],
     }
@@ -488,13 +468,6 @@ async fn store_output(
             let node = named_node(w, e, &name).await;
             w.write_summary_in(tx, &new_summary(node, e)).await.unwrap();
             Saved::Summary(node)
-        }
-        Output::Community => {
-            let node = named_node(w, e, &name).await;
-            w.write_community_in(tx, &new_community(node, e))
-                .await
-                .unwrap();
-            Saved::Community(node)
         }
     }
 }

@@ -1,19 +1,18 @@
-//! Summaries and Communities (ADR-0014, ADR-0015, `0003_reads_and_writes.sql`).
+//! Summaries (ADR-0014, ADR-0015, `0003_reads_and_writes.sql`).
 //!
-//! The Pipeline writes a [`Summary`] of a Node and a [`Community`] of Nodes
-//! with its Summary, each with Citations to the Episodes it was derived from.
-//! The Store holds the Pipeline's text and makes no model call.
+//! The Pipeline writes a [`Summary`] of a Node with Citations to the Episodes
+//! it was derived from. The Store holds the Pipeline's text and makes no model
+//! call.
 //!
-//! Each belongs to one Scope and cites only Episodes of that Scope. A Summary
+//! A Summary belongs to one Scope and cites only Episodes of that Scope. It
 //! may describe a Node of another Scope the writer sees, so a Node cited from
-//! two Scopes has one Summary in each. A Community holds only Nodes of its own
-//! Scope. Each row carries a Recorded time and the valid-at instant it was
-//! written for, `as_of_valid`. Regenerating one closes the old row and adds a
-//! new one, so a read at an earlier known-at instant still finds the old row
-//! (ADR-0015). Erasure removes every row, closed or open, that cites an erased
-//! Episode, every Summary of an erased Node and of the Nodes at both ends of
-//! an erased Edge, and every Community that holds one of those Nodes
-//! (ADR-0003, ADR-0054).
+//! two Scopes has one Summary in each. Each row carries a Recorded time and
+//! the valid-at instant it was written for, `as_of_valid`. Regenerating one
+//! closes the old row and adds a new one, so a read at an earlier known-at
+//! instant still finds the old row (ADR-0015). Erasure removes every row,
+//! closed or open, that cites an erased Episode, and every Summary of an
+//! erased Node and of the Nodes at both ends of an erased Edge (ADR-0003,
+//! ADR-0054).
 
 use jiff::Timestamp;
 
@@ -27,26 +26,7 @@ use crate::{EpisodeId, NodeId, Scope};
 )]
 pub struct SummaryId(pub uuid::Uuid);
 
-/// The ID of a Community row, a UUID v7. Regenerating a Community adds a row
-/// with a new one. [`LastingCommunityId`] is the ID that stays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "input: built from a UUID the caller holds"
-)]
-pub struct CommunityId(pub uuid::Uuid);
-
-/// The ID that lasts across the rows of one Community (ADR-0022). A new
-/// Community's is the ID of its first row. A row that replaces another and
-/// passes the ID on keeps it. Only the Store assigns one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "input: built from a UUID the caller holds"
-)]
-pub struct LastingCommunityId(pub uuid::Uuid);
-
-/// A Citation of a Summary or Community: an Episode of its Scope it was
+/// A Citation of a Summary: an Episode of its Scope it was
 /// derived from, optionally naming a property and a place in the Episode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[expect(
@@ -110,57 +90,6 @@ pub struct Summary {
     /// When gnomon began to hold it.
     pub recorded_from: Timestamp,
     /// When a regeneration closed it, or `None` while it is current.
-    pub recorded_to: Option<Timestamp>,
-    /// In order of Episode ID, then property and place.
-    pub citations: Vec<DerivedCitation>,
-}
-
-/// A Community to write: Nodes of one of the writer's Scopes with a
-/// generated Summary of the group, citing at least one Episode of that Scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "input: a consumer builds it to pass to a call"
-)]
-pub struct NewCommunity {
-    /// The Scope to write it in.
-    pub scope: Scope,
-    /// The current Communities of the Scope this one regenerates, which the
-    /// write closes.
-    pub replaces: Vec<CommunityId>,
-    /// The one of `replaces`, if any, whose lasting ID the new row keeps.
-    /// With `None` the Store gives the new row a lasting ID of its own. A
-    /// caller cannot choose one.
-    pub inherits: Option<CommunityId>,
-    /// At least one Node, each in `scope`.
-    pub members: Vec<NodeId>,
-    /// The generated Summary of the group.
-    pub content: String,
-    /// The valid-at instant the Pipeline wrote it for.
-    pub as_of_valid: Timestamp,
-    /// The Episodes of the Scope it was derived from, at least one.
-    pub citations: Vec<DerivedCitation>,
-}
-
-/// A Community as the Store holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Community {
-    /// The ID of this row.
-    pub id: CommunityId,
-    /// The ID that lasts across the rows of this Community.
-    pub lasting_id: LastingCommunityId,
-    /// The Community's Scope.
-    pub scope: Scope,
-    /// In order of Node ID.
-    pub members: Vec<NodeId>,
-    /// The generated Summary of the group.
-    pub content: String,
-    /// The valid-at instant it was written for.
-    pub as_of_valid: Timestamp,
-    /// When gnomon began to hold this row.
-    pub recorded_from: Timestamp,
-    /// When the row was closed, or `None` while it is current.
     pub recorded_to: Option<Timestamp>,
     /// In order of Episode ID, then property and place.
     pub citations: Vec<DerivedCitation>,

@@ -1,6 +1,6 @@
 //! The commit-time cleanups that refuse a changed Tenant claim (ADR-0056).
 
-use crate::helpers::{USER, WORKER, World, as_caller, claims, searchable_world};
+use crate::helpers::{USER, WORKER, World, as_caller, claims, searchable_world, write_community};
 use crate::support;
 use gnomon::{EpisodeId, NewEpisode, Scope, Store, TenantId};
 use serde_json::json;
@@ -138,23 +138,15 @@ async fn cleanup_world() -> CleanupWorld {
         .await
         .unwrap()
         .0;
-    let community = caller
-        .write_community(
-            TenantId(t1),
-            &gnomon::NewCommunity {
-                scope: Scope::new("support"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![gnomon::NodeId(made[1])],
-                content: "a Community to delete".into(),
-                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
-                citations: vec![gnomon::DerivedCitation::of(EpisodeId(w.t1_support))],
-            },
-            0,
-        )
-        .await
-        .unwrap()
-        .0;
+    let community = write_community(
+        &w.db,
+        t1,
+        "support",
+        &[made[1]],
+        "a Community to delete",
+        w.t1_support,
+    )
+    .await;
     // A Sentence of an Edge no driver deletes.
     let (owned, _) = caller
         .create_edge(

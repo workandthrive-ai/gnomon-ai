@@ -4,6 +4,7 @@
 
 use crate::helpers::{
     USER, WORKER, as_caller, assert_refused, claims, embed_gaps, tenant_tables, visible_ids, world,
+    write_community,
 };
 use crate::support;
 use crate::support::TestDb;
@@ -392,22 +393,18 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .await
         .unwrap();
-    single
-        .write_community(
-            None,
-            &gnomon::NewCommunity {
-                scope: Scope::new("support"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![node],
-                content: "Ada, on her own.".into(),
-                as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
-                citations: vec![gnomon::DerivedCitation::of(episode)],
-            },
-            count,
-        )
-        .await
-        .unwrap();
+    let tenant = single.transaction(None).await.unwrap();
+    let default_tenant = tenant.tenant().0;
+    tenant.rollback().await.unwrap();
+    write_community(
+        &db,
+        default_tenant,
+        "support",
+        &[node.0],
+        "Ada, on her own.",
+        episode.0,
+    )
+    .await;
     // Their embeddings and the others', for Search (`0004_search.sql`). The
     // search texts and token rows are written with each source.
     embed_gaps(&single, None, "support", 8).await;

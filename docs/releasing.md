@@ -7,8 +7,8 @@ generated code of the Node package or of the client disagrees.
 
 Every artifact carries the root `LICENSE`, and every artifact with compiled code carries
 `THIRD-PARTY-NOTICES` too. The second holds the licences of the Rust crates compiled into the
-artifacts and of the vendored Leiden code. The HTTP client compiles no crate in and holds none of
-that code, so it carries `LICENSE` alone, from a copy in its directory.
+artifacts. The HTTP client compiles no crate in, so it carries `LICENSE` alone, from a copy in its
+directory.
 `scripts/notices/generate.sh` writes the notices from `Cargo.lock` with cargo-about, so run it after any
 change to `Cargo.lock` and commit the result: the `lint` job runs it with `--check`.
 `scripts/pack-npm.sh` and `scripts/smoke/image.sh` fail when an npm tarball or the image lacks either

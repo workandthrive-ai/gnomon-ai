@@ -171,7 +171,7 @@
   none in another Tenant, each Edge Version's Sentence or none until the Store stores one, traversal
   As-of an instant with the neighbours' Versions then, a Node with no Versions staying while an Edge
   joins it, the batch As-of read of many Nodes, same-transaction replacement, and ranked merge and
-  bound statements on Edges. A Scope's Edges, as Community detection reads them, are those joining
+  bound statements on Edges. A Scope's Edges, as the read of a whole Scope returns them, are those joining
   two of its Nodes, with their Sentences. Last, three plan tests in one Scope of 60 Nodes and 120
   Edges with no statistics (`support::graph_plans`), each with nested loops on and off. A traversal
   (#221) reads its Node and its Node's Edges by one index scan of each key and no other Node or Edge

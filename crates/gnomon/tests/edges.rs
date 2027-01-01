@@ -1584,10 +1584,9 @@ async fn reading_an_edge_reads_its_endpoints_by_key() {
     }
 }
 
-/// The Edges a Scope's Community detection reads: each current Version of an
-/// Edge of the Scope that joins two different Nodes of the Scope, with its
-/// Sentence once one is stored. An Edge to a Node of another Scope is left
-/// out.
+/// The Edges `read_scope_edges` gives: each current Version of an Edge of the
+/// Scope that joins two different Nodes of the Scope, with its Sentence once
+/// one is stored. An Edge to a Node of another Scope is left out.
 #[tokio::test]
 async fn a_scope_s_edges_are_those_that_join_two_of_its_nodes() {
     use support::erasure::{World, at};
@@ -1642,7 +1641,7 @@ async fn a_scope_s_edges_are_those_that_join_two_of_its_nodes() {
     );
 }
 
-/// The Edges a Scope's Community detection reads hold at the valid-at
+/// The Edges `read_scope_edges` gives hold at the valid-at
 /// instant asked and were held at the known-at instant asked. An Edge of
 /// another Scope, one from a Node to itself, and one from or to a Node of
 /// another Scope are left out, though the caller sees both Scopes.

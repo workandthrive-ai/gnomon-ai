@@ -383,10 +383,8 @@ pub(super) async fn gap_nodes(
                         break 'pages;
                     }
                 }
-                // Sentences and embeddings come before Summaries, and
-                // Communities after them.
+                // Sentences and embeddings come before Summaries.
                 Gap::Sentence { .. } | Gap::Embedding { .. } => {}
-                Gap::Community { .. } => break 'pages,
             }
         }
         match page.next {
@@ -564,7 +562,7 @@ fn changes(before: &SummaryInputs, now: &SummaryInputs) -> usize {
 
 /// The Scope of each Episode looked up, or `None` for one that nothing new
 /// may cite: one that no longer exists, that the caller cannot read, or that
-/// is retracted. The commit-time check refuses a Summary or Community
+/// is retracted. The commit-time check refuses a Summary
 /// Citation of a retracted Episode (ADR-0028, #258).
 #[derive(Default)]
 pub(super) struct CitableScopes {

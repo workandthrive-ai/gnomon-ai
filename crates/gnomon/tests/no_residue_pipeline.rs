@@ -1,20 +1,18 @@
 //! No residue across the Pipeline's tables (#46, ADR-0003, ADR-0011, ADR-0013,
 //! ADR-0025, ADR-0054). Random Episodes go through `add_episode` with a
 //! scripted chat model and embedder, `maintain` writes the Sentences,
-//! embeddings, Node Summaries and Community Summaries, and random Erasures
-//! follow: of Episodes, Nodes and Edges, and at last of the Scope. After each
+//! embeddings and Node Summaries, and random Erasures follow: of Episodes, Nodes and Edges, and at last of the Scope. After each
 //! Erasure, and after the `maintain` that rebuilds what it deleted, an
 //! independent check reads every table of the schema from the catalog, past
 //! RLS (`support::erasure::assert_no_residue` and `assert_held_nowhere`):
 //!
 //! - no stage record, usage row, Sentence, search text, token row, name row,
-//!   embedding, Summary, Community or failure record names what was erased or
-//!   holds a value or a name only an erased Episode stated;
+//!   embedding, Summary or failure record names what was erased or holds a value or a name only an erased Episode stated;
 //! - no table but the Episodes' holds a value or a name that the graph held
 //!   before an Erasure and no longer does, since Erase Node and Erase Edge
 //!   keep the Episodes;
-//! - every Sentence, Summary and Community that drew on something the Erasure
-//!   removed is gone, and every other is still there;
+//! - every Sentence and Summary that drew on something the Erasure removed is
+//!   gone, and every other is still there;
 //! - every Version has a Citation to an Episode that stated its name and its
 //!   plan;
 //! - no stage record or usage row holds text, only a short code and counts;
@@ -24,9 +22,9 @@
 //! In every case a name travels. The first Episode calls its account by a
 //! name no other Episode states, and the second calls the same account by the
 //! name the other Episodes use, for another company. The scripted model
-//! judges the two one Node, so the second Episode's Sentence, the Summaries
-//! around it and a Community hold a name that Episode never stated. The first
-//! Episode is always among those erased, most often first.
+//! judges the two one Node, so the second Episode's Sentence and the Summaries
+//! around it hold a name that Episode never stated. The first Episode is
+//! always among those erased, most often first.
 //!
 //! The suite runs on the same images as the Store's no-residue suite, because
 //! it uses the same `TestDb` and `World`.
@@ -43,9 +41,7 @@ use gnomon::embed::{EmbedError, EmbedFuture, Embedded, Embedder, InputKind};
 use gnomon::model::{
     AttemptBudget, ModelClient, ModelFuture, ModelReply, ModelRequest, Models, ReplyUsage,
 };
-use gnomon::pipeline::{
-    AddEpisode, CommunityOutcome, KindBrief, Ontology, Pipeline, SummaryOutcome, Timing,
-};
+use gnomon::pipeline::{AddEpisode, KindBrief, Ontology, Pipeline, SummaryOutcome, Timing};
 use gnomon::{
     DerivedCitation, EdgeId, EpisodeId, Gap, NewSummary, NodeId, Scope, StageStatus, ValidTime,
 };
@@ -232,9 +228,8 @@ struct Log {
 type Shared = Arc<Mutex<Log>>;
 
 /// A chat model that reads an Episode written as `account|company|marker`
-/// and answers every step of the Pipeline from it, and a Node Summary, a
-/// Community Summary or a Sentence from what it is given, so those hold the
-/// names it is given. It judges two names of one account one Node.
+/// and answers every step of the Pipeline from it, and a Node Summary or a
+/// Sentence from what it is given, so those hold the names it is given. It judges two names of one account one Node.
 struct Chat {
     log: Shared,
     /// Erasures to run while calls are under way.
@@ -246,7 +241,6 @@ struct Chat {
 enum Writes {
     Sentences,
     Summary,
-    Community,
 }
 
 /// The Erasures to run while calls are under way, one a call: the first runs
@@ -325,11 +319,7 @@ impl ModelClient for Chat {
         } else {
             let data: Value =
                 serde_json::from_str(text.split_once('\n').unwrap().1).expect("JSON input");
-            if data.get("node").is_some() {
-                json!({ "summary": format!("Profile {} {}", data["node"], data["sentences"]) })
-            } else {
-                json!({ "summary": format!("Group {} {}", data["summaries"], data["sentences"]) })
-            }
+            json!({ "summary": format!("Profile {} {}", data["node"], data["sentences"]) })
         };
         let mut reply = ModelReply::new(reply.to_string());
         reply.usage = usage("scripted-chat");
@@ -337,8 +327,6 @@ impl ModelClient for Chat {
             Some(Writes::Sentences)
         } else if text.starts_with("The Node, ") {
             Some(Writes::Summary)
-        } else if text.starts_with("The Community, ") {
-            Some(Writes::Community)
         } else {
             None
         };
@@ -446,11 +434,11 @@ async fn count(admin: &Client, sql: &str) -> i64 {
     admin.query_one(sql, &[]).await.unwrap().get(0)
 }
 
-/// A Sentence, Summary or Community, current or closed.
+/// A Sentence or Summary, current or closed.
 #[derive(Debug, Clone, PartialEq)]
 struct Text {
     table: String,
-    /// The Version of a Sentence, or the Summary's or Community's own ID.
+    /// The Version of a Sentence, or the Summary's own ID.
     id: Uuid,
     content: String,
     /// The Nodes whose names or texts its writer was given.
@@ -485,14 +473,7 @@ async fn graph(admin: &Client, w: &World) -> Graph {
              select 'summary', x.id, x.content, array[x.node_id], null,
                     array(select c.episode_id from gnomon.summary_citation c
                           where c.tenant_id = x.tenant_id and c.summary_id = x.id)
-             from gnomon.summary x where x.tenant_id = $1
-             union all
-             select 'community', x.id, x.content,
-                    array(select m.node_id from gnomon.community_member m
-                          where m.tenant_id = x.tenant_id and m.community_id = x.id), null,
-                    array(select c.episode_id from gnomon.community_citation c
-                          where c.tenant_id = x.tenant_id and c.community_id = x.id)
-             from gnomon.community x where x.tenant_id = $1",
+             from gnomon.summary x where x.tenant_id = $1",
             &tenant,
         )
         .await
@@ -584,22 +565,19 @@ const EDGES: &str = "select e.id from gnomon.edge e
 struct Texts {
     sentences: usize,
     summaries: usize,
-    communities: usize,
 }
 
 impl Texts {
     fn count(&mut self, text: &Text) {
         match text.table.as_str() {
             "sentence" => self.sentences += 1,
-            "summary" => self.summaries += 1,
-            _ => self.communities += 1,
+            _ => self.summaries += 1,
         }
     }
 
     fn add(&mut self, other: Texts) {
         self.sentences += other.sentences;
         self.summaries += other.summaries;
-        self.communities += other.communities;
     }
 }
 
@@ -652,8 +630,8 @@ fn assert_reach(
     for text in &before.texts {
         // A Sentence goes with its Edge, or with a name of one of its ends.
         // A recomputed Edge loses the Sentences of some Versions only. A
-        // Summary or a Community goes with a reached Node, or with an Episode
-        // it cites. `by_an_edge` is whether it would go with no name lost.
+        // Summary goes with a reached Node, or with an Episode it cites.
+        // `by_an_edge` is whether it would go with no name lost.
         let (must_go, may_go, by_an_edge) = match text.edge {
             Some(edge) => {
                 let erased = removed.edges.contains(&edge);
@@ -714,7 +692,6 @@ struct Erasures {
 struct Reached {
     erasures: Erasures,
     summaries: i64,
-    community_summaries: i64,
     sentences: i64,
     embeddings: i64,
     usage_rows: i64,
@@ -857,7 +834,6 @@ async fn run(case: &Case) -> Reached {
     assert_invariants(&admin).await;
     let mut reached = Reached {
         summaries: count(&admin, "select count(*) from gnomon.summary").await,
-        community_summaries: count(&admin, "select count(*) from gnomon.community").await,
         sentences: count(
             &admin,
             "select count(*) from gnomon.search_text t
@@ -871,15 +847,13 @@ async fn run(case: &Case) -> Reached {
         ..Reached::default()
     };
     // Where the first Episode's name has travelled: into the Sentences of
-    // other Episodes' Edges, into Summaries that do not cite it, and into
-    // Communities.
+    // other Episodes' Edges, and into Summaries that do not cite it.
     let travelling = case.episodes[0].name(0);
     let with_company = COMPANIES[case.episodes[1].company];
     for text in graph(&admin, &w).await.texts {
         let elsewhere = match text.table.as_str() {
             "sentence" => text.content.contains(with_company),
-            "summary" => !text.cites.contains(&episodes[0].0),
-            _ => true,
+            _ => !text.cites.contains(&episodes[0].0),
         };
         if elsewhere && text.content.contains(&travelling) {
             reached.carried.count(&text);
@@ -1173,18 +1147,10 @@ async fn a_sentence_the_model_wrote_while_its_name_was_erased_is_read_and_writte
     }
 }
 
-/// The Summaries or the Communities the Store holds, past RLS.
-async fn prose(admin: &Client, writes: Writes) -> Vec<String> {
-    let table = match writes {
-        Writes::Summary => "summary",
-        Writes::Community => "community",
-        Writes::Sentences => panic!("not prose of a Node or a Community"),
-    };
+/// The Summaries the Store holds, past RLS.
+async fn prose(admin: &Client) -> Vec<String> {
     admin
-        .query(
-            &format!("select content from gnomon.{table} order by 1"),
-            &[],
-        )
+        .query("select content from gnomon.summary order by 1", &[])
         .await
         .unwrap()
         .iter()
@@ -1192,16 +1158,13 @@ async fn prose(admin: &Client, writes: Writes) -> Vec<String> {
         .collect()
 }
 
-/// The inputs of the calls for `writes` since `before`.
-fn asked(log: &Shared, before: usize, writes: Writes) -> Vec<String> {
-    let header = match writes {
-        Writes::Summary => "The Node, ",
-        Writes::Community => "The Community, ",
-        Writes::Sentences => "The Edge Versions",
-    };
-    log.lock().unwrap().chat[before..]
+/// The inputs of the calls for a Summary.
+fn asked(log: &Shared) -> Vec<String> {
+    log.lock()
+        .unwrap()
+        .chat
         .iter()
-        .filter(|text| text.starts_with(header))
+        .filter(|text| text.starts_with("The Node, "))
         .cloned()
         .collect()
 }
@@ -1224,155 +1187,88 @@ async fn node_named_apart(w: &World, name: &str) -> EpisodeId {
     named
 }
 
-/// Three Nodes joined by the Sentences of another Episode, and a fourth that
-/// only the returned Episode states, joined to one of them.
-async fn group_named_apart(w: &World, name: &str) -> EpisodeId {
-    let kept = w.episode(at(2024, 1, 1), None).await;
-    let named = w.episode(at(2024, 1, 2), None).await;
-    let account = w
-        .node(
-            "account",
-            kept,
-            ValidTime::UNKNOWN,
-            json!({ "name": "ann" }),
-        )
-        .await;
-    for (company, said_by) in [("alpha", kept), ("beta", kept), (name, named)] {
-        let node = w
-            .node(
-                "company",
-                said_by,
-                ValidTime::UNKNOWN,
-                json!({ "name": company }),
-            )
-            .await;
-        let edge = w
-            .edge(
-                account,
-                node,
-                said_by,
-                ValidTime::UNKNOWN,
-                json!({ "share": 1 }),
-            )
-            .await;
-        let version = w.current_edge_version(edge, at(2025, 1, 1)).await;
-        w.store_sentence(version, &format!("ann owns {company}"))
-            .await;
-    }
-    named
-}
-
-/// A Node's or a Community's Summary holds a name, and the Episode that alone
+/// A Node's Summary holds a name, and the Episode that alone
 /// states it is erased while the model writes it (ADR-0054). The reply is
 /// dropped, and the model is asked again with what the Store holds by then.
 #[tokio::test]
 async fn a_summary_the_model_wrote_while_its_name_was_erased_is_read_and_written_again() {
-    for writes in [Writes::Summary, Writes::Community] {
-        for path in ["stage", "maintain"] {
-            let what = format!("{writes:?}, {path}");
-            let w = Arc::new(World::new().await);
-            let admin = w.db.admin().await;
-            let log: Shared = Arc::default();
-            let meanwhile = Meanwhile::default();
-            let pipeline = pipeline_erasing(&log, meanwhile.clone());
-            let caller = w.caller();
-            let scope = Scope::new(SCOPE);
-            let name = name_of_its_own(0, 0);
-            let named = if writes == Writes::Summary {
-                node_named_apart(&w, &name).await
-            } else {
-                group_named_apart(&w, &name).await
-            };
+    for path in ["stage", "maintain"] {
+        let w = Arc::new(World::new().await);
+        let admin = w.db.admin().await;
+        let log: Shared = Arc::default();
+        let meanwhile = Meanwhile::default();
+        let pipeline = pipeline_erasing(&log, meanwhile.clone());
+        let caller = w.caller();
+        let scope = Scope::new(SCOPE);
+        let name = name_of_its_own(0, 0);
+        let named = node_named_apart(&w, &name).await;
 
-            meanwhile
-                .lock()
-                .unwrap()
-                .push_back((writes, w.clone(), named));
-            let now = at(2025, 1, 1);
-            if path == "maintain" {
-                let report = pipeline
-                    .maintain(&caller, w.tenant, &scope, now)
-                    .await
-                    .unwrap();
-                assert!(report.failures.is_empty(), "{what}: {:?}", report.failures);
-                let outcomes: Vec<bool> = if writes == Writes::Summary {
-                    report
-                        .summaries
-                        .nodes
-                        .iter()
-                        .map(|(_, o)| matches!(o, SummaryOutcome::Written(_)))
-                        .collect()
-                } else {
-                    report
-                        .communities
-                        .communities
-                        .iter()
-                        .map(|c| matches!(c.outcome, CommunityOutcome::Written(_)))
-                        .collect()
-                };
-                assert_eq!(outcomes, [true], "{what}: {report:?}");
-            } else if writes == Writes::Summary {
-                let refresh = pipeline
-                    .refresh_summaries(&caller, w.tenant, &scope, &[], now)
-                    .await
-                    .unwrap();
-                assert!(
-                    matches!(refresh.nodes[..], [(_, SummaryOutcome::Written(_))]),
-                    "{what}: {refresh:?}"
-                );
-            } else {
-                let refresh = pipeline
-                    .refresh_communities(&caller, w.tenant, &scope, now)
-                    .await
-                    .unwrap();
-                assert!(
-                    matches!(
-                        &refresh.communities[..],
-                        [c] if matches!(c.outcome, CommunityOutcome::Written(_))
-                    ),
-                    "{what}: {refresh:?}"
-                );
-            }
+        meanwhile
+            .lock()
+            .unwrap()
+            .push_back((Writes::Summary, w.clone(), named));
+        let now = at(2025, 1, 1);
+        if path == "maintain" {
+            let report = pipeline
+                .maintain(&caller, w.tenant, &scope, now)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{path}: {:?}", report.failures);
+            let outcomes: Vec<bool> = report
+                .summaries
+                .nodes
+                .iter()
+                .map(|(_, o)| matches!(o, SummaryOutcome::Written(_)))
+                .collect();
+            assert_eq!(outcomes, [true], "{path}: {report:?}");
+        } else {
+            let refresh = pipeline
+                .refresh_summaries(&caller, w.tenant, &scope, &[], now)
+                .await
+                .unwrap();
             assert!(
-                meanwhile.lock().unwrap().is_empty(),
-                "{what}: nothing erased"
+                matches!(refresh.nodes[..], [(_, SummaryOutcome::Written(_))]),
+                "{path}: {refresh:?}"
             );
-
-            let stored = prose(&admin, writes).await;
-            assert_eq!(stored.len(), 1, "{what}: {stored:?}");
-            assert!(
-                !stored[0].contains(&name),
-                "{what}: a text holds the erased name {name}: {}",
-                stored[0]
-            );
-            // The first call held the name, and the second was made from what
-            // the Store held after the Erasure.
-            let asked = asked(&log, 0, writes);
-            let naming: Vec<bool> = asked.iter().map(|a| a.contains(&name)).collect();
-            assert_eq!(naming, [true, false], "{what}: {asked:?}");
-
-            let erased = [name.as_str()];
-            assert_held_nowhere(&admin, &erased, &[]).await;
-            assert_no_residue(
-                &admin,
-                &Residue {
-                    episodes: &[named.0],
-                    nodes: &[],
-                    edges: &[],
-                    versions: &[],
-                    recomputed: &[],
-                    markers: &erased,
-                },
-            )
-            .await;
         }
+        assert!(
+            meanwhile.lock().unwrap().is_empty(),
+            "{path}: nothing erased"
+        );
+
+        let stored = prose(&admin).await;
+        assert_eq!(stored.len(), 1, "{path}: {stored:?}");
+        assert!(
+            !stored[0].contains(&name),
+            "{path}: a text holds the erased name {name}: {}",
+            stored[0]
+        );
+        // The first call held the name, and the second was made from what
+        // the Store held after the Erasure.
+        let asked = asked(&log);
+        let naming: Vec<bool> = asked.iter().map(|a| a.contains(&name)).collect();
+        assert_eq!(naming, [true, false], "{path}: {asked:?}");
+
+        let erased = [name.as_str()];
+        assert_held_nowhere(&admin, &erased, &[]).await;
+        assert_no_residue(
+            &admin,
+            &Residue {
+                episodes: &[named.0],
+                nodes: &[],
+                edges: &[],
+                versions: &[],
+                recomputed: &[],
+                markers: &erased,
+            },
+        )
+        .await;
     }
 }
 
 /// An account that owns two companies, in the Sentences of one Episode. Only
 /// the returned Episode states the second company's name, so the account's
-/// Summary and the Community hold it and cite nothing of that Episode. It
-/// returns the account.
+/// Summary holds it and cites nothing of that Episode. It returns the account.
 async fn name_in_a_neighbours_sentence(w: &World, name: &str) -> (EpisodeId, NodeId) {
     let kept = w.episode(at(2024, 1, 1), None).await;
     let named = w.episode(at(2024, 1, 2), None).await;
@@ -1415,56 +1311,48 @@ async fn name_in_a_neighbours_sentence(w: &World, name: &str) -> (EpisodeId, Nod
 /// text waits for that Sentence to be written again.
 #[tokio::test]
 async fn a_name_erased_during_a_call_stays_out_of_a_text_that_does_not_cite_its_episode() {
-    for writes in [Writes::Summary, Writes::Community] {
-        for path in ["stage", "maintain"] {
-            let what = format!("{writes:?}, {path}");
-            let w = Arc::new(World::new().await);
-            let admin = w.db.admin().await;
-            let log: Shared = Arc::default();
-            let meanwhile = Meanwhile::default();
-            let pipeline = pipeline_erasing(&log, meanwhile.clone());
-            let caller = w.caller();
-            let scope = Scope::new(SCOPE);
-            let name = name_of_its_own(0, 0);
-            let (named, account) = name_in_a_neighbours_sentence(&w, &name).await;
+    for path in ["stage", "maintain"] {
+        let w = Arc::new(World::new().await);
+        let admin = w.db.admin().await;
+        let log: Shared = Arc::default();
+        let meanwhile = Meanwhile::default();
+        let pipeline = pipeline_erasing(&log, meanwhile.clone());
+        let caller = w.caller();
+        let scope = Scope::new(SCOPE);
+        let name = name_of_its_own(0, 0);
+        let (named, account) = name_in_a_neighbours_sentence(&w, &name).await;
 
-            meanwhile
-                .lock()
-                .unwrap()
-                .push_back((writes, w.clone(), named));
-            let now = at(2025, 1, 1);
-            if path == "maintain" {
-                pipeline
-                    .maintain(&caller, w.tenant, &scope, now)
-                    .await
-                    .unwrap();
-            } else if writes == Writes::Summary {
-                pipeline
-                    .refresh_summaries(&caller, w.tenant, &scope, &[account], now)
-                    .await
-                    .unwrap();
-            } else {
-                pipeline
-                    .refresh_communities(&caller, w.tenant, &scope, now)
-                    .await
-                    .unwrap();
-            }
-            assert!(
-                meanwhile.lock().unwrap().is_empty(),
-                "{what}: nothing erased"
-            );
-            assert!(
-                asked(&log, 0, writes)[0].contains(&name),
-                "{what}: the call did not hold the name"
-            );
-
-            let stored = prose(&admin, writes).await;
-            assert!(
-                stored.iter().all(|text| !text.contains(&name)),
-                "{what}: a text holds the erased name {name}: {stored:?}"
-            );
-            assert_held_nowhere(&admin, &[name.as_str()], &[]).await;
+        meanwhile
+            .lock()
+            .unwrap()
+            .push_back((Writes::Summary, w.clone(), named));
+        let now = at(2025, 1, 1);
+        if path == "maintain" {
+            pipeline
+                .maintain(&caller, w.tenant, &scope, now)
+                .await
+                .unwrap();
+        } else {
+            pipeline
+                .refresh_summaries(&caller, w.tenant, &scope, &[account], now)
+                .await
+                .unwrap();
         }
+        assert!(
+            meanwhile.lock().unwrap().is_empty(),
+            "{path}: nothing erased"
+        );
+        assert!(
+            asked(&log)[0].contains(&name),
+            "{path}: the call did not hold the name"
+        );
+
+        let stored = prose(&admin).await;
+        assert!(
+            stored.iter().all(|text| !text.contains(&name)),
+            "{path}: a text holds the erased name {name}: {stored:?}"
+        );
+        assert_held_nowhere(&admin, &[name.as_str()], &[]).await;
     }
 }
 
@@ -1474,72 +1362,62 @@ async fn a_name_erased_during_a_call_stays_out_of_a_text_that_does_not_cite_its_
 /// text (ADR-0054).
 #[tokio::test]
 async fn a_refresh_reads_the_erasure_count_before_its_inputs() {
-    for writes in [Writes::Summary, Writes::Community] {
-        let w = World::new().await;
-        let admin = w.db.admin().await;
-        let log: Shared = Arc::default();
-        let pipeline = pipeline_erasing(&log, Meanwhile::default());
-        let caller = w.caller();
-        let scope = Scope::new(SCOPE);
-        let name = name_of_its_own(0, 0);
-        let (named, account) = name_in_a_neighbours_sentence(&w, &name).await;
-        // Only the account has no Summary, so the refresh reads it first.
-        for gap in nodes_without_a_summary(&w).await {
-            if gap != account {
-                let summary = NewSummary {
-                    scope: scope.clone(),
-                    node: gap,
-                    content: "A company.".into(),
-                    as_of_valid: at(2025, 1, 1),
-                    citations: vec![DerivedCitation::of(named)],
-                };
-                w.write_summary(&caller, &summary).await.unwrap();
-            }
+    let w = World::new().await;
+    let admin = w.db.admin().await;
+    let log: Shared = Arc::default();
+    let pipeline = pipeline_erasing(&log, Meanwhile::default());
+    let caller = w.caller();
+    let scope = Scope::new(SCOPE);
+    let name = name_of_its_own(0, 0);
+    let (named, account) = name_in_a_neighbours_sentence(&w, &name).await;
+    // Only the account has no Summary, so the refresh reads it first.
+    for gap in nodes_without_a_summary(&w).await {
+        if gap != account {
+            let summary = NewSummary {
+                scope: scope.clone(),
+                node: gap,
+                content: "A company.".into(),
+                as_of_valid: at(2025, 1, 1),
+                citations: vec![DerivedCitation::of(named)],
+            };
+            w.write_summary(&caller, &summary).await.unwrap();
         }
-
-        let holder = w.db.admin().await;
-        holder
-            .batch_execute(
-                "begin; lock table gnomon.erasure_count in access exclusive mode;
-                 set local role gnomon_worker",
-            )
-            .await
-            .unwrap();
-        let now = at(2025, 1, 1);
-        let mut refreshing = Box::pin(async {
-            if writes == Writes::Summary {
-                let refreshed = pipeline.refresh_summaries(&caller, w.tenant, &scope, &[], now);
-                refreshed.await.map(drop)
-            } else {
-                let refreshed = pipeline.refresh_communities(&caller, w.tenant, &scope, now);
-                refreshed.await.map(drop)
-            }
-        });
-        tokio::select! {
-            done = &mut refreshing => panic!("{writes:?}: the refresh did not wait: {done:?}"),
-            () = w.until_waiting(1) => {}
-        }
-        holder
-            .batch_execute(&format!(
-                "select set_config('request.jwt.claims', '{}', true);
-                 select gnomon.erase_episode('{}', '{}');
-                 commit",
-                w.claims(),
-                w.tenant.0,
-                named.0
-            ))
-            .await
-            .unwrap();
-        refreshing.await.unwrap();
-
-        let stored = prose(&admin, writes).await;
-        let asked = asked(&log, 0, writes);
-        assert!(
-            asked.iter().chain(&stored).all(|t| !t.contains(&name)),
-            "{writes:?}: read before the count: {asked:?} {stored:?}"
-        );
-        assert_held_nowhere(&admin, &[name.as_str()], &[]).await;
     }
+
+    let holder = w.db.admin().await;
+    holder
+        .batch_execute(
+            "begin; lock table gnomon.erasure_count in access exclusive mode;
+             set local role gnomon_worker",
+        )
+        .await
+        .unwrap();
+    let now = at(2025, 1, 1);
+    let mut refreshing = Box::pin(pipeline.refresh_summaries(&caller, w.tenant, &scope, &[], now));
+    tokio::select! {
+        done = &mut refreshing => panic!("the refresh did not wait: {done:?}"),
+        () = w.until_waiting(1) => {}
+    }
+    holder
+        .batch_execute(&format!(
+            "select set_config('request.jwt.claims', '{}', true);
+             select gnomon.erase_episode('{}', '{}');
+             commit",
+            w.claims(),
+            w.tenant.0,
+            named.0
+        ))
+        .await
+        .unwrap();
+    refreshing.await.unwrap();
+
+    let stored = prose(&admin).await;
+    let asked = asked(&log);
+    assert!(
+        asked.iter().chain(&stored).all(|t| !t.contains(&name)),
+        "read before the count: {asked:?} {stored:?}"
+    );
+    assert_held_nowhere(&admin, &[name.as_str()], &[]).await;
 }
 
 /// The Nodes of the Scope with no Summary.
@@ -1562,75 +1440,47 @@ async fn nodes_without_a_summary(w: &World) -> Vec<NodeId> {
 /// conflict runs a transaction again, the text is left for the next run.
 #[tokio::test]
 async fn a_summary_every_reading_of_which_an_erasure_outdates_is_left_for_the_next_run() {
-    for writes in [Writes::Summary, Writes::Community] {
-        let w = Arc::new(World::new().await);
-        let admin = w.db.admin().await;
-        let log: Shared = Arc::default();
-        let meanwhile = Meanwhile::default();
-        let pipeline = pipeline_erasing(&log, meanwhile.clone());
-        let caller = w.caller();
-        let scope = Scope::new(SCOPE);
-        if writes == Writes::Summary {
-            node_named_apart(&w, "ann").await;
-        } else {
-            group_named_apart(&w, "gamma").await;
-        }
-        // One Erasure for the first call and one for each rerun, each of an
-        // Episode that states nothing the texts are written from.
-        for _ in 0..4 {
-            let unrelated = w.episode(at(2024, 3, 1), None).await;
-            meanwhile
-                .lock()
-                .unwrap()
-                .push_back((writes, w.clone(), unrelated));
-        }
-        let now = at(2025, 1, 1);
-        let report = pipeline
-            .maintain(&caller, w.tenant, &scope, now)
-            .await
-            .unwrap();
-
-        assert!(meanwhile.lock().unwrap().is_empty(), "{writes:?}");
-        assert!(
-            report.failures.is_empty(),
-            "{writes:?}: {:?}",
-            report.failures
-        );
-        assert!(!report.is_empty(), "{writes:?}: work is left");
-        if writes == Writes::Summary {
-            assert!(
-                matches!(
-                    report.summaries.nodes[..],
-                    [(_, SummaryOutcome::ErasureCountMoved)]
-                ),
-                "{report:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    &report.communities.communities[..],
-                    [c] if c.outcome == CommunityOutcome::ErasureCountMoved
-                ),
-                "{report:?}"
-            );
-            assert_eq!(report.communities.ended, []);
-        }
-        assert_eq!(
-            prose(&admin, writes).await,
-            Vec::<String>::new(),
-            "{writes:?}"
-        );
-        assert_eq!(asked(&log, 0, writes).len(), 4, "{writes:?}");
-
-        let report = pipeline
-            .maintain(&caller, w.tenant, &scope, now)
-            .await
-            .unwrap();
-        assert!(
-            !prose(&admin, writes).await.is_empty(),
-            "{writes:?}: {report:?}"
-        );
+    let w = Arc::new(World::new().await);
+    let admin = w.db.admin().await;
+    let log: Shared = Arc::default();
+    let meanwhile = Meanwhile::default();
+    let pipeline = pipeline_erasing(&log, meanwhile.clone());
+    let caller = w.caller();
+    let scope = Scope::new(SCOPE);
+    node_named_apart(&w, "ann").await;
+    // One Erasure for the first call and one for each rerun, each of an
+    // Episode that states nothing the texts are written from.
+    for _ in 0..4 {
+        let unrelated = w.episode(at(2024, 3, 1), None).await;
+        meanwhile
+            .lock()
+            .unwrap()
+            .push_back((Writes::Summary, w.clone(), unrelated));
     }
+    let now = at(2025, 1, 1);
+    let report = pipeline
+        .maintain(&caller, w.tenant, &scope, now)
+        .await
+        .unwrap();
+
+    assert!(meanwhile.lock().unwrap().is_empty());
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(!report.is_empty(), "work is left");
+    assert!(
+        matches!(
+            report.summaries.nodes[..],
+            [(_, SummaryOutcome::ErasureCountMoved)]
+        ),
+        "{report:?}"
+    );
+    assert_eq!(prose(&admin).await, Vec::<String>::new());
+    assert_eq!(asked(&log).len(), 4);
+
+    let report = pipeline
+        .maintain(&caller, w.tenant, &scope, now)
+        .await
+        .unwrap();
+    assert!(!prose(&admin).await.is_empty(), "{report:?}");
 }
 
 #[test]
@@ -1653,7 +1503,6 @@ fn after_random_episodes_and_erasures_no_table_the_pipeline_wrote_holds_what_was
         t.erasures.edge += r.erasures.edge;
         t.erasures.scope += r.erasures.scope;
         t.summaries += r.summaries;
-        t.community_summaries += r.community_summaries;
         t.sentences += r.sentences;
         t.embeddings += r.embeddings;
         t.usage_rows += r.usage_rows;
@@ -1668,32 +1517,26 @@ fn after_random_episodes_and_erasures_no_table_the_pipeline_wrote_holds_what_was
     let t = total.get();
     println!(
         "{} Episode, {} Node, {} Edge and {} Scope Erasures removed a text; before them {} \
-         Summaries, {} Communities, {} Sentences, {} embeddings, {} usage rows and {} stage \
+         Summaries, {} Sentences, {} embeddings, {} usage rows and {} stage \
          records were checked",
         t.erasures.episode,
         t.erasures.node,
         t.erasures.edge,
         t.erasures.scope,
         t.summaries,
-        t.community_summaries,
         t.sentences,
         t.embeddings,
         t.usage_rows,
         t.stage_records
     );
     println!(
-        "A name travelled into {} Sentences, {} Summaries and {} Communities",
-        t.carried.sentences, t.carried.summaries, t.carried.communities
+        "A name travelled into {} Sentences and {} Summaries",
+        t.carried.sentences, t.carried.summaries
     );
     println!(
-        "They had to leave {} Sentences, {} Summaries and {} Communities, and a lost name alone \
-         reached {} Sentences, {} Summaries and {} Communities that held it",
-        t.kept.sentences,
-        t.kept.summaries,
-        t.kept.communities,
-        t.travelled.sentences,
-        t.travelled.summaries,
-        t.travelled.communities
+        "They had to leave {} Sentences and {} Summaries, and a lost name alone reached {} \
+         Sentences and {} Summaries that held it",
+        t.kept.sentences, t.kept.summaries, t.travelled.sentences, t.travelled.summaries
     );
     // The cases reached every table the Erasures are checked against.
     assert!(t.erasures.episode > 0, "no Erase Episode removed a text");
@@ -1701,7 +1544,6 @@ fn after_random_episodes_and_erasures_no_table_the_pipeline_wrote_holds_what_was
     assert!(t.erasures.edge > 0, "no Erase Edge removed a text");
     assert!(t.erasures.scope > 0, "no Erase Scope removed a text");
     assert!(t.summaries > 0, "no case wrote a Node Summary");
-    assert!(t.community_summaries > 0, "no case wrote a Community");
     assert!(t.sentences > 0, "no case wrote a Sentence");
     assert!(t.embeddings > 0, "no case wrote an embedding");
     assert!(t.usage_rows > 0, "no case wrote a usage row");
@@ -1710,10 +1552,6 @@ fn after_random_episodes_and_erasures_no_table_the_pipeline_wrote_holds_what_was
     // texts that drew on nothing erased were there to be left.
     assert!(t.carried.sentences > 0, "no name travelled into a Sentence");
     assert!(t.carried.summaries > 0, "no name travelled into a Summary");
-    assert!(
-        t.carried.communities > 0,
-        "no name travelled into a Community"
-    );
     assert!(
         t.travelled.sentences > 0,
         "no lost name alone reached a Sentence"

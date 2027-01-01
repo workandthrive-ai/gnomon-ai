@@ -609,13 +609,6 @@ pub enum HitView {
         /// The ID of the Node it describes.
         node: Uuid,
     },
-    /// A Community row, and the ID that lasts across its rows.
-    Community {
-        /// The Community row's ID.
-        community: Uuid,
-        /// The ID that lasts across the Community's rows.
-        lasting: Option<Uuid>,
-    },
 }
 
 /// Where a branch ranked a result: its own measure and its place, from 1.
@@ -661,7 +654,7 @@ pub struct SearchResultView {
     pub neighbourhood: Option<BranchRankView<i32>>,
     /// The Episodes that cite what the result is about: a Version's Node or
     /// Edge, through any of its Versions valid at the Search's valid-at
-    /// instant, or the Summary or Community itself.
+    /// instant, or the Summary itself.
     pub mentions: SignalRankView,
     /// The Edges joining the Nodes the result is about, other than the Edge
     /// the result is.
@@ -712,7 +705,7 @@ pub struct EpisodeHitView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct SearchResponse {
-    /// The Versions, Summaries and Communities, best first.
+    /// The Versions and Summaries, best first.
     pub results: Vec<SearchResultView>,
     /// The Episodes, in a list and a ranking of their own, best first.
     pub episodes: Vec<EpisodeHitView>,
@@ -809,10 +802,6 @@ pub async fn search(
                         SearchHit::Summary { summary, node } => HitView::Summary {
                             summary: summary.0,
                             node: node.0,
-                        },
-                        SearchHit::Community(c) => HitView::Community {
-                            community: c.0,
-                            lasting: r.lasting_community.map(|l| l.0),
                         },
                     },
                     scope: r.scope.to_string(),

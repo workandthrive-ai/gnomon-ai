@@ -692,14 +692,6 @@ pub struct PipelineConfig {
     /// before it regenerates the Node's Summary. A Node with no Summary gets
     /// one at once. It defaults to 1.
     pub summary_min_changes: usize,
-    /// How many changes to a Community's members, to a member's Summary or to
-    /// a Sentence between members a refresh waits for before it regenerates
-    /// the Community's Summary. A new Community is written at once. It
-    /// defaults to 1.
-    pub community_min_changes: usize,
-    /// The most Nodes in a Community the default detector builds. It defaults
-    /// to 100.
-    pub community_size_cap: usize,
     /// The longest one stage may run, in seconds. A stage that runs longer
     /// fails and is retried after a backoff. It defaults to 300.
     pub stage_deadline: std::num::NonZeroU64,
@@ -715,7 +707,7 @@ pub struct PipelineConfig {
     /// out, it is 30 in the server and [`BINDING_QUEUE_GRACE`] in a binding
     /// ([`binding`](Self::binding)).
     pub queue_grace: Option<u64>,
-    /// How long a graph write or a Community write waits for its Scope's
+    /// How long a graph write waits for its Scope's
     /// lock before it rolls back and runs again, in seconds. It defaults to
     /// 5. It is at least 1, because PostgreSQL's `lock_timeout` of 0 waits
     /// forever. Configuration refuses a value at or above a non-zero
@@ -782,8 +774,6 @@ impl Default for PipelineConfig {
             max_background_episodes: 5,
             allow_source_retractions: true,
             summary_min_changes: 1,
-            community_min_changes: 1,
-            community_size_cap: 100,
             stage_deadline: std::num::NonZeroU64::new(timing.stage_deadline.as_secs())
                 .expect("the default stage deadline is at least a second"),
             lease_margin: timing.lease_margin.as_secs(),

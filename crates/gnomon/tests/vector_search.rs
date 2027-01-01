@@ -1,8 +1,7 @@
 //! Seam 1, embeddings and the vector branch of Search (ADR-0010): the one call
 //! that stores an embedding for every row of a Scope with its text, and a query
-//! embedding at a valid-at and a known-at instant finding the nearest Versions,
-//! Summaries and Communities at full precision, exactly over the rows the
-//! caller can see. Everything goes through the Rust core's Store API against
+//! embedding at a valid-at and a known-at instant finding the nearest Versions
+//! and Summaries at full precision, exactly over the rows the caller can see. Everything goes through the Rust core's Store API against
 //! real Postgres, and a search is the one Search call with every other branch
 //! weighted 0. The adversarial cases live in sql_boundary/embeddings.rs.
 
@@ -12,8 +11,8 @@ mod support;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EpisodeId, Gap, KindOf, Mention,
-    NewCommunity, NewKind, NewNode, NewSummary, NodeId, Patch, Precision, Scope, SearchHit,
-    SearchRequest, ValidTime, VersionId, Versioned,
+    NewKind, NewNode, NewSummary, NodeId, Patch, Precision, Scope, SearchHit, SearchRequest,
+    ValidTime, VersionId, Versioned,
 };
 use jiff::SignedDuration;
 use serde_json::{Value, json};
@@ -192,8 +191,8 @@ async fn a_repeated_text_of_a_scope_has_one_full_vector_and_is_not_a_gap() {
     assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
 
     // After it, a Refinement of the first, which states the start it left
-    // unknown and so has the same text (ADR-0008), a third account, and a
-    // Summary and a Community with the same text. None is a gap.
+    // unknown and so has the same text (ADR-0008), and a third account with
+    // that text. None is a gap.
     let refined_at = w
         .caller()
         .state_bound(
@@ -263,8 +262,8 @@ async fn a_repeated_text_of_a_scope_has_one_full_vector_and_is_not_a_gap() {
 
 #[tokio::test]
 async fn the_one_call_attaches_a_vector_to_every_source_and_name_with_the_text() {
-    // One text in five places: a Node Version's text and its name, an Edge
-    // Version's Sentence, a Summary and a Community.
+    // One text in four places: a Node Version's text and its name, an Edge
+    // Version's Sentence and a Summary.
     let w = World::new().await;
     let e = w.episode(at(2024, 1, 1), None).await;
     let text = "Ada owns Acme";
@@ -278,21 +277,6 @@ async fn the_one_call_attaches_a_vector_to_every_source_and_name_with_the_text()
     let edge_version = w.current_edge_version(owns, at(2024, 6, 1)).await;
     w.store_sentence(edge_version, text).await;
     let s = summary(&w, node, text, e).await;
-    let c = w
-        .write_community(
-            &w.caller(),
-            &NewCommunity {
-                scope: Scope::new(SCOPE),
-                replaces: vec![],
-                inherits: None,
-                members: vec![node],
-                content: text.into(),
-                as_of_valid: at(2024, 3, 1),
-                citations: vec![DerivedCitation::of(e)],
-            },
-        )
-        .await
-        .unwrap();
     assert_eq!(missing_texts(&w, SCOPE).await, ["Acme", text]);
 
     let v = Rng::new(9).unit();
@@ -319,13 +303,12 @@ async fn the_one_call_attaches_a_vector_to_every_source_and_name_with_the_text()
             of: Versioned::Edge(owns),
         },
         SearchHit::Summary { summary: s, node },
-        SearchHit::Community(c),
     ] {
         let r = results.iter().find(|r| r.hit == hit);
         let r = r.unwrap_or_else(|| panic!("{hit:?} is not in {results:#?}"));
         assert!(r.vector.unwrap().value.abs() < 1e-5);
     }
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 3);
     let matched = w
         .caller()
         .resolve(w.tenant, &Mention::text("").with_embedding(&v), 10)
@@ -704,7 +687,7 @@ async fn no_call_leaves_a_full_vector_that_no_row_uses() {
     assert_no_unused_full_vector(&w.db.admin().await).await;
     assert_eq!(missing_texts(&w, SCOPE).await, [""; 0]);
 
-    // So do a Summary and a Community written twice in one transaction.
+    // So does a Summary written twice in one transaction.
     let new_summary = |content: &str| NewSummary {
         scope: scope.clone(),
         node,
@@ -725,29 +708,6 @@ async fn no_call_leaves_a_full_vector_that_no_row_uses() {
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(vectors().await, 1);
-    let new_community = |replaces, content: &str| NewCommunity {
-        scope: scope.clone(),
-        replaces,
-        inherits: None,
-        members: vec![node],
-        content: content.into(),
-        as_of_valid: at(2024, 3, 1),
-        citations: vec![DerivedCitation::of(e)],
-    };
-    let mut tx = caller.transaction(w.tenant).await.unwrap();
-    let first = w
-        .write_community_in(&mut tx, &new_community(vec![], "A draft"))
-        .await
-        .unwrap();
-    tx.store_embedding(&scope, &draft, &rng.unit())
-        .await
-        .unwrap();
-    w.write_community_in(&mut tx, &new_community(vec![first], "A Community"))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(vectors().await, 1);
-
     // A Sentence replaced by another, in another transaction and in one.
     let acme = w
         .node("company", e, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
@@ -1349,11 +1309,11 @@ async fn recall_at_10_matches_prototype_5_for_a_small_scope_inside_a_large_tenan
 }
 
 #[tokio::test]
-async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_together() {
-    // Versions, Summaries and Communities of one Scope, about as many of
-    // each, near the same subtopics, so each result type has many rows near
-    // every query and competes with the other two. The one Search call, by
-    // vector alone, is compared with the exact top 10 of all three together,
+async fn recall_at_10_holds_for_versions_and_summaries_searched_together() {
+    // Versions and Summaries of one Scope, about as many of each, near the
+    // same subtopics, so each result type has many rows near every query and
+    // competes with the other. The one Search call, by vector alone, is
+    // compared with the exact top 10 of both together,
     // and then for each type alone: how many of its rows in those top 10s
     // were found. The threshold is the recall test's above.
     let w = World::new().await;
@@ -1370,7 +1330,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
         &mut rng,
     )
     .await;
-    support::vectors::load_derived(
+    support::vectors::load_summaries(
         &w.db,
         &mut corpus,
         w.tenant,
@@ -1411,7 +1371,6 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
                 .map(|r| match r.hit {
                     SearchHit::Version { version, .. } => (ResultType::Version, version.0),
                     SearchHit::Summary { summary, .. } => (ResultType::Summary, summary.0),
-                    SearchHit::Community(community) => (ResultType::Community, community.0),
                     _ => unreachable!("a result variant this test does not know"),
                 })
                 .collect();
@@ -1432,7 +1391,7 @@ async fn recall_at_10_holds_for_versions_summaries_and_communities_searched_toge
             hits as f64 / exact as f64,
             visible.len()
         );
-        measured.push((format!("{label}, all three"), hits as f64 / exact as f64));
+        measured.push((format!("{label}, both"), hits as f64 / exact as f64));
         for (of, exact, hits) in counts {
             assert!(
                 exact >= 20,
@@ -2893,8 +2852,8 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
     // x, which only E describes, has the same text as y, which only F
     // describes, so they share a full vector. z, which only E describes, has
     // a text of its own. E also names v, which F describes, differently for a
-    // while, so the Erasure recomputes v. A Summary and a Community that cite
-    // E have texts of their own, and another Summary that does has y's.
+    // while, so the Erasure recomputes v. A Summary that cites E has a text of
+    // its own, and another Summary that does has y's.
     let x = named(&w, e, "shared").await;
     let y = named(&w, f, "shared").await;
     let z = named(&w, e, "erased only").await;
@@ -2908,20 +2867,6 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
     .await;
     summary(&w, y, "erased Summary", e).await;
     summary(&w, v, "shared", e).await;
-    w.write_community(
-        &w.caller(),
-        &NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members: vec![y],
-            content: "erased Community".into(),
-            as_of_valid: at(2024, 3, 1),
-            citations: vec![DerivedCitation::of(e)],
-        },
-    )
-    .await
-    .unwrap();
     let vectors = embed_every_gap(&w, SCOPE, &mut Rng::new(8)).await;
     assert_eq!(
         full_vectors_of(&w, "shared").await,
@@ -2950,12 +2895,7 @@ async fn erasure_deletes_the_embeddings_of_erased_and_recomputed_text_and_keeps_
     // The full vectors only E's texts used are gone. v's recomputed
     // Versions have F's text again, so they keep its full vector and are no
     // gap (#191).
-    for text in [
-        "erased only",
-        "erased name",
-        "erased Summary",
-        "erased Community",
-    ] {
+    for text in ["erased only", "erased name", "erased Summary"] {
         assert_eq!(
             full_vectors_of(&w, text).await,
             0,

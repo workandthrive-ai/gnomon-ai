@@ -129,7 +129,7 @@ fn the_root_licence_names_its_holder_and_is_the_apache_2_text() {
     }
 }
 
-/// The HTTP client compiles no Rust crate in and holds no Leiden code, so it
+/// The HTTP client compiles no Rust crate in, so it
 /// ships LICENSE and no notices. It holds a copy beside its manifest, and npm
 /// adds that file to a package by itself. Mutation: change the copy.
 #[test]

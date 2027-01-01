@@ -4,7 +4,7 @@
 
 use crate::helpers::{
     USER, WORKER, as_caller, as_writer, assert_invalid_write, assert_refused, claims, edges, nodes,
-    own_xid, restore_marks, version_rows, world, write_node,
+    own_xid, restore_marks, version_rows, world, write_community, write_node,
 };
 use crate::support;
 use crate::support::TestDb;
@@ -442,22 +442,15 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
         )
         .await
         .unwrap();
-    let gnomon::CommunityId(community) = caller
-        .write_community(
-            TenantId(n.w.t1),
-            &gnomon::NewCommunity {
-                scope: Scope::new("support"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![gnomon::NodeId(n.n1)],
-                content: "a Community".into(),
-                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
-                citations: cites,
-            },
-            0,
-        )
-        .await
-        .unwrap();
+    let community = write_community(
+        &n.w.db,
+        n.w.t1,
+        "support",
+        &[n.n1],
+        "a Community",
+        n.w.t1_support,
+    )
+    .await;
     let before = history_rows(&n.w.db).await;
     let claims = claims(n.w.t1, &["support"]);
 

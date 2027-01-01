@@ -4,7 +4,7 @@
 
 use crate::helpers::{
     SEARCH_TEXT_TABLES, USER, WORKER, World, as_caller, assert_refused_write, claims, embed_gaps,
-    searchable_world, sha256, sql_vector,
+    searchable_world, sha256, sql_vector, write_community,
 };
 use crate::support;
 use crate::support::TestDb;
@@ -63,22 +63,15 @@ async fn derived_world() -> DerivedWorld {
             )
             .await
             .unwrap();
-        caller
-            .write_community(
-                TenantId(tenant),
-                &gnomon::NewCommunity {
-                    scope: Scope::new(scope.clone()),
-                    replaces: vec![],
-                    inherits: None,
-                    members: vec![gnomon::NodeId(node)],
-                    content: format!("zebra community {scope}"),
-                    as_of_valid: at,
-                    citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
-                },
-                0,
-            )
-            .await
-            .unwrap();
+        write_community(
+            &w.db,
+            tenant,
+            &scope,
+            &[node],
+            &format!("zebra community {scope}"),
+            episode,
+        )
+        .await;
         embed_gaps(&caller, Some(TenantId(tenant)), &scope, 23).await;
         summaries.insert((tenant, scope.clone()), summary.0);
         nodes.insert((tenant, scope), node);

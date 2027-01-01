@@ -490,7 +490,7 @@ fn write_record(path: &Path, record: &Value) {
 /// One branch of Search alone, for the records. The Store has no call for
 /// one branch, so this opens a transaction as the Store does, with the
 /// caller role and the claims, and calls the branch's SQL function, which
-/// covers Versions, Summaries and Communities as a Search does.
+/// covers what a Search covers.
 pub struct Branches {
     client: tokio_postgres::Client,
     tenant: gnomon::TenantId,

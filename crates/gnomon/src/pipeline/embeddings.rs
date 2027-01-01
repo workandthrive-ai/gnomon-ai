@@ -269,7 +269,7 @@ async fn gather_in(mut tx: crate::Transaction, scope: &Scope) -> Result<Vec<Miss
                 }
                 // Sentences come before embeddings in the listing.
                 Gap::Sentence { .. } => {}
-                // Summaries and Communities come after.
+                // Summaries come after.
                 _ => break 'pages,
             }
         }

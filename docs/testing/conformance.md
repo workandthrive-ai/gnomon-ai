@@ -119,8 +119,8 @@ connections with `support::bystanders`. Lane 4 runs them behind both poolers; se
 A case that asserts on the graph needs every surface to write the same graph, so every runner's
 model answers with the rules in `crates/gnomon-conformance/src/script.rs`: a name in square
 brackets in an Episode is a Node of the first Node Kind offered, the first Node gets an Edge to each
-of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary and
-Community Summary is "Known from the Episodes.". Content with no brackets writes no Node. A name
+of the others, each Edge Version gets the Sentence "The two are joined.", and each Node Summary is
+"Known from the Episodes.". Content with no brackets writes no Node. A name
 in braces is no Node of its own Episode, and is one of an Episode that reads that Episode as
 background, so a Search shows what was read. An Episode that says `fails once` fails the first
 attempt at its graph stage and is answered at the next, so a case can retry a stage. A root

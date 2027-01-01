@@ -96,9 +96,7 @@ pub struct EdgeVersion {
 }
 
 /// One Edge Version of a Scope's graph, as a read of the whole Scope returns
-/// it (ADR-0022). It holds what the Pipeline needs to build the graph its
-/// Community detector reads, and the Sentence the Community's Summary is
-/// written from.
+/// it: the Edge's endpoints and the Version's Sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScopeEdge {

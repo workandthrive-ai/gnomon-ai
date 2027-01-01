@@ -1,6 +1,6 @@
 //! The reads, called directly with another Tenant (#200).
 
-use crate::helpers::{USER, WORKER, as_caller, claims};
+use crate::helpers::{USER, WORKER, as_caller, claims, write_community};
 use crate::support;
 use crate::support::TestDb;
 use gnomon::{NewEpisode, Scope, Store, TenantId};
@@ -233,7 +233,7 @@ struct Readable {
     community: Uuid,
 }
 
-async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
+async fn readable(db: &TestDb, store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
     let t = TenantId(tenant);
     let scope = Scope::new("support");
     let caller = store.as_worker(t, scope.clone(), None);
@@ -359,22 +359,15 @@ async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
         )
         .await
         .unwrap();
-    let gnomon::CommunityId(community) = caller
-        .write_community(
-            t,
-            &gnomon::NewCommunity {
-                scope: scope.clone(),
-                replaces: vec![],
-                inherits: None,
-                members: nodes.clone(),
-                content: "the engines".into(),
-                as_of_valid: "2024-03-01T00:00:00Z".parse().unwrap(),
-                citations: vec![gnomon::DerivedCitation::of(episode)],
-            },
-            0,
-        )
-        .await
-        .unwrap();
+    let community = write_community(
+        db,
+        tenant,
+        "support",
+        &nodes.iter().map(|n| n.0).collect::<Vec<_>>(),
+        "the engines",
+        episode.0,
+    )
+    .await;
     caller
         .write_stages(t, &[gnomon::StageWrite::pending(episode, "graph")])
         .await
@@ -447,8 +440,8 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
     let embedding = support::vectors::Rng::new(200).unit();
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     let rows = [
-        readable(&store, a, &embedding).await,
-        readable(&store, b, &embedding).await,
+        readable(&db, &store, a, &embedding).await,
+        readable(&db, &store, b, &embedding).await,
     ];
     let both = |of: fn(&Readable) -> Vec<Uuid>| -> Vec<Uuid> { rows.iter().flat_map(of).collect() };
     let nodes = both(|r| r.nodes.clone());

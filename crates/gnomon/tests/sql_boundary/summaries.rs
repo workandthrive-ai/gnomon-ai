@@ -7,7 +7,7 @@
 
 use crate::helpers::{
     ERASE_NODE, Graph, USER, WORKER, as_caller, as_writer, assert_invalid_write, assert_refused,
-    claims, graph, nodes, own_xid, restore_marks, visible_ids,
+    claims, graph, nodes, own_xid, restore_marks, visible_ids, write_community,
 };
 use crate::support;
 use crate::support::TestDb;
@@ -62,23 +62,15 @@ async fn summarized() -> Summarized {
     ] {
         ids.push(both.write_summary(t1, &s, 0, 0).await.unwrap().0);
     }
-    let community = both
-        .write_community(
-            t1,
-            &gnomon::NewCommunity {
-                scope: Scope::new("support"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![gnomon::NodeId(g.n.n1)],
-                content: "n1 alone".into(),
-                as_of_valid: at,
-                citations: vec![gnomon::DerivedCitation::of(EpisodeId(g.n.w.t1_support))],
-            },
-            0,
-        )
-        .await
-        .unwrap()
-        .0;
+    let community = write_community(
+        &g.n.w.db,
+        g.n.w.t1,
+        "support",
+        &[g.n.n1],
+        "n1 alone",
+        g.n.w.t1_support,
+    )
+    .await;
     Summarized {
         support_summary: ids[0],
         billing_summary: ids[1],

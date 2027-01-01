@@ -282,7 +282,8 @@ never overlap, but the run still shares the machine with whatever else runs on i
 ## The longest statement of `maintain`
 
 The README's figure for `maintain`'s longest statement comes from one run at #376, with a
-temporary harness that is not committed. It loaded a Scope with set-based SQL as the superuser, with
+temporary harness that is not committed. The run was made while `maintain` still built
+Communities. It loaded a Scope with set-based SQL as the superuser, with
 `session_replication_role = replica`, and the numbers of #301 and #377: 50,000 Nodes and 50,000
 Edges, each with one Contribution, one Version, a Citation, two statements and one bound statement.
 Then it added the rows `maintain` reads, as a Scope that `maintain` had kept up holds them, apart

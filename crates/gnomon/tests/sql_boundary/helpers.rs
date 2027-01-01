@@ -45,6 +45,52 @@ pub fn assert_refused(result: Result<impl std::fmt::Debug, tokio_postgres::Error
     }
 }
 
+/// Writes a Community of `members` in `scope` that cites `episode`, and
+/// returns its ID. It calls the SQL function, because no gnomon call writes a
+/// Community (#802). The function and these tests go in #759.
+pub async fn write_community(
+    db: &TestDb,
+    tenant: Uuid,
+    scope: &str,
+    members: &[Uuid],
+    content: &str,
+    episode: Uuid,
+) -> Uuid {
+    // The count as it stands, read past RLS: a test may have erased before.
+    let count: i64 = db
+        .admin()
+        .await
+        .query_typed(
+            "select coalesce((select erasures from gnomon.erasure_count
+                              where tenant_id = $1 and scope = $2), 0)",
+            &[(&tenant, Type::UUID), (&scope, Type::TEXT)],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let mut client = db.login().await;
+    let tx = as_caller(&mut client, USER, &claims(tenant, &[scope])).await;
+    let id = tx
+        .query_typed(
+            "select gnomon.write_community($1, $2, '{}', null, $3, $4,
+                 '2024-06-01T00:00:00Z', array[$5], array[null]::text[],
+                 array[null]::text[], $6)",
+            &[
+                (&tenant, Type::UUID),
+                (&scope, Type::TEXT),
+                (&members, Type::UUID_ARRAY),
+                (&content, Type::TEXT),
+                (&episode, Type::UUID),
+                (&count, Type::INT8),
+            ],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    tx.commit().await.unwrap();
+    id
+}
+
 /// Two Tenants, each with an Episode in `support` and one in `billing`.
 pub struct World {
     pub db: TestDb,

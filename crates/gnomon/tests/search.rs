@@ -1,9 +1,8 @@
 //! Seam 1, Search (ADR-0010, ADR-0014, ADR-0015, `0004_search.sql`), through
 //! the Rust core's Store API against real Postgres: one call fusing the vector,
-//! full-text and neighbourhood branches over Versions, Summaries and
-//! Communities, each result with its rank in each branch, the two graph signals
-//! counted over the rows the caller sees, and the per-query weights. The
-//! adversarial cases live in sql_boundary/search.rs, and the no-residue test in
+//! full-text and neighbourhood branches over Versions and Summaries, each
+//! result with its rank in each branch, the two graph signals counted over the
+//! rows the caller sees, and the per-query weights. The adversarial cases live in sql_boundary/search.rs, and the no-residue test in
 //! erase_episode.rs covers the new tables.
 
 #![allow(clippy::unwrap_used)]
@@ -11,9 +10,8 @@
 mod support;
 
 use gnomon::{
-    AsOf, CommunityId, DerivedCitation, EdgeId, EpisodeId, NewCommunity, NewSummary, NodeId, Scope,
-    SearchHit, SearchRequest, SearchResult, SearchWeights, SummaryId, ValidTime, VersionId,
-    Versioned,
+    AsOf, DerivedCitation, EdgeId, EpisodeId, NewSummary, NodeId, Scope, SearchHit, SearchRequest,
+    SearchResult, SearchWeights, SummaryId, ValidTime, VersionId, Versioned,
 };
 use jiff::Timestamp;
 use serde_json::json;
@@ -74,28 +72,6 @@ async fn summary(w: &World, node: NodeId, content: &str, cites: &[EpisodeId]) ->
     .unwrap()
 }
 
-async fn community(
-    w: &World,
-    members: &[NodeId],
-    content: &str,
-    cites: &[EpisodeId],
-) -> CommunityId {
-    w.write_community(
-        &w.caller(),
-        &NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members: members.to_vec(),
-            content: content.into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: cites.iter().map(|e| DerivedCitation::of(*e)).collect(),
-        },
-    )
-    .await
-    .unwrap()
-}
-
 fn find<'r>(results: &'r [SearchResult], hit: &SearchHit) -> Option<&'r SearchResult> {
     results.iter().find(|r| &r.hit == hit)
 }
@@ -114,23 +90,21 @@ fn counted(signal: gnomon::SignalRank) -> (i64, Option<i64>) {
 }
 
 #[tokio::test]
-async fn one_search_returns_versions_summaries_and_communities_fused_with_each_branchs_rank() {
+async fn one_search_returns_versions_and_summaries_fused_with_each_branchs_rank() {
     let w = World::new().await;
     let mut rng = Rng::new(20);
     let centre = rng.unit();
     let (acme, e) = named(&w, "Acme widgets").await;
     let acme_version = version_of(&w, acme).await;
     let s = summary(&w, acme, "Acme sells widgets to schools.", &[e]).await;
-    let c = community(&w, &[acme], "Makers of widgets around Acme.", &[e]).await;
     // A Node that matches neither the text nor the embedding.
     named(&w, "Bolt").await;
 
     let near = |rng: &mut Rng| rng.near(&centre, 0.05);
-    let (va, vs, vc) = (near(&mut rng), near(&mut rng), near(&mut rng));
+    let (va, vs) = (near(&mut rng), near(&mut rng));
     for (text, v) in [
         ("Acme widgets", &va),
         ("Acme sells widgets to schools.", &vs),
-        ("Makers of widgets around Acme.", &vc),
     ] {
         embed_text(&w, SCOPE, text, v).await.unwrap();
     }
@@ -144,9 +118,8 @@ async fn one_search_returns_versions_summaries_and_communities_fused_with_each_b
             summary: s,
             node: acme,
         },
-        SearchHit::Community(c),
     ];
-    assert_eq!(results.len(), 3, "{results:#?}");
+    assert_eq!(results.len(), 2, "{results:#?}");
     for hit in &hits {
         let r = find(&results, hit).unwrap_or_else(|| panic!("{hit:?} not in {results:#?}"));
         assert_eq!(r.scope, Scope::new(SCOPE));
@@ -154,20 +127,17 @@ async fn one_search_returns_versions_summaries_and_communities_fused_with_each_b
         let full_text = r.full_text.expect("the full-text branch ranks it");
         assert!(vector.value >= 0.0 && vector.value < 0.1, "{r:?}");
         assert!(full_text.value > 0.0, "{r:?}");
-        assert!((1..=3).contains(&vector.rank) && (1..=3).contains(&full_text.rank));
+        assert!((1..=2).contains(&vector.rank) && (1..=2).contains(&full_text.rank));
     }
-    // The three ranks of each branch are 1, 2 and 3, and the fused order is
+    // The two ranks of each branch are 1 and 2, and the fused order is
     // by score, from 1.
     let mut vector_ranks: Vec<i64> = results.iter().map(|r| r.vector.unwrap().rank).collect();
     vector_ranks.sort();
-    assert_eq!(vector_ranks, [1, 2, 3]);
+    assert_eq!(vector_ranks, [1, 2]);
     let mut text_ranks: Vec<i64> = results.iter().map(|r| r.full_text.unwrap().rank).collect();
     text_ranks.sort();
-    assert_eq!(text_ranks, [1, 2, 3]);
-    assert_eq!(
-        results.iter().map(|r| r.rank).collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
+    assert_eq!(text_ranks, [1, 2]);
+    assert_eq!(results.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2]);
     assert!(results.windows(2).all(|p| p[0].score >= p[1].score));
     // The Summary's text, "Acme sells widgets to schools.", is five words,
     // and the Version's searchable text, its name, two: BM25 puts the
@@ -178,14 +148,13 @@ async fn one_search_returns_versions_summaries_and_communities_fused_with_each_b
 }
 
 #[tokio::test]
-async fn a_query_of_two_words_finds_a_version_a_summary_and_a_community_each_with_its_source() {
+async fn a_query_of_two_words_finds_a_version_and_a_summary_each_with_its_source() {
     // A query of more than one word is scored word by word and its results
     // checked at the As-of instants after, and each still names its source.
     let w = World::new().await;
     let (acme, e) = named(&w, "Acme widgets").await;
     let acme_version = version_of(&w, acme).await;
     let s = summary(&w, acme, "Acme sells widgets to schools.", &[e]).await;
-    let c = community(&w, &[acme], "Makers of widgets around Acme.", &[e]).await;
     named(&w, "Bolt widgets").await;
 
     let results = search(&w, &SearchRequest::text("acme widgets", current()), 10).await;
@@ -196,7 +165,6 @@ async fn a_query_of_two_words_finds_a_version_a_summary_and_a_community_each_wit
             summary: s,
             node: acme,
         },
-        SearchHit::Community(c),
     ] {
         let r = find(&results, &hit).unwrap_or_else(|| panic!("{hit:?} not in {results:#?}"));
         assert!(r.full_text.is_some(), "{r:?}");
@@ -204,12 +172,11 @@ async fn a_query_of_two_words_finds_a_version_a_summary_and_a_community_each_wit
 }
 
 #[tokio::test]
-async fn a_summary_or_community_is_found_only_when_its_recorded_time_holds_known_at_and_valid_at_is_on_or_after_as_of_valid()
+async fn a_summary_is_found_only_when_its_recorded_time_holds_known_at_and_valid_at_is_on_or_after_as_of_valid()
  {
     let w = World::new().await;
     let (acme, e) = named(&w, "Acme").await;
     let old = summary(&w, acme, "Acme sells gadgets.", &[e]).await;
-    let c = community(&w, &[acme], "The gadgets circle.", &[e]).await;
     let between = w
         .write(acme, e, ValidTime::UNKNOWN, json!({ "plan": "basic" }))
         .await;
@@ -217,13 +184,11 @@ async fn a_summary_or_community_is_found_only_when_its_recorded_time_holds_known
     let new = summary(&w, acme, "Acme sells gadgets and gizmos.", &[e]).await;
 
     let derived = |results: &[SearchResult]| -> Vec<SearchHit> {
-        let mut hits: Vec<SearchHit> = results
+        results
             .iter()
             .map(|r| r.hit)
             .filter(|h| !matches!(h, SearchHit::Version { .. }))
-            .collect();
-        hits.sort_by_key(|h| format!("{h:?}"));
-        hits
+            .collect()
     };
     let at_instants = |as_of: AsOf| {
         let w = &w;
@@ -233,15 +198,13 @@ async fn a_summary_or_community_is_found_only_when_its_recorded_time_holds_known
         summary,
         node: acme,
     };
-    let mut expected_now = vec![s(new), SearchHit::Community(c)];
-    expected_now.sort_by_key(|h| format!("{h:?}"));
+    let expected_now = vec![s(new)];
     assert_eq!(
         at_instants(current()).await,
         expected_now,
         "the latest, now"
     );
-    let mut expected_between = vec![s(old), SearchHit::Community(c)];
-    expected_between.sort_by_key(|h| format!("{h:?}"));
+    let expected_between = vec![s(old)];
     // `between` is the Recorded time of a write after the old Summary and
     // before the new one.
     assert_eq!(
@@ -249,14 +212,14 @@ async fn a_summary_or_community_is_found_only_when_its_recorded_time_holds_known
         expected_between,
         "the old Summary at a known-at instant it held"
     );
-    // At valid-at instants before the one they were written for, Search finds
-    // neither, and at that instant both.
+    // At valid-at instants before the one it was written for, Search does not
+    // find the Summary, and at that instant it does.
     assert_eq!(at_instants(AsOf::current(at(2024, 5, 31))).await, vec![]);
     assert_eq!(
         at_instants(AsOf::current(at(2024, 6, 1))).await,
         expected_now
     );
-    // Before either was recorded, neither.
+    // Before either Summary was recorded, neither.
     assert_eq!(at_instants(AsOf::at(now(), at(2020, 1, 1))).await, vec![]);
 
     // The vector branch keeps the same rules. The old Summary's embedding,
@@ -1164,11 +1127,11 @@ async fn a_retracted_episode_is_a_mention_only_at_a_known_at_before_its_retracti
 }
 
 #[tokio::test]
-async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_removes_in_any_scope() {
+async fn erasure_removes_the_search_rows_of_every_summary_it_removes_in_any_scope() {
     let w = World::new().await;
     let hidden = "billing";
     let (acme, e) = named(&w, "Acme").await;
-    community(&w, &[acme], "The anvils circle.", &[e]).await;
+    summary(&w, acme, "The anvils circle.", &[e]).await;
     // A Summary of Acme in a Scope the worker cannot see.
     let he = w.episode_in(hidden, at(2024, 1, 1), "billing's").await;
     w.write_summary(
@@ -1200,8 +1163,8 @@ async fn erasure_removes_the_search_rows_of_every_summary_and_community_it_remov
         .results;
     assert_eq!(found.len(), 2, "{found:#?}");
 
-    // The worker of Acme's Scope erases Acme. Its Community and its Summary
-    // in the hidden Scope go, with their token rows and embeddings.
+    // The worker of Acme's Scope erases Acme. Its Summaries, the one in the
+    // hidden Scope too, go, with their token rows and embeddings.
     w.erase_node(acme).await;
     let admin = w.db.admin().await;
     for table in ["search_text", "search_token", "embedding"] {
@@ -1423,29 +1386,6 @@ async fn connectedness_counts_only_the_edges_whose_nodes_the_caller_sees() {
 }
 
 #[tokio::test]
-async fn a_communitys_connectedness_counts_the_edges_of_the_nodes_it_holds() {
-    // The Community found holds Acme, which one Edge joins. Another
-    // Community holds Cog and Eve, which two more Edges join.
-    let w = World::new().await;
-    let (ada, e) = named(&w, "Ada").await;
-    let (bob, _) = named(&w, "Bob").await;
-    let (dan, _) = named(&w, "Dan").await;
-    let acme = company(&w, "Acme").await;
-    let cog = company(&w, "Cog").await;
-    let eve = company(&w, "Eve").await;
-    for (from, to) in [(ada, acme), (bob, cog), (dan, eve)] {
-        owns(&w, from, to).await;
-    }
-    let found = community(&w, &[acme], "Makers of widgets near Acme.", &[e]).await;
-    community(&w, &[cog, eve], "Traders of gizmos.", &[e]).await;
-
-    let results = search(&w, &SearchRequest::text("widgets", current()), 10).await;
-
-    assert_eq!(hits(&results), vec![SearchHit::Community(found)]);
-    assert_eq!(results[0].connectedness.count, 1);
-}
-
-#[tokio::test]
 async fn a_result_no_episode_mentions_has_no_mentions_rank() {
     // Two Summaries, each citing an Episode, and the second's Episode
     // retracted, so no Episode mentions it.
@@ -1536,17 +1476,15 @@ async fn an_episode_is_a_mention_at_the_instant_it_was_recorded() {
 }
 
 #[tokio::test]
-async fn a_summarys_or_communitys_mentions_count_its_own_citations() {
-    // Two Summaries and two Communities, each pair citing different
-    // Episodes: two for the first of each, one for the second.
+async fn a_summarys_mentions_count_its_own_citations() {
+    // Two Summaries citing different Episodes: two for the first, one for
+    // the second.
     let w = World::new().await;
     let (acme, e1) = named(&w, "Acme").await;
     let (bolt, e3) = named(&w, "Bolt").await;
     let e2 = w.episode(at(2024, 2, 1), None).await;
     let s1 = summary(&w, acme, "Acme sells widgets.", &[e1, e2]).await;
     let s2 = summary(&w, bolt, "Bolt sells widgets.", &[e3]).await;
-    let c1 = community(&w, &[acme], "Makers of widgets near Acme.", &[e1, e2]).await;
-    let c2 = community(&w, &[bolt], "Makers of widgets near Bolt.", &[e3]).await;
 
     let results = search(&w, &SearchRequest::text("widgets", current()), 10).await;
 
@@ -1559,8 +1497,6 @@ async fn a_summarys_or_communitys_mentions_count_its_own_citations() {
     let s = |summary, node| SearchHit::Summary { summary, node };
     assert_eq!(mentions(s(s1, acme)), 2);
     assert_eq!(mentions(s(s2, bolt)), 1);
-    assert_eq!(mentions(SearchHit::Community(c1)), 2);
-    assert_eq!(mentions(SearchHit::Community(c2)), 1);
 }
 
 #[tokio::test]
@@ -1619,7 +1555,7 @@ async fn an_edges_mentions_count_the_citations_of_its_versions_valid_and_recorde
 }
 
 #[tokio::test]
-async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_community() {
+async fn a_search_at_the_largest_timestamp_finds_the_open_version_and_summary() {
     // Raw SQL can send a valid-at of `infinity`, which Search refuses (#135,
     // sql_boundary/search.rs). No `Timestamp` holds it: the largest one is a
     // finite instant, so Search behaves there as at any other.
@@ -1627,7 +1563,6 @@ async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_co
     let (acme, e) = named(&w, "Acme gadgets").await;
     let acme_version = version_of(&w, acme).await;
     let s = summary(&w, acme, "Acme sells gadgets.", &[e]).await;
-    let c = community(&w, &[acme], "The gadgets circle.", &[e]).await;
     let at_valid = |t: Timestamp| {
         let w = &w;
         async move {
@@ -1655,7 +1590,6 @@ async fn a_search_at_the_largest_timestamp_finds_the_open_version_summary_and_co
             summary: s,
             node: acme,
         },
-        SearchHit::Community(c),
     ];
     expected.sort_by_key(|h| format!("{h:?}"));
     assert_eq!(hits, expected, "at {}", Timestamp::MAX);

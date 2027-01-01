@@ -139,7 +139,7 @@ export declare class Caller {
   addEpisode(request: Req<'add_episode'>, options?: CallOptions): Res<'add_episode'>
   /**
    * Repairs a Scope (`{ scope, valid_at? }`): fills the Sentences,
-   * embeddings, Node summaries and Communities that are missing or stale.
+   * embeddings and Node summaries that are missing or stale.
    */
   maintain(request: Req<'maintain'>): Res<'maintain'>
   /**

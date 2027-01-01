@@ -2,7 +2,7 @@
 //!
 //! For one Scope, the Store lists what the Pipeline has still to write: the
 //! Edge Versions without a Sentence, the texts without an embedding, and the
-//! Nodes and Communities without a current Summary. A `different_from` Edge
+//! Nodes without a current Summary. A `different_from` Edge
 //! gets no Sentence, so it is listed for none (ADR-0012). A Sentence is held
 //! per Edge Version, so a Refinement or an Erasure that recomputes an Edge
 //! Version leaves that Version with no Sentence, and it is listed again. A
@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use jiff::Timestamp;
 
-use crate::{CommunityId, EdgeId, NodeId, VersionId};
+use crate::{EdgeId, NodeId, VersionId};
 
 /// One thing `maintain` repairs in a Scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -38,7 +38,7 @@ pub enum Gap {
     },
     /// A text of the Scope with no embedding, listed once however many rows
     /// have it: the text of a Node Version, the Sentence of an Edge Version,
-    /// the text of a Summary or a Community, each open or closed, or a
+    /// the text of a Summary, each open or closed, or a
     /// current name or Alias of a Node. The Pipeline embeds `text` and stores
     /// the vector with `text_hash`, through
     /// [`Caller::store_embedding`](crate::Caller::store_embedding).
@@ -58,14 +58,6 @@ pub enum Gap {
         /// The Node's ID.
         node: NodeId,
     },
-    /// A closed Community that lost its replacement: an Erasure removed
-    /// every Community written when it closed, and no current Community
-    /// holds any of its Nodes. The Pipeline writes a Community of them
-    /// again.
-    Community {
-        /// The closed Community's ID.
-        community: CommunityId,
-    },
 }
 
 impl Gap {
@@ -75,7 +67,6 @@ impl Gap {
             Gap::Sentence { version, .. } => Key::Id("sentence", version.0),
             Gap::Embedding { text_hash, .. } => Key::Text(text_hash.clone()),
             Gap::Summary { node } => Key::Id("summary", node.0),
-            Gap::Community { community } => Key::Id("community", community.0),
         })
     }
 }
@@ -91,8 +82,6 @@ pub enum GapKey {
     Embedding(String),
     /// The Node that has no current Summary.
     Summary(NodeId),
-    /// The closed Community that lost its replacement.
-    Community(CommunityId),
 }
 
 impl Gap {
@@ -102,7 +91,6 @@ impl Gap {
             Gap::Sentence { version, .. } => GapKey::Sentence(*version),
             Gap::Embedding { text_hash, .. } => GapKey::Embedding(text_hash.clone()),
             Gap::Summary { node } => GapKey::Summary(*node),
-            Gap::Community { community } => GapKey::Community(*community),
         }
     }
 }

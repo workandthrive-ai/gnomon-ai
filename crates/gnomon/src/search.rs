@@ -1,11 +1,9 @@
 //! Search (ADR-0010).
 //!
 //! [`Caller::search`](crate::Caller::search) is the Store's one Search call.
-//! It returns [`SearchResults`]: one list of Versions,
-//! Summaries and Communities, and one of Episodes (ADR-0035). For the first
-//! it fuses the vector, full-text and neighbourhood branches by reciprocal
-//! rank fusion, then
-//! reorders the fused candidates by two graph signals, mentions and
+//! It returns [`SearchResults`]: one list of Versions and Summaries, and one of
+//! Episodes (ADR-0035). For the first it fuses the vector, full-text and
+//! neighbourhood branches by reciprocal rank fusion, then reorders the fused candidates by two graph signals, mentions and
 //! connectedness, counted over the rows the caller can see. A signal never
 //! adds a candidate. Each result reports where each branch and signal ranked
 //! it.
@@ -22,7 +20,7 @@
 //! word of the query text. The text is what each Kind marks as searchable:
 //! the properties a Kind names, a Node's name and Aliases, and an Edge
 //! Version's Sentence once the Pipeline has stored one (ADR-0013). A
-//! Summary's or a Community's is its own text.
+//! Summary's is its own text.
 //!
 //! The full-text branch bounds the work it spends on common words (#87). It
 //! scores the rarest query words first, and skips the texts that hold only
@@ -44,10 +42,7 @@
 
 use jiff::Timestamp;
 
-use crate::{
-    AsOf, CommunityId, Conversation, EdgeId, EpisodeId, LastingCommunityId, NodeId, Scope,
-    SummaryId, VersionId,
-};
+use crate::{AsOf, Conversation, EdgeId, EpisodeId, NodeId, Scope, SummaryId, VersionId};
 
 /// What a Version is a Version of: a Node or an Edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,7 +54,7 @@ pub enum Versioned {
     Edge(EdgeId),
 }
 
-/// What a Search result is: a Version, a Summary or a Community.
+/// What a Search result is: a Version or a Summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SearchHit {
@@ -77,8 +72,6 @@ pub enum SearchHit {
         /// The Node it describes.
         node: NodeId,
     },
-    /// A Community row.
-    Community(CommunityId),
 }
 
 /// The weights reciprocal rank fusion gives each ranked list of a Search:
@@ -251,9 +244,6 @@ pub struct SignalRank {
 pub struct SearchResult {
     /// What the result is.
     pub hit: SearchHit,
-    /// For a Community, the ID that lasts across its rows, which `hit` does
-    /// not hold (ADR-0022). `None` for any other result.
-    pub lasting_community: Option<LastingCommunityId>,
     /// The result's Scope.
     pub scope: Scope,
     /// The reciprocal rank fusion score, with k = 60 and the query's weights.
@@ -278,7 +268,7 @@ pub struct SearchResult {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SearchResults {
-    /// The Versions, Summaries and Communities, best first.
+    /// The Versions and Summaries, best first.
     pub results: Vec<SearchResult>,
     /// The Episodes, in a list and a ranking of their own, best first.
     pub episodes: Vec<EpisodeHit>,

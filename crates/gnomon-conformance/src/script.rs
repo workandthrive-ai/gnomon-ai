@@ -34,9 +34,8 @@
 //! is compared with.
 //!
 //! Each Edge Version gets the Sentence [`SENTENCE`], which names no Node, so
-//! a Search for a Node's name finds the Node alone. Every Node Summary and
-//! Community Summary is [`SUMMARY`], which names no Node either. Every other
-//! step gets the empty answer: no property value and no Resolution
+//! a Search for a Node's name finds the Node alone. Every Node Summary is
+//! [`SUMMARY`], which names no Node either. Every other step gets the empty answer: no property value and no Resolution
 //! judgement. A contradiction check labels every other pair `unrelated`. A
 //! runner in another language reaches the same rules through
 //! [`crate::endpoint::ScriptedEndpoint`].
@@ -100,7 +99,7 @@ pub fn scripted_embedding(text: &str) -> Option<Vec<f32>> {
 /// The Sentence of every Edge Version.
 pub const SENTENCE: &str = "The two are joined.";
 
-/// The text of every Node Summary and Community Summary.
+/// The text of every Node Summary.
 pub const SUMMARY: &str = "Known from the Episodes.";
 
 /// The verb of an Edge whose Episode has no words between its names.

@@ -1040,32 +1040,15 @@ async fn callers_with_different_readable_scopes_remove_the_same_rows_with_the_sa
             .unwrap()
             .0
     };
-    let community = async |scope: &str, node, episode| {
-        let new = gnomon::NewCommunity {
-            scope: Scope::new(scope),
-            replaces: vec![],
-            inherits: None,
-            members: vec![node],
-            content: "Zephyrine's group".into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: vec![gnomon::DerivedCitation::of(episode)],
-        };
-        w.write_community(&w.seeing(ALL_SCOPES), &new)
-            .await
-            .unwrap()
-            .0
-    };
     let of_the_edge = [
         sentences[0],
         summary(SCOPE, x, other).await,
         summary("billing", x, billing).await,
-        community(SCOPE, x, other).await,
     ];
     let of_x = [
         sentences[1],
         sentences[2],
         summary("billing", acme, billing).await,
-        community("billing", acme, billing).await,
     ];
 
     for (request, what) in [
@@ -1097,11 +1080,11 @@ async fn callers_with_different_readable_scopes_remove_the_same_rows_with_the_sa
             "{what} did not name billing's bare company to a caller who reads billing: \
              {wide_named:?}"
         );
-        // The Sentences, Summaries and Communities it removes for both.
+        // The Sentences and Summaries it removes for both.
         let edge_alone = matches!(request, Request::Edge(_));
         let texts = |rows: &[String]| -> Vec<String> {
             rows.iter()
-                .filter(|r| r.contains("Zephyrine owns") || r.contains("Zephyrine's group"))
+                .filter(|r| r.contains("Zephyrine owns"))
                 .cloned()
                 .collect()
         };
@@ -1146,7 +1129,6 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
     let edge_bounding = support(11, "when x's share of Initech began").await;
     let first_summarizing = support(12, "the first summary of x").await;
     // These reach x only through what the list leaves out.
-    let grouping = support(7, "a community holding x").await;
     let initech_own = support(8, "Initech's name").await;
     let unrelated = support(9, "nothing about x").await;
     // An Episode whose plan for x loses to `replacing`, so no Version cites
@@ -1256,20 +1238,6 @@ async fn the_episodes_behind_a_node_are_each_one_its_node_edges_and_summaries_ci
         .await
         .unwrap();
     }
-    w.write_community(
-        &w.seeing(ALL_SCOPES),
-        &gnomon::NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members: vec![x, initech],
-            content: "x and Initech".into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: cite(grouping),
-        },
-    )
-    .await
-    .unwrap();
     // Another account with an Edge, an End of validity, a bound and a
     // Summary of its own, all from `unrelated`.
     let y = w

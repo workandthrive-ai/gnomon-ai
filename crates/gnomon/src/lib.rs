@@ -41,7 +41,6 @@ mod edge;
 pub mod embed;
 mod gap;
 mod kind;
-mod leiden;
 pub mod migrations;
 pub mod model;
 mod node;
@@ -92,10 +91,7 @@ pub use stage::{
     StageStatus, StageUsage, StageWrite,
 };
 pub use store::{Caller, Store};
-pub use summary::{
-    Community, CommunityId, DerivedCitation, LastingCommunityId, NewCommunity, NewSummary, Summary,
-    SummaryId,
-};
+pub use summary::{DerivedCitation, NewSummary, Summary, SummaryId};
 pub use transaction::Transaction;
 
 /// The release this build belongs to. The crate, the npm packages and the
@@ -145,8 +141,8 @@ pub const READ_COMMITTED_REQUIRED: &str = "9GI01";
 /// counts. A Store call gets it as [`Error::Database`] (ADR-0032).
 pub const USAGE_REJECTED: &str = "9GU01";
 
-/// The SQLSTATE [`Caller::store_sentence`], [`Caller::write_summary`] and
-/// [`Caller::write_community`] raise, before they write anything, when an
+/// The SQLSTATE [`Caller::store_sentence`] and [`Caller::write_summary`]
+/// raise, before they write anything, when an
 /// Erasure has reached a Scope since the writer read its erasure count
 /// ([`Caller::erasure_count`]). It is not a conflict: running
 /// the same call again fails again. Read the count and the inputs again and
@@ -315,7 +311,7 @@ pub struct Episode {
     /// Who recorded the Episode, as the deployment's `gnomon.user_id()`
     /// named them, or `None`. By default it is the end user's `sub` claim,
     /// or the user a worker was given. A person's edit is an Episode of its
-    /// own, so a Version, Summary or Community leads to who stated it
+    /// own, so a Version or Summary leads to who stated it
     /// through its Citations.
     pub recorded_by: Option<String>,
     /// When the Episode was retracted and by whom, or `None` while it is

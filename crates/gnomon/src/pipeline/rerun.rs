@@ -81,10 +81,10 @@ impl<'a> Reruns<'a> {
     }
 }
 
-/// Whether `error` refused a write of a Summary or a Community because of an
+/// Whether `error` refused a write of a Summary because of an
 /// Erasure (ADR-0054). `read` holds each count the write named, with its
 /// Scope. The Store says so for a count that has moved. It refuses a write of
-/// what an Erasure removed, such as the end of a Community it deleted, as
+/// what an Erasure removed, such as a Summary of an erased Node, as
 /// invalid, so the counts are then read again.
 pub(super) async fn refused_by_erasure(
     caller: &Caller<'_>,

@@ -12,8 +12,8 @@
 //
 // - addEpisode({ scope, content, reference_time }) stores an Episode and runs
 //   its stages. It waits for them unless the request says `wait: false`.
-// - maintain({ scope }) repairs a Scope: missing Sentences, embeddings,
-//   summaries and Communities.
+// - maintain({ scope }) repairs a Scope: missing Sentences, embeddings
+//   and summaries.
 // - context({ query }) gives the rows that answer a query, rendered for a
 //   model.
 //

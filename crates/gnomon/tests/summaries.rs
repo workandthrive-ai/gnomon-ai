@@ -1,20 +1,19 @@
-//! Seam 1, Summaries and Communities (ADR-0003, ADR-0014, ADR-0015,
+//! Seam 1, Summaries (ADR-0003, ADR-0014, ADR-0015,
 //! `0003_reads_and_writes.sql`), through the Rust core's Store API against real
-//! Postgres: writing and reading a Summary of a Node and a Community of Nodes
-//! with their Citations, regenerating one by closing the old row, the one-Scope
-//! rule, Tenant and Scope isolation, and Erasure of an Episode, a Node and a
-//! Scope, and what an erased Edge reaches (ADR-0054). The adversarial cases
-//! live in sql_boundary/summaries.rs, and the no-residue test in
-//! erase_episode.rs covers all five tables.
+//! Postgres: writing and reading a Summary of a Node with its Citations,
+//! regenerating one by closing the old row, the one-Scope rule, Tenant and
+//! Scope isolation, and Erasure of an Episode, a Node and a Scope, and what an
+//! erased Edge reaches (ADR-0054). The adversarial cases live in
+//! sql_boundary/summaries.rs, and the no-residue test in erase_episode.rs
+//! covers both tables.
 
 #![allow(clippy::unwrap_used)]
 
 mod support;
 
 use gnomon::{
-    AsOf, Community, CommunityId, DerivedCitation, EdgeId, EpisodeId, Error, KindOf, NewCommunity,
-    NewEdge, NewKind, NewSummary, NodeId, Patch, Scope, SearchHit, SearchRequest, Summary,
-    SummaryId, ValidTime, VersionId, Versioned,
+    AsOf, DerivedCitation, EdgeId, EpisodeId, Error, KindOf, NewEdge, NewKind, NewSummary, NodeId,
+    Patch, Scope, SearchHit, SearchRequest, Summary, SummaryId, ValidTime, VersionId, Versioned,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -36,30 +35,8 @@ fn summary(scope: &str, node: NodeId, content: &str, cites: &[EpisodeId]) -> New
     }
 }
 
-fn community(
-    scope: &str,
-    members: &[NodeId],
-    content: &str,
-    cites: &[EpisodeId],
-    replaces: &[CommunityId],
-) -> NewCommunity {
-    NewCommunity {
-        scope: Scope::new(scope),
-        replaces: replaces.to_vec(),
-        inherits: None,
-        members: members.to_vec(),
-        content: content.into(),
-        as_of_valid: at(2024, 6, 1),
-        citations: cites.iter().map(|e| DerivedCitation::of(*e)).collect(),
-    }
-}
-
 async fn write_summary(w: &World, s: &NewSummary) -> SummaryId {
     w.write_summary(&w.seeing(ALL_SCOPES), s).await.unwrap()
-}
-
-async fn write_community(w: &World, c: &NewCommunity) -> CommunityId {
-    w.write_community(&w.seeing(ALL_SCOPES), c).await.unwrap()
 }
 
 /// The current Summaries of a Node that a user of every Scope reads at a
@@ -67,13 +44,6 @@ async fn write_community(w: &World, c: &NewCommunity) -> CommunityId {
 async fn current_summaries(w: &World, node: NodeId) -> Vec<Summary> {
     w.seeing(ALL_SCOPES)
         .read_summaries(w.tenant, node, AsOf::current(at(2025, 1, 1)))
-        .await
-        .unwrap()
-}
-
-async fn current_communities(w: &World, node: NodeId) -> Vec<Community> {
-    w.seeing(ALL_SCOPES)
-        .read_communities(w.tenant, node, AsOf::current(at(2025, 1, 1)))
         .await
         .unwrap()
 }
@@ -333,7 +303,7 @@ async fn a_summary_cites_only_episodes_of_its_own_scope_and_at_least_one() {
 }
 
 #[tokio::test]
-async fn another_tenant_and_another_scope_read_no_summary_or_community() {
+async fn another_tenant_and_another_scope_read_no_summary() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let a = w
@@ -345,13 +315,7 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
         )
         .await;
     write_summary(&w, &summary(SCOPE, a, "support's", &[f])).await;
-    let support_community = write_community(
-        &w,
-        &community(SCOPE, &[a], "support's Community", &[f], &[]),
-    )
-    .await;
     assert_eq!(current_summaries(&w, a).await.len(), 1);
-    assert_eq!(current_communities(&w, a).await.len(), 1);
 
     let as_of = AsOf::current(at(2025, 1, 1));
     let billing = w.seeing(&[BILLING]);
@@ -362,47 +326,11 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
             .unwrap()
             .is_empty()
     );
-    assert!(
-        billing
-            .read_communities(w.tenant, a, as_of)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    // One Community by its ID is read only by a caller who sees its Scope.
-    let own = w
-        .seeing(&[SCOPE])
-        .read_community(w.tenant, support_community, as_of)
-        .await
-        .unwrap()
-        .expect("the Community is readable in its own Scope");
-    assert_eq!(own.members, vec![a]);
-    assert!(
-        billing
-            .read_community(w.tenant, support_community, as_of)
-            .await
-            .unwrap()
-            .is_none()
-    );
     let other = support::tenant();
     let stranger = w.store.as_worker(other, Scope::new(SCOPE), None);
     assert!(
         stranger
-            .read_community(other, support_community, as_of)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        stranger
             .read_summaries(other, a, as_of)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        stranger
-            .read_communities(other, a, as_of)
             .await
             .unwrap()
             .is_empty()
@@ -420,392 +348,23 @@ async fn another_tenant_and_another_scope_read_no_summary_or_community() {
 }
 
 #[tokio::test]
-async fn a_community_is_read_with_its_nodes_and_citations_and_regenerating_it_closes_the_old_one() {
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let g = w.episode(at(2024, 2, 1), None).await;
-    let a = w
-        .node(
-            "account",
-            f,
-            gnomon::ValidTime::UNKNOWN,
-            json!({ "plan": "pro" }),
-        )
-        .await;
-    let acme = w
-        .node(
-            "company",
-            f,
-            gnomon::ValidTime::UNKNOWN,
-            json!({ "name": "Acme" }),
-        )
-        .await;
-    let globex = w
-        .node(
-            "company",
-            g,
-            gnomon::ValidTime::UNKNOWN,
-            json!({ "name": "Globex" }),
-        )
-        .await;
-    let first = write_community(&w, &community(SCOPE, &[acme, a], "a and Acme", &[f], &[])).await;
-    let first_row = current_communities(&w, a).await.remove(0);
-    let mut expected_members = vec![a, acme];
-    expected_members.sort_by_key(|n| n.0);
-    assert_eq!(first_row.id, first);
-    assert_eq!(first_row.members, expected_members);
-    assert_eq!(first_row.content, "a and Acme");
-    assert_eq!(first_row.citations, vec![DerivedCitation::of(f)]);
-    assert_eq!(first_row.recorded_to, None);
-    assert!(current_communities(&w, globex).await.is_empty());
-
-    // Globex joins: the regenerated Community replaces the first.
-    let second = write_community(
-        &w,
-        &community(
-            SCOPE,
-            &[a, acme, globex],
-            "a, Acme and Globex",
-            &[f, g],
-            &[first],
-        ),
-    )
-    .await;
-    for node in [a, acme, globex] {
-        let now = current_communities(&w, node).await;
-        assert_eq!(now.len(), 1, "{now:?}");
-        assert_eq!(now[0].id, second);
-        assert_eq!(now[0].members.len(), 3);
-    }
-    let then = w
-        .caller()
-        .read_communities(
-            w.tenant,
-            a,
-            AsOf::at(at(2025, 1, 1), first_row.recorded_from),
-        )
-        .await
-        .unwrap();
-    assert_eq!(then.len(), 1);
-    assert_eq!(then[0].id, first);
-    assert!(then[0].recorded_to.is_some(), "the first was closed");
-    assert_eq!(
-        rows_naming(&w, "community_member", "community_id", first.0).await,
-        2,
-        "nothing was deleted"
-    );
-
-    // A Community it already replaced is not current, so it cannot be
-    // replaced again. Nor can a Node of no Community start one with none.
-    assert_invalid_write(
-        w.write_community(
-            &w.caller(),
-            &community(SCOPE, &[a], "again", &[f], &[first]),
-        )
-        .await,
-        "is not a current Community",
-        "replacing a closed Community",
-    );
-    assert_invalid_write(
-        w.write_community(&w.caller(), &community(SCOPE, &[], "empty", &[f], &[]))
-            .await,
-        "at least one Node",
-        "a Community of no Node",
-    );
-}
-
-#[tokio::test]
-async fn a_community_holds_only_nodes_of_its_own_scope_even_one_the_caller_sees() {
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
-    let a = w
-        .node(
-            "account",
-            f,
-            gnomon::ValidTime::UNKNOWN,
-            json!({ "plan": "pro" }),
-        )
-        .await;
-    let acme = w
-        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
-        .await;
-    // Edges of billing join both, but a Community is detected over one
-    // Scope's Nodes (ADR-0014), and `a` is support's.
-    w.edge_in(BILLING, a, acme, b, json!({ "share": 5 })).await;
-    let both = w.seeing(&[SCOPE, BILLING]);
-    assert_invalid_write(
-        w.write_community(&both, &community(BILLING, &[acme, a], "across", &[b], &[]))
-            .await,
-        "holds only Nodes of its own Scope",
-        "a Node of support in a Community of billing",
-    );
-    assert_invalid_write(
-        w.write_community(&both, &community(SCOPE, &[a], "cites billing", &[b], &[]))
-            .await,
-        "cites only Episodes of its own Scope",
-        "a Community citing another Scope's Episode",
-    );
-    let admin = w.db.admin().await;
-    let n: i64 = admin
-        .query_typed("select count(*) from gnomon.community", &[])
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert_eq!(n, 0);
-    // In billing alone it is written.
-    write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
-    assert_eq!(current_communities(&w, acme).await.len(), 1);
-}
-
-#[tokio::test]
-async fn a_community_replaces_only_a_current_community_of_its_own_scope() {
+async fn the_reads_of_a_scope_and_a_node_take_their_own_summaries_as_of_the_instants_asked() {
+    // A Summary of `a`, regenerated once, and a Summary of billing's Node.
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
     let pro = json!({ "plan": "pro" });
     let a = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
-    let acme = w
-        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
-        .await;
-    let billing = write_community(&w, &community(BILLING, &[acme], "Acme alone", &[b], &[])).await;
-
-    let replaced = w
-        .write_community(
-            &w.seeing(ALL_SCOPES),
-            &community(SCOPE, &[a], "the account alone", &[f], &[billing]),
-        )
-        .await;
-    assert_invalid_write(
-        replaced,
-        &format!(
-            "Community {} is not a current Community of Scope {SCOPE} the caller sees",
-            billing.0
-        ),
-        "replacing a Community of another Scope",
-    );
-    assert_eq!(current_communities(&w, acme).await.len(), 1);
-}
-
-#[tokio::test]
-async fn ending_or_replacing_a_community_takes_that_community_alone() {
-    // Communities an earlier transaction wrote, and in one transaction more
-    // that it ends or replaces beside one it keeps.
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
-    let mut accounts = Vec::new();
-    for plan in ["a", "c", "d", "e", "g"] {
-        let values = json!({ "plan": plan });
-        accounts.push(
-            w.node("account", f, gnomon::ValidTime::UNKNOWN, values)
-                .await,
-        );
-    }
-    let [a, c, d, e, g] = <[NodeId; 5]>::try_from(accounts).unwrap();
-    let acme = w
-        .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
-        .await;
-    let first = write_community(&w, &community(SCOPE, &[a], "a", &[f], &[])).await;
-    let kept = write_community(&w, &community(SCOPE, &[c], "c", &[f], &[])).await;
-    let billing = write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
-
-    let caller = w.seeing(ALL_SCOPES);
-    let mut tx = caller.transaction(w.tenant).await.unwrap();
-    let ended = w
-        .write_community_in(&mut tx, &community(SCOPE, &[d], "d", &[f], &[]))
-        .await
-        .unwrap();
-    let stays = w
-        .write_community_in(&mut tx, &community(SCOPE, &[e], "e", &[f], &[]))
-        .await
-        .unwrap();
-    let draft = w
-        .write_community_in(&mut tx, &community(SCOPE, &[g], "g draft", &[f], &[]))
-        .await
-        .unwrap();
-    let redrafted = w
-        .write_community_in(&mut tx, &community(SCOPE, &[g], "g", &[f], &[draft]))
-        .await
-        .unwrap();
-    let support = Scope::new(SCOPE);
-    tx.end_community(&support, ended).await.unwrap();
-    tx.end_community(&support, first).await.unwrap();
-    tx.commit().await.unwrap();
-
-    let mut current: Vec<CommunityId> = Vec::new();
-    for node in [a, c, d, e, g, acme] {
-        current.extend(current_communities(&w, node).await.iter().map(|c| c.id));
-    }
-    assert_eq!(current, [kept, stays, redrafted, billing]);
-    // What the transaction wrote and then ended or replaced left no row, and
-    // what it kept has its Node and its Citation.
-    for (id, rows) in [(ended, 0), (draft, 0), (stays, 1), (redrafted, 1)] {
-        assert_eq!(rows_naming(&w, "community", "id", id.0).await, rows);
-        for table in ["community_member", "community_citation"] {
-            assert_eq!(
-                rows_naming(&w, table, "community_id", id.0).await,
-                rows,
-                "{table} of {id:?}"
-            );
-        }
-    }
-
-    // A Community of another Scope is not ended through this one.
-    let refused = caller.end_community(w.tenant, &support, billing).await;
-    assert_invalid_write(
-        refused,
-        &format!(
-            "Community {} is not a current Community of Scope {SCOPE} the caller sees",
-            billing.0
-        ),
-        "ending a Community of another Scope",
-    );
-    assert_eq!(current_communities(&w, acme).await.len(), 1);
-}
-
-#[tokio::test]
-async fn ending_a_community_holds_the_lock_of_each_of_its_nodes_and_of_no_other() {
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let pro = json!({ "plan": "pro" });
-    let held = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
-    let basic = json!({ "plan": "basic" });
-    let other = w
-        .node("account", f, gnomon::ValidTime::UNKNOWN, basic)
-        .await;
-    let ended = write_community(&w, &community(SCOPE, &[held], "held", &[f], &[])).await;
-    write_community(&w, &community(SCOPE, &[other], "other", &[f], &[])).await;
-
-    let caller = w.seeing(ALL_SCOPES);
-    let mut tx = caller.transaction(w.tenant).await.unwrap();
-    tx.end_community(&Scope::new(SCOPE), ended).await.unwrap();
-    let admin = w.db.admin().await;
-    let mut free = Vec::new();
-    for (name, node) in [("held", held), ("other", other)] {
-        let taken: bool = admin
-            .query_typed(
-                "select pg_try_advisory_xact_lock(gnomon.node_lock_key($1, $2))",
-                &[(&w.tenant.0, Type::UUID), (&node.0, Type::UUID)],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        if taken {
-            free.push(name);
-        }
-    }
-    tx.commit().await.unwrap();
-    assert_eq!(free, ["other"], "the locks the end did not hold");
-}
-
-#[tokio::test]
-async fn a_community_another_transaction_replaced_or_ended_meanwhile_is_refused() {
-    // The first transaction closes the Community and holds its row. The
-    // second, which read it as current, waits for the row, and then finds
-    // it closed: it retries, and is refused.
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let mut accounts = Vec::new();
-    for plan in ["a", "b", "c"] {
-        let values = json!({ "plan": plan });
-        accounts.push(
-            w.node("account", f, gnomon::ValidTime::UNKNOWN, values)
-                .await,
-        );
-    }
-    let [a, b, c] = <[NodeId; 3]>::try_from(accounts).unwrap();
-    for end in [false, true] {
-        let old = write_community(&w, &community(SCOPE, &[a], "a", &[f], &[])).await;
-        let caller = w.seeing(ALL_SCOPES);
-        let mut first = caller.transaction(w.tenant).await.unwrap();
-        w.write_community_in(&mut first, &community(SCOPE, &[b], "b", &[f], &[old]))
-            .await
-            .unwrap();
-        let tenant = w.tenant;
-        let count = w.count_of(&Scope::new(SCOPE)).await;
-        let second = tokio::spawn({
-            let store = w.db.store().await;
-            async move {
-                let caller = store.as_user(values(json!({
-                    "role": "authenticated",
-                    "app_metadata": { "tenant_id": tenant.0.to_string(), "scopes": ALL_SCOPES },
-                })));
-                if end {
-                    caller.end_community(tenant, &Scope::new(SCOPE), old).await
-                } else {
-                    caller
-                        .write_community(tenant, &community(SCOPE, &[c], "c", &[f], &[old]), count)
-                        .await
-                        .map(|_| ())
-                }
-            }
-        });
-        let admin = w.db.admin().await;
-        let mut waiting = 0;
-        for _ in 0..200 {
-            waiting = admin
-                .query_typed(
-                    "select count(*) from pg_stat_activity
-                     where wait_event_type = 'Lock' and datname = current_database()",
-                    &[],
-                )
-                .await
-                .unwrap()[0]
-                .get::<_, i64>(0);
-            if waiting >= 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        assert_eq!(waiting, 1, "the second transaction waits on the first");
-        first.commit().await.unwrap();
-        let second = tokio::time::timeout(std::time::Duration::from_secs(30), second)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_invalid_write(
-            second,
-            &format!("Community {} is not a current Community", old.0),
-            if end { "ending" } else { "replacing" },
-        );
-        // Clear the way for the next round.
-        let current = current_communities(&w, b).await;
-        caller
-            .end_community(w.tenant, &Scope::new(SCOPE), current[0].id)
-            .await
-            .unwrap();
-    }
-}
-
-#[tokio::test]
-async fn the_reads_of_a_scope_and_a_community_take_their_own_rows_as_of_the_instants_asked() {
-    // A Summary and a Community of `a`, each regenerated once, a Community
-    // of `c` citing another Episode, and a Summary of billing's Node.
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let g = w.episode(at(2024, 1, 3), None).await;
-    let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
-    let pro = json!({ "plan": "pro" });
-    let a = w.node("account", f, gnomon::ValidTime::UNKNOWN, pro).await;
-    let basic = json!({ "plan": "basic" });
-    let c = w
-        .node("account", g, gnomon::ValidTime::UNKNOWN, basic)
-        .await;
     let acme = w
         .node_in(BILLING, "company", b, json!({ "name": "Acme" }))
         .await;
     write_summary(&w, &summary(SCOPE, a, "a first", &[f])).await;
     let second = write_summary(&w, &summary(SCOPE, a, "a second", &[f])).await;
     write_summary(&w, &summary(BILLING, acme, "Acme", &[b])).await;
-    let old = write_community(&w, &community(SCOPE, &[a], "a first", &[f], &[])).await;
-    let new = write_community(&w, &community(SCOPE, &[a], "a second", &[f], &[old])).await;
-    let other = write_community(&w, &community(SCOPE, &[c], "c", &[g], &[])).await;
     let caller = w.seeing(ALL_SCOPES);
     let support = Scope::new(SCOPE);
     let late = at(2025, 1, 1);
-    // `at(2024, 6, 1)` is the valid-at instant every row was written for.
-    let written_for = at(2024, 6, 1);
+    // Before `at(2024, 6, 1)`, the valid-at instant every row was written for.
     let too_early = at(2024, 5, 31);
     let summaries = caller
         .read_scope_summaries(w.tenant, &support, AsOf::current(late))
@@ -839,74 +398,10 @@ async fn the_reads_of_a_scope_and_a_community_take_their_own_rows_as_of_the_inst
         .await
         .unwrap();
     assert!(early.is_empty(), "{early:?}");
-
-    // A Node's Communities: at the instant the new one replaced the old, the
-    // new one alone, with its own Nodes and Citation; none too early.
-    let new_row = caller
-        .read_community(w.tenant, new, AsOf::current(late))
-        .await
-        .unwrap()
-        .unwrap();
-    let swapped = AsOf::at(late, new_row.recorded_from);
-    let held = caller.read_communities(w.tenant, a, swapped).await.unwrap();
-    let seen: Vec<_> = held
-        .iter()
-        .map(|k| (k.id, k.members.clone(), episodes(&k.citations)))
-        .collect();
-    assert_eq!(seen, [(new, vec![a], vec![f])]);
-    let early = caller
-        .read_communities(w.tenant, a, AsOf::current(too_early))
-        .await
-        .unwrap();
-    assert!(early.is_empty(), "{early:?}");
-
-    // One Community by ID, likewise.
-    assert_eq!(
-        (new_row.members.clone(), episodes(&new_row.citations)),
-        (vec![a], vec![f])
-    );
-    let other_row = caller
-        .read_community(w.tenant, other, AsOf::current(late))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (
-            other_row.id,
-            other_row.members,
-            episodes(&other_row.citations)
-        ),
-        (other, vec![c], vec![g])
-    );
-    let read = async |id: CommunityId, as_of: AsOf| {
-        caller
-            .read_community(w.tenant, id, as_of)
-            .await
-            .unwrap()
-            .map(|k| k.id)
-    };
-    assert_eq!(read(new, swapped).await, Some(new));
-    assert_eq!(
-        read(old, swapped).await,
-        None,
-        "the old one was closed then"
-    );
-    assert_eq!(read(old, AsOf::current(late)).await, None);
-    let first_known = AsOf::at(
-        late,
-        new_row.recorded_from - jiff::SignedDuration::from_micros(1),
-    );
-    assert_eq!(
-        read(new, first_known).await,
-        None,
-        "the new one was not yet held"
-    );
-    assert_eq!(read(new, AsOf::current(written_for)).await, Some(new));
-    assert_eq!(read(new, AsOf::current(too_early)).await, None);
 }
 
 #[tokio::test]
-async fn retract_episode_leaves_every_summary_and_community_as_it_was() {
+async fn retract_episode_leaves_every_summary_as_it_was() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let e = w.episode(at(2024, 2, 1), None).await;
@@ -919,20 +414,15 @@ async fn retract_episode_leaves_every_summary_and_community_as_it_was() {
         )
         .await;
     write_summary(&w, &summary(SCOPE, a, "cites e", &[e])).await;
-    write_community(&w, &community(SCOPE, &[a], "cites e", &[e], &[])).await;
-    let (summaries, communities) = (
-        current_summaries(&w, a).await,
-        current_communities(&w, a).await,
-    );
+    let summaries = current_summaries(&w, a).await;
     w.caller().retract_episode(w.tenant, e).await.unwrap();
     assert_eq!(current_summaries(&w, a).await, summaries);
-    assert_eq!(current_communities(&w, a).await, communities);
 }
 
 #[tokio::test]
-async fn a_summary_or_community_that_cites_a_retracted_episode_is_refused_at_commit() {
-    // A retracted Episode takes no new Citation, of a Summary or a Community
-    // either (#258, ADR-0028), even beside an Episode that stands.
+async fn a_summary_that_cites_a_retracted_episode_is_refused_at_commit() {
+    // A retracted Episode takes no new Citation of a Summary either (#258,
+    // ADR-0028), even beside an Episode that stands.
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let e = w.episode(at(2024, 2, 1), None).await;
@@ -955,33 +445,17 @@ async fn a_summary_or_community_that_cites_a_retracted_episode_is_refused_at_com
         "is retracted",
         "a Summary",
     );
-    assert_invalid_write(
-        w.write_community(
-            &w.seeing(ALL_SCOPES),
-            &community(SCOPE, &[a], "cites e", &[f, e], &[]),
-        )
-        .await,
-        "is retracted",
-        "a Community",
-    );
-
     assert!(current_summaries(&w, a).await.is_empty());
-    assert!(current_communities(&w, a).await.is_empty());
-    for table in ["summary_citation", "community_citation"] {
-        assert_eq!(
-            rows_naming(&w, table, "episode_id", e.0).await,
-            0,
-            "{table}"
-        );
-    }
-    // Without the retracted Episode, both commit.
+    assert_eq!(
+        rows_naming(&w, "summary_citation", "episode_id", e.0).await,
+        0
+    );
+    // Without the retracted Episode, it commits.
     write_summary(&w, &summary(SCOPE, a, "cites f", &[f])).await;
-    write_community(&w, &community(SCOPE, &[a], "cites f", &[f], &[])).await;
 }
 
 #[tokio::test]
-async fn erase_episode_removes_every_summary_and_community_closed_or_open_that_cites_it_and_no_other()
- {
+async fn erase_episode_removes_every_summary_closed_or_open_that_cites_it_and_no_other() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let e = w.episode(at(2024, 2, 1), None).await;
@@ -1006,73 +480,38 @@ async fn erase_episode_removes_every_summary_and_community_closed_or_open_that_c
     let closed = write_summary(&w, &summary(SCOPE, a, "cites e", &[f, e])).await;
     let open = write_summary(&w, &summary(SCOPE, a, "cites f", &[f])).await;
     let c_summary = write_summary(&w, &summary(SCOPE, c, "c cites e", &[e])).await;
-    let closed_community = write_community(&w, &community(SCOPE, &[a, c], "e's", &[e], &[])).await;
-    let open_community = write_community(
-        &w,
-        &community(SCOPE, &[a, c], "f's", &[f], &[closed_community]),
-    )
-    .await;
-    // A Node is in one current Community, so this one holds another Node.
-    let d = w
-        .node(
-            "company",
-            f,
-            gnomon::ValidTime::UNKNOWN,
-            json!({ "name": "Globex" }),
-        )
-        .await;
-    let other_community =
-        write_community(&w, &community(SCOPE, &[d], "e and f", &[f, e], &[])).await;
     w.caller().retract_episode(w.tenant, e).await.unwrap();
 
     w.erase(e).await;
 
-    for (table, id) in [
-        ("summary", closed.0),
-        ("summary", c_summary.0),
-        ("community", closed_community.0),
-        ("community", other_community.0),
-    ] {
+    for id in [closed.0, c_summary.0] {
         assert!(
-            !w.exists(table, id).await,
-            "{table} {id} cites E and stands"
+            !w.exists("summary", id).await,
+            "summary {id} cites E and stands"
         );
     }
-    for (table, column, id) in [
-        ("summary_citation", "summary_id", closed.0),
-        ("summary_citation", "summary_id", c_summary.0),
-        ("community_citation", "community_id", closed_community.0),
-        ("community_member", "community_id", closed_community.0),
-        ("community_citation", "community_id", other_community.0),
-        ("community_member", "community_id", other_community.0),
-        ("summary_citation", "episode_id", e.0),
-        ("community_citation", "episode_id", e.0),
+    for (column, id) in [
+        ("summary_id", closed.0),
+        ("summary_id", c_summary.0),
+        ("episode_id", e.0),
     ] {
         assert_eq!(
-            rows_naming(&w, table, column, id).await,
+            rows_naming(&w, "summary_citation", column, id).await,
             0,
-            "{table}.{column}"
+            "summary_citation.{column}"
         );
     }
     // What cites F alone stands, and is current.
     assert!(w.exists("summary", open.0).await);
-    assert!(w.exists("community", open_community.0).await);
     assert_eq!(current_summaries(&w, a).await[0].id, open);
     assert!(
         current_summaries(&w, c).await.is_empty(),
         "c's Summary goes"
     );
-    let communities: Vec<CommunityId> = current_communities(&w, c)
-        .await
-        .into_iter()
-        .map(|k| k.id)
-        .collect();
-    assert_eq!(communities, vec![open_community]);
 }
 
 #[tokio::test]
-async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller_cannot_see_and_its_communities()
- {
+async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller_cannot_see() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
@@ -1097,34 +536,17 @@ async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller
         .await;
     w.edge_in(BILLING, x, acme, b, json!({ "share": 5 })).await;
     w.edge_in(BILLING, y, acme, b, json!({ "share": 6 })).await;
-    // Summaries of x and of y in both Scopes, and Communities of support.
+    // Summaries of x and of y in both Scopes.
     let x_support = write_summary(&w, &summary(SCOPE, x, "x in support", &[f])).await;
     let x_billing = write_summary(&w, &summary(BILLING, x, "x in billing", &[b])).await;
     let y_billing = write_summary(&w, &summary(BILLING, y, "y in billing", &[b])).await;
     let y_support = write_summary(&w, &summary(SCOPE, y, "y in support", &[f])).await;
-    let xy = write_community(&w, &community(SCOPE, &[x, y], "x and y", &[f], &[])).await;
-    // A Node is in one current Community, so this one holds another Node.
-    let z = w
-        .node(
-            "account",
-            f,
-            gnomon::ValidTime::UNKNOWN,
-            json!({ "plan": "basic" }),
-        )
-        .await;
-    let just_y = write_community(&w, &community(SCOPE, &[z], "z", &[f], &[])).await;
-    let billing_community =
-        write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
 
     // The worker of support erases x. It cannot see billing.
     let erasure = w.erase_node(x).await;
     assert_eq!(erasure.erased_nodes, vec![x]);
 
-    for (table, id) in [
-        ("summary", x_support.0),
-        ("summary", x_billing.0),
-        ("community", xy.0),
-    ] {
+    for (table, id) in [("summary", x_support.0), ("summary", x_billing.0)] {
         assert!(!w.exists(table, id).await, "{table} {id} of x stands");
     }
     assert_eq!(rows_naming(&w, "summary", "node_id", x.0).await, 0);
@@ -1132,17 +554,10 @@ async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller
         rows_naming(&w, "summary_citation", "summary_id", x_billing.0).await,
         0
     );
-    assert_eq!(rows_naming(&w, "community_member", "node_id", x.0).await, 0);
-    // Acme's Community drew on the Edge from x, which went with x.
-    assert!(!w.exists("community", billing_community.0).await);
     // y is Acme's other neighbour. Its Summary in billing, which the worker
     // cannot see either, stands, and so does every row that does not draw on x
     // or on an Edge of x.
-    for (table, id) in [
-        ("summary", y_billing.0),
-        ("summary", y_support.0),
-        ("community", just_y.0),
-    ] {
+    for (table, id) in [("summary", y_billing.0), ("summary", y_support.0)] {
         assert!(w.exists(table, id).await, "{table} {id} went with x");
     }
     assert_eq!(
@@ -1152,8 +567,7 @@ async fn erasing_a_node_removes_its_summaries_in_every_scope_even_one_the_caller
 }
 
 #[tokio::test]
-async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries_of_its_nodes_elsewhere()
- {
+async fn erasing_a_scope_removes_its_summaries_and_the_summaries_of_its_nodes_elsewhere() {
     let w = World::new().await;
     let h = w.episode_in("hr", at(2024, 1, 1), "hr's").await;
     let b = w.episode_in(BILLING, at(2024, 1, 2), "billing's").await;
@@ -1182,21 +596,15 @@ async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries
     let other = w
         .node_in(BILLING, "company", b, json!({ "name": "Other" }))
         .await;
-    // hr's own Summaries and Community, among them a Summary in hr of
-    // support's Node a; a Summary in billing of hr's Node; Summaries of the
+    // hr's own Summaries, among them a Summary in hr of support's Node a; a Summary in billing of hr's Node; Summaries of the
     // Nodes the erased Edges join, which drew on those Edges; and rows that
     // owe nothing to hr.
     let in_hr = write_summary(&w, &summary("hr", person, "in hr", &[h])).await;
     let a_in_hr = write_summary(&w, &summary("hr", a, "a seen from hr", &[h])).await;
-    let hr_community = write_community(&w, &community("hr", &[person], "hr", &[h], &[])).await;
     let person_in_billing = write_summary(&w, &summary(BILLING, person, "in billing", &[b])).await;
     let acme_in_billing = write_summary(&w, &summary(BILLING, acme, "Acme", &[b])).await;
     let a_in_support = write_summary(&w, &summary(SCOPE, a, "a", &[f])).await;
-    let billing_community =
-        write_community(&w, &community(BILLING, &[acme], "Acme", &[b], &[])).await;
     let other_summary = write_summary(&w, &summary(BILLING, other, "Other", &[b])).await;
-    let other_community =
-        write_community(&w, &community(BILLING, &[other], "Other", &[b], &[])).await;
 
     // The worker of hr erases hr. It cannot see billing or support.
     w.erase_scope("hr").await;
@@ -1204,28 +612,19 @@ async fn erasing_a_scope_removes_its_summaries_and_communities_and_the_summaries
     for (table, id) in [
         ("summary", in_hr.0),
         ("summary", a_in_hr.0),
-        ("community", hr_community.0),
         ("summary", person_in_billing.0),
         ("summary", acme_in_billing.0),
         ("summary", a_in_support.0),
-        ("community", billing_community.0),
     ] {
         assert!(!w.exists(table, id).await, "{table} {id} stands");
     }
-    for (table, id) in [
-        ("summary", other_summary.0),
-        ("community", other_community.0),
-    ] {
-        assert!(w.exists(table, id).await, "{table} {id} went with hr");
-    }
+    assert!(
+        w.exists("summary", other_summary.0).await,
+        "summary {} went with hr",
+        other_summary.0
+    );
     let admin = w.db.admin().await;
-    for table in [
-        "summary",
-        "summary_citation",
-        "community",
-        "community_member",
-        "community_citation",
-    ] {
+    for table in ["summary", "summary_citation"] {
         let n: i64 = admin
             .query_typed(
                 &format!("select count(*) from gnomon.{table} where scope = 'hr'"),
@@ -1353,22 +752,22 @@ async fn a_summary_commits_with_the_stage_records_of_its_transaction() {
     assert_eq!(stages, vec!["summaries".to_owned()]);
 }
 
-/// Text only a Summary or Community that an Erasure must remove holds.
+/// Text only a Summary that an Erasure must remove holds.
 const DOOMED: &str = "doomed-8d21";
 
 /// The Scope that holds the Edge the tests erase.
 const HR: &str = "hr";
 
 /// An Edge of hr from x to y, two Nodes of support, and another of support
-/// from z to y, with a Summary or Community of each kind that drew on the hr
-/// Edge and each kind that did not. All are written by hand and cite only
+/// from z to y, with Summaries that drew on the hr Edge and Summaries that did
+/// not. All are written by hand and cite only
 /// Episodes that no test erases, so only what an erased Edge reaches removes
 /// them.
 struct Neighbours {
     w: World,
     x: NodeId,
     edge: EdgeId,
-    /// The Summaries and Communities that drew on the hr Edge or on x.
+    /// The Summaries that drew on the hr Edge or on x.
     doomed: Vec<(&'static str, Uuid)>,
     /// Those that drew on neither.
     kept: Vec<(&'static str, Uuid)>,
@@ -1400,33 +799,9 @@ async fn neighbours() -> Neighbours {
     let y_closed = write_summary(&w, &doomed_summary(SCOPE, y, f, "y before")).await;
     let y_open = write_summary(&w, &doomed_summary(SCOPE, y, f, "y now")).await;
     let y_billing = write_summary(&w, &doomed_summary(BILLING, y, b, "y in billing")).await;
-    // The same of x, the Edge's other end: a closed Summary, an open one and a
-    // Community of its own.
+    // The same of x, the Edge's other end: a closed Summary and an open one.
     let x_closed = write_summary(&w, &doomed_summary(SCOPE, x, f, "x before")).await;
     let x_open = write_summary(&w, &doomed_summary(SCOPE, x, f, "x now")).await;
-    let x_community = write_community(
-        &w,
-        &community(SCOPE, &[x], &format!("{DOOMED} x's group"), &[f], &[]),
-    )
-    .await;
-    // z's Community, closed by one that holds y as well, and y's before it.
-    let z_closed = write_community(&w, &community(SCOPE, &[z], "z alone", &[f], &[])).await;
-    let y_community = write_community(
-        &w,
-        &community(SCOPE, &[y], &format!("{DOOMED} y's group"), &[f], &[]),
-    )
-    .await;
-    let yz_community = write_community(
-        &w,
-        &community(
-            SCOPE,
-            &[y, z],
-            &format!("{DOOMED} y and z"),
-            &[f],
-            &[y_community, z_closed],
-        ),
-    )
-    .await;
     let z_summary = write_summary(&w, &summary(SCOPE, z, "z's", &[f])).await;
     let z_billing = write_summary(&w, &summary(BILLING, z, "z in billing", &[b])).await;
 
@@ -1442,17 +817,10 @@ async fn neighbours() -> Neighbours {
             ("summary", y_closed.0),
             ("summary", y_open.0),
             ("summary", y_billing.0),
-            ("community", y_community.0),
-            ("community", yz_community.0),
             ("summary", x_closed.0),
             ("summary", x_open.0),
-            ("community", x_community.0),
         ],
-        kept: vec![
-            ("summary", z_summary.0),
-            ("summary", z_billing.0),
-            ("community", z_closed.0),
-        ],
+        kept: vec![("summary", z_summary.0), ("summary", z_billing.0)],
         w,
     }
 }
@@ -1477,8 +845,8 @@ fn once_each(scopes: &[&str]) -> Vec<(String, i64)> {
     scopes.iter().map(|s| (s.to_string(), 1)).collect()
 }
 
-/// How many of these Summaries and Communities have a search text with a full
-/// vector, past RLS.
+/// How many of these Summaries have a search text with a full vector, past
+/// RLS.
 async fn embedded(w: &World, texts: &[(&str, Uuid)]) -> i64 {
     let ids: Vec<Uuid> = texts.iter().map(|(_, id)| *id).collect();
     w.db.admin()
@@ -1499,8 +867,8 @@ async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_e
     for erasure in ["node", "edge", "scope"] {
         let n = neighbours().await;
         let w = &n.w;
-        assert_eq!(embedded(w, &n.doomed).await, 8, "each is embedded");
-        assert_eq!(embedded(w, &n.kept).await, 3, "each is embedded");
+        assert_eq!(embedded(w, &n.doomed).await, 5, "each is embedded");
+        assert_eq!(embedded(w, &n.kept).await, 2, "each is embedded");
 
         match erasure {
             // The worker of support reads neither hr nor billing.
@@ -1539,7 +907,7 @@ async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_e
         for (table, id) in &n.kept {
             assert!(w.exists(table, *id).await, "{erasure}: {table} {id} went");
         }
-        assert_eq!(embedded(w, &n.kept).await, 3, "{erasure}");
+        assert_eq!(embedded(w, &n.kept).await, 2, "{erasure}");
         // billing loses a Summary and nothing else. An erased Scope has
         // nothing left to rebuild.
         let asked: &[&str] = if erasure == "scope" {
@@ -1549,26 +917,6 @@ async fn erasing_a_node_an_edge_or_a_scope_removes_the_texts_that_drew_on_each_e
         };
         assert_eq!(maintain_requests(w).await, once_each(asked), "{erasure}");
     }
-}
-
-#[tokio::test]
-async fn a_scope_that_loses_only_a_community_is_asked_for_a_run_of_maintain() {
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let h = w.episode_in(HR, at(2024, 1, 3), "hr's").await;
-    let x = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
-        .await;
-    let y = w
-        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
-        .await;
-    let edge = w.edge_in(HR, x, y, h, json!({ "share": 5 })).await;
-    let group = write_community(&w, &community(SCOPE, &[y], "y's group", &[f], &[])).await;
-
-    w.worker_in(HR).erase_edge(w.tenant, edge).await.unwrap();
-
-    assert!(!w.exists("community", group.0).await);
-    assert_eq!(maintain_requests(&w).await, once_each(&[HR, SCOPE]));
 }
 
 #[tokio::test]
@@ -1603,14 +951,12 @@ async fn erase_episode_removes_the_texts_that_drew_on_an_edge_it_erases_and_no_o
             .await
             .0,
     ];
-    let y_community = write_community(&w, &community(SCOPE, &[y], "y", &[f], &[])).await;
     let kept = [
         write_summary(&w, &summary(SCOPE, z, "z", &[f])).await.0,
         write_summary(&w, &summary(SCOPE, other, "other", &[f]))
             .await
             .0,
     ];
-    let z_community = write_community(&w, &community(SCOPE, &[z], "z", &[f], &[])).await;
 
     let erasure = w.erase(e).await;
 
@@ -1619,11 +965,9 @@ async fn erase_episode_removes_the_texts_that_drew_on_an_edge_it_erases_and_no_o
     for id in gone {
         assert!(!w.exists("summary", id).await, "summary {id} stands");
     }
-    assert!(!w.exists("community", y_community.0).await);
     for id in kept {
         assert!(w.exists("summary", id).await, "summary {id} went");
     }
-    assert!(w.exists("community", z_community.0).await);
     // billing loses a Summary and nothing else.
     assert_eq!(maintain_requests(&w).await, once_each(&[BILLING, SCOPE]));
 }
@@ -1740,28 +1084,11 @@ async fn erasing_the_only_episode_that_states_a_name_removes_the_texts_of_other_
             .0,
         write_summary(&w, &drew(SCOPE, z, f, "z owns")).await.0,
     ];
-    let closed_group = write_community(
-        &w,
-        &community(SCOPE, &[x], &format!("{NAME}'s owner"), &[f], &[]),
-    )
-    .await;
-    let open_group = write_community(
-        &w,
-        &community(
-            SCOPE,
-            &[x],
-            &format!("who owns {NAME}"),
-            &[f],
-            &[closed_group],
-        ),
-    )
-    .await;
     // other is a neighbour of a neighbour of y, so its texts never held the
     // name.
     let kept = write_summary(&w, &summary(SCOPE, other, "Acme is owned", &[f]))
         .await
         .0;
-    let other_group = write_community(&w, &community(SCOPE, &[other], "Acme", &[f], &[])).await;
 
     let mut rng = support::vectors::Rng::new(5);
     for scope in [SCOPE, BILLING, HR] {
@@ -1791,11 +1118,8 @@ async fn erasing_the_only_episode_that_states_a_name_removes_the_texts_of_other_
     for id in gone {
         assert!(!w.exists("summary", id).await, "summary {id} stands");
     }
-    assert!(!w.exists("community", closed_group.0).await);
-    assert!(!w.exists("community", open_group.0).await);
     assert_eq!(found(&w, NAME).await, vec![]);
     assert!(w.exists("summary", kept).await);
-    assert!(w.exists("community", other_group.0).await);
     assert_eq!(
         w.sentence_of(kept_version).await.as_deref(),
         Some("x owns Acme")
@@ -1807,15 +1131,14 @@ async fn erasing_the_only_episode_that_states_a_name_removes_the_texts_of_other_
 }
 
 /// A Node `y` named by `f`, the Node `x` that owns it, the Sentence of that
-/// Edge, and a Summary and a Community of `x`, all written by hand. The Edge
-/// is `f`'s, so no text cites another Episode.
+/// Edge, and a Summary of `x`, all written by hand. The Edge is `f`'s, so no
+/// text cites another Episode.
 struct Owned {
     w: World,
     f: EpisodeId,
     y: NodeId,
     version: VersionId,
     summary: SummaryId,
-    group: CommunityId,
 }
 
 async fn owned(y_values: serde_json::Value) -> Owned {
@@ -1831,23 +1154,20 @@ async fn owned(y_values: serde_json::Value) -> Owned {
     let version = edge_versions(&w, edge).await[0];
     w.store_sentence(version, "x owns y").await;
     let summary = write_summary(&w, &summary(SCOPE, x, "x owns y", &[f])).await;
-    let group = write_community(&w, &community(SCOPE, &[x], "x's group", &[f], &[])).await;
     Owned {
         w,
         f,
         y,
         version,
         summary,
-        group,
     }
 }
 
 impl Owned {
-    async fn standing(&self) -> [bool; 3] {
+    async fn standing(&self) -> [bool; 2] {
         [
             self.w.sentence_of(self.version).await.is_some(),
             self.w.exists("summary", self.summary.0).await,
-            self.w.exists("community", self.group.0).await,
         ]
     }
 }
@@ -1863,7 +1183,7 @@ async fn a_name_another_episode_also_states_removes_nothing_from_other_nodes() {
     let erasure = w.erase(e).await;
 
     assert_eq!(erasure.recomputed_nodes, vec![o.y]);
-    assert_eq!(o.standing().await, [true; 3]);
+    assert_eq!(o.standing().await, [true; 2]);
     assert_eq!(maintain_requests(w).await, once_each(&[SCOPE]));
 }
 
@@ -1884,7 +1204,7 @@ async fn a_node_that_keeps_one_name_and_loses_another_is_reached() {
 
     w.erase(e).await;
 
-    assert_eq!(o.standing().await, [false; 3]);
+    assert_eq!(o.standing().await, [false; 2]);
 }
 
 #[tokio::test]
@@ -1904,7 +1224,7 @@ async fn the_names_are_compared_over_current_and_closed_versions() {
 
     assert_eq!(
         o.standing().await,
-        [false; 3],
+        [false; 2],
         "only a closed Version held it"
     );
 
@@ -1925,7 +1245,7 @@ async fn the_names_are_compared_over_current_and_closed_versions() {
 
     w.erase(e).await;
 
-    assert_eq!(o.standing().await, [true; 3], "a closed Version holds Acme");
+    assert_eq!(o.standing().await, [true; 2], "a closed Version holds Acme");
 }
 
 #[tokio::test]
@@ -1938,7 +1258,7 @@ async fn an_alias_is_not_a_name_that_another_nodes_text_holds() {
 
     w.erase(e).await;
 
-    assert_eq!(o.standing().await, [true; 3]);
+    assert_eq!(o.standing().await, [true; 2]);
 }
 
 /// Registers the Edge Kind `supplies`, from an account to a company, whose
@@ -2124,26 +1444,21 @@ async fn a_node_left_bare_by_the_loss_of_its_name_goes_with_the_texts_that_held_
         .node("company", e, ValidTime::UNKNOWN, json!({ "name": NAME }))
         .await;
     let s = write_summary(&w, &summary(SCOPE, y, NAME, &[f])).await;
-    let group = write_community(&w, &community(SCOPE, &[y], NAME, &[f], &[])).await;
 
     let erasure = w.erase(e).await;
 
     assert!(!w.exists("summary", s.0).await);
-    assert!(!w.exists("community", group.0).await);
     assert!(!w.exists("node", y.0).await);
     assert_eq!(erasure.erased_nodes, vec![y]);
 }
 
-/// The rows of every table a Summary or a Community is written to, past RLS.
+/// The rows of every table a Summary is written to, past RLS.
 async fn derived_rows(w: &World) -> i64 {
     w.db.admin()
         .await
         .query_typed(
             "select (select count(*) from gnomon.summary)
-                  + (select count(*) from gnomon.summary_citation)
-                  + (select count(*) from gnomon.community)
-                  + (select count(*) from gnomon.community_member)
-                  + (select count(*) from gnomon.community_citation)",
+                  + (select count(*) from gnomon.summary_citation)",
             &[],
         )
         .await
@@ -2244,26 +1559,6 @@ async fn a_first_summary_of_another_scopes_node_is_refused_after_either_scope_wa
 }
 
 #[tokio::test]
-async fn a_community_written_from_a_count_an_erasure_moved_is_refused_and_writes_nothing() {
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let pro = json!({ "plan": "pro" });
-    let a = w.node("account", f, ValidTime::UNKNOWN, pro).await;
-    let new = community(SCOPE, &[a], "The pro plan.", &[f], &[]);
-    let read = w.count_of(&new.scope).await;
-    advance_count(&w, SCOPE).await;
-
-    let caller = w.seeing(ALL_SCOPES);
-    let refused = caller.write_community(w.tenant, &new, read).await;
-
-    assert_count_moved(refused, "the Community");
-    assert_eq!(derived_rows(&w).await, 0);
-    let read = w.count_of(&new.scope).await;
-    caller.write_community(w.tenant, &new, read).await.unwrap();
-    assert_eq!(current_communities(&w, a).await.len(), 1);
-}
-
-#[tokio::test]
 async fn a_summary_or_community_write_cannot_leave_an_erasure_count_out() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
@@ -2298,8 +1593,8 @@ async fn a_summary_or_community_write_cannot_leave_an_erasure_count_out() {
     assert_eq!(derived_rows(&w).await, 0);
 }
 
-/// A linked group of Communities is one transaction, so a refusal of a later
-/// write leaves none of its earlier ones (ADR-0025, ADR-0054).
+/// The writes of one transaction stand or fall together, so a refusal of a
+/// later write leaves none of its earlier ones (ADR-0025, ADR-0054).
 #[tokio::test]
 async fn a_refusal_of_a_later_write_of_a_transaction_leaves_none_of_its_earlier_ones() {
     let w = World::new().await;
@@ -2313,15 +1608,15 @@ async fn a_refusal_of_a_later_write_of_a_transaction_leaves_none_of_its_earlier_
     let read = w.count_of(&Scope::new(SCOPE)).await;
     let caller = w.seeing(ALL_SCOPES);
     let mut tx = caller.transaction(w.tenant).await.unwrap();
-    tx.write_community(&community(SCOPE, &[a], "a", &[f], &[]), read)
+    tx.write_summary(&summary(SCOPE, a, "a", &[f]), read, read)
         .await
         .unwrap();
 
     let refused = tx
-        .write_community(&community(SCOPE, &[b], "b", &[f], &[]), read + 1)
+        .write_summary(&summary(SCOPE, b, "b", &[f]), read + 1, read + 1)
         .await;
 
-    assert_count_moved(refused, "the second Community");
+    assert_count_moved(refused, "the second Summary");
     drop(tx);
     assert_eq!(derived_rows(&w).await, 0);
 }
@@ -2366,13 +1661,8 @@ async fn named() -> Named {
     }
 }
 
-/// Each Erasure that works on [`named`]'s Scope from inside it, with each
-/// kind of text a write beside it stores.
-fn erasures_and_kinds() -> impl Iterator<Item = (&'static str, &'static str)> {
-    ["episode", "node", "edge"]
-        .into_iter()
-        .flat_map(|erased| ["summary", "community"].map(|kind| (erased, kind)))
-}
+/// Each Erasure that works on [`named`]'s Scope from inside it.
+const ERASURES: [&str; 3] = ["episode", "node", "edge"];
 
 /// An Edge from Ada to Acme that the Episode which stays states.
 async fn owned_by_ada(n: &Named) -> EdgeId {
@@ -2408,11 +1698,10 @@ async fn erase(
 /// that checked the count after its Node locks would deadlock with it here.
 #[tokio::test]
 async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
-    for (erased, kind) in erasures_and_kinds() {
+    for erased in ERASURES {
         let n = named().await;
         let w = &n.w;
         let edge = owned_by_ada(&n).await;
-        let kind = &format!("{erased}, {kind}");
         // The Erasure takes this lock after the counts.
         let holder = w
             .hold_lock(match erased {
@@ -2424,7 +1713,7 @@ async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
         let eraser = w.caller();
         let mut erasing = Box::pin(erase(&eraser, &n, erased, edge));
         tokio::select! {
-            done = &mut erasing => panic!("{kind}: the Erasure did not wait: {done:?}"),
+            done = &mut erasing => panic!("{erased}: the Erasure did not wait: {done:?}"),
             () = w.until_waiting(1) => {}
         }
 
@@ -2432,25 +1721,20 @@ async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
         let read = w.count_of(&Scope::new(SCOPE)).await;
         let mut writing = Box::pin(async {
             let mut tx = writer.transaction(w.tenant).await?;
-            if kind.ends_with("summary") {
-                let new = summary(SCOPE, n.ada, "Ada is a customer.", &[n.kept]);
-                tx.write_summary(&new, read, read).await?;
-            } else {
-                let new = community(SCOPE, &[n.ada, n.acme], "Ada's.", &[n.kept], &[]);
-                tx.write_community(&new, read).await?;
-            }
+            let new = summary(SCOPE, n.ada, "Ada is a customer.", &[n.kept]);
+            tx.write_summary(&new, read, read).await?;
             tx.commit().await
         });
         tokio::select! {
-            done = &mut writing => panic!("{kind}: the write did not wait: {done:?}"),
+            done = &mut writing => panic!("{erased}: the write did not wait: {done:?}"),
             () = w.until_waiting(2) => {}
         }
         holder.batch_execute("commit").await.unwrap();
-        let (erased, written) = tokio::join!(erasing, writing);
+        let (outcome, written) = tokio::join!(erasing, writing);
 
-        erased.unwrap_or_else(|e| panic!("{kind}: the Erasure failed: {e:?}"));
-        assert_count_moved(written, kind);
-        assert_eq!(derived_rows(w).await, 0, "{kind}");
+        outcome.unwrap_or_else(|e| panic!("{erased}: the Erasure failed: {e:?}"));
+        assert_count_moved(written, erased);
+        assert_eq!(derived_rows(w).await, 0, "{erased}");
     }
 }
 
@@ -2458,49 +1742,44 @@ async fn a_write_waits_for_a_running_erasure_at_its_count_and_is_refused() {
 /// the Erasure reads what to remove, and so is removed with it.
 #[tokio::test]
 async fn an_erasure_waits_for_a_running_write_and_removes_what_it_stored() {
-    for (erased, kind) in erasures_and_kinds() {
+    for erased in ERASURES {
         let n = named().await;
         let w = &n.w;
         let edge = owned_by_ada(&n).await;
         let read = w.count_of(&Scope::new(SCOPE)).await;
         let writer = w.caller();
         let mut writing = writer.transaction(w.tenant).await.unwrap();
-        if kind == "summary" {
-            let new = summary(SCOPE, n.ada, "Ada is a customer.", &[n.kept]);
-            writing.write_summary(&new, read, read).await.unwrap();
-        } else {
-            let new = community(SCOPE, &[n.ada, n.acme], "Ada's.", &[n.kept], &[]);
-            writing.write_community(&new, read).await.unwrap();
-        }
+        let new = summary(SCOPE, n.ada, "Ada is a customer.", &[n.kept]);
+        writing.write_summary(&new, read, read).await.unwrap();
 
         let eraser = w.caller();
         let mut erasing = Box::pin(erase(&eraser, &n, erased, edge));
         tokio::select! {
             done = &mut erasing => {
-                panic!("{erased}, {kind}: the Erasure did not wait: {done:?}")
+                panic!("{erased}: the Erasure did not wait: {done:?}")
             }
             () = w.until_waiting(1) => {}
         }
         writing.commit().await.unwrap();
         erasing.await.unwrap();
 
-        assert_eq!(derived_rows(w).await, 0, "{erased}, {kind}");
+        assert_eq!(derived_rows(w).await, 0, "{erased}");
         let advanced = w.count_of(&Scope::new(SCOPE)).await;
-        assert_eq!(advanced, read + 1, "{erased}, {kind}");
+        assert_eq!(advanced, read + 1, "{erased}");
     }
 }
 
-/// A linked group holds the count from its first write, so an Erasure of a
-/// Node of a later one waits at the count, holding no lock the group wants.
+/// A transaction holds the count from its first write, so an Erasure of the
+/// Node of a later one waits at the count, holding no lock the writer wants.
 #[tokio::test]
-async fn a_group_of_communities_does_not_deadlock_with_an_erasure_of_a_later_member() {
+async fn several_summary_writes_do_not_deadlock_with_an_erasure_of_a_later_node() {
     let n = named().await;
     let w = &n.w;
     let read = w.count_of(&Scope::new(SCOPE)).await;
     let writer = w.caller();
     let mut writing = writer.transaction(w.tenant).await.unwrap();
-    let first = community(SCOPE, &[n.acme], "Acme.", &[n.kept], &[]);
-    writing.write_community(&first, read).await.unwrap();
+    let first = summary(SCOPE, n.acme, "Acme.", &[n.kept]);
+    writing.write_summary(&first, read, read).await.unwrap();
 
     let eraser = w.caller();
     let mut erasing = Box::pin(async {
@@ -2512,17 +1791,17 @@ async fn a_group_of_communities_does_not_deadlock_with_an_erasure_of_a_later_mem
         done = &mut erasing => panic!("the Erasure did not wait: {done:?}"),
         () = w.until_waiting(1) => {}
     }
-    let group = async {
-        let second = community(SCOPE, &[n.ada], "Ada.", &[n.kept], &[]);
-        writing.write_community(&second, read).await?;
+    let rest = async {
+        let second = summary(SCOPE, n.ada, "Ada.", &[n.kept]);
+        writing.write_summary(&second, read, read).await?;
         writing.commit().await
     };
-    let (erased, stored) = tokio::join!(erasing, group);
+    let (erased, stored) = tokio::join!(erasing, rest);
 
-    stored.unwrap_or_else(|e| panic!("the group failed: {e:?}"));
+    stored.unwrap_or_else(|e| panic!("the writes failed: {e:?}"));
     erased.unwrap_or_else(|e| panic!("the Erasure failed: {e:?}"));
-    assert_eq!(current_communities(w, n.acme).await.len(), 1);
-    assert_eq!(current_communities(w, n.ada).await.len(), 0);
+    assert_eq!(current_summaries(w, n.acme).await.len(), 1);
+    assert_eq!(current_summaries(w, n.ada).await.len(), 0);
 }
 
 /// The Node's count is checked only for a Node the caller sees, so a write of

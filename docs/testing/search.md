@@ -1,9 +1,9 @@
 # Search
 
 - `crates/gnomon/tests/search.rs` is seam 1 for Search (ADR-0010, ADR-0014, ADR-0015). One call
-  returns Versions, Summaries and Communities fused by reciprocal rank fusion, each with its rank,
-  distance or score in each branch. The three share one BM25 scale, so a short text holding the word
-  ranks before a longer one. A Summary or Community is found by full text and by vector only while
+  returns Versions and Summaries fused by reciprocal rank fusion, each with its rank,
+  distance or score in each branch. The two share one BM25 scale, so a short text holding the word
+  ranks before a longer one. A Summary is found by full text and by vector only while
   its Recorded time holds the known-at instant and the valid-at instant is on or after its
   `as_of_valid`: a Search at a past valid-at finds none, a regenerated one is found at a known-at it
   held, and an embedding stored after a regeneration closed it carries the closed Recorded time.
@@ -22,9 +22,9 @@
   while a caller of both Scopes counts them. A retracted Episode is a mention at a known-at before
   its Retraction and not after, and an Episode that states a value for 2020 alone is a mention at a
   valid-at in 2020 and not in 2025. Erasing a Node removes the search texts, token rows and full
-  vectors of its Community and of its Summary in a Scope the caller cannot see, and the counts still
-  match the token rows. At the largest `Timestamp` Search finds the open Version, the Summary and the
-  Community (#135). The smallest `Timestamp` is out of the range of `timestamptz`, so Postgres
+  vectors of its Summaries, one in a Scope the caller cannot see, and the counts still
+  match the token rows. At the largest `Timestamp` Search finds the open Version and the Summary
+  (#135). The smallest `Timestamp` is out of the range of `timestamptz`, so Postgres
   refuses it with 22008. Three plan tests (#224) read `node` only by key, in the Scope of 60 Nodes
   and 120 Edges the graph plan tests share, with nested loops on and off: the search texts of 3 Node
   Versions and an Edge Version read one index entry of `node` for each Node and one of `edge` for

@@ -133,28 +133,21 @@ impl SyntheticVersion {
     }
 }
 
-/// What a row of the synthetic corpus is: the three result types of Search.
+/// What a row of the synthetic corpus is: the result types of Search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResultType {
     Version,
     Summary,
-    Community,
 }
 
 impl ResultType {
-    pub const ALL: [ResultType; 3] = [
-        ResultType::Version,
-        ResultType::Summary,
-        ResultType::Community,
-    ];
+    pub const ALL: [ResultType; 2] = [ResultType::Version, ResultType::Summary];
 }
 
-/// One Summary or Community of the synthetic corpus, and which text it
-/// holds.
+/// One Summary of the synthetic corpus, and which text it holds.
 #[derive(Debug, Clone)]
-pub struct SyntheticDerived {
+pub struct SyntheticSummary {
     pub id: Uuid,
-    pub of: ResultType,
     pub scope: String,
     pub text: usize,
     pub as_of_valid: Timestamp,
@@ -162,7 +155,7 @@ pub struct SyntheticDerived {
     pub recorded_to: Option<Timestamp>,
 }
 
-impl SyntheticDerived {
+impl SyntheticSummary {
     /// Whether an As-of read at `valid_at` and `known_at` (`None`: the
     /// current belief) sees this row (ADR-0015).
     pub fn visible(&self, valid_at: Timestamp, known_at: Option<Timestamp>) -> bool {
@@ -174,13 +167,13 @@ impl SyntheticDerived {
     }
 }
 
-/// The texts, Versions, Summaries and Communities of the synthetic corpus a
-/// test loaded.
+/// The texts, Versions and Summaries of the synthetic corpus a test
+/// loaded.
 #[derive(Debug, Default)]
 pub struct Corpus {
     pub texts: Vec<Vec<f32>>,
     pub versions: Vec<SyntheticVersion>,
-    pub derived: Vec<SyntheticDerived>,
+    pub summaries: Vec<SyntheticSummary>,
 }
 
 impl Corpus {
@@ -217,7 +210,7 @@ impl Corpus {
             .count()
     }
 
-    /// The rows of `scope` an As-of read sees, of all three result types,
+    /// The rows of `scope` an As-of read sees, of both result types,
     /// each with its text.
     pub fn visible_results(
         &self,
@@ -230,12 +223,12 @@ impl Corpus {
             .iter()
             .filter(|v| v.scope == scope && v.visible(valid_at, known_at))
             .map(|v| (ResultType::Version, v.id, v.text));
-        let derived = self
-            .derived
+        let summaries = self
+            .summaries
             .iter()
-            .filter(|d| d.scope == scope && d.visible(valid_at, known_at))
-            .map(|d| (d.of, d.id, d.text));
-        versions.chain(derived).collect()
+            .filter(|s| s.scope == scope && s.visible(valid_at, known_at))
+            .map(|s| (ResultType::Summary, s.id, s.text));
+        versions.chain(summaries).collect()
     }
 
     /// The exact top `k` of [`visible_results`](Self::visible_results) by
@@ -421,8 +414,7 @@ fn worker_claims(tenant: gnomon::TenantId, scope: &str) -> String {
 
 /// Writes the search texts of these rows, which the inserts with triggers
 /// off did not, through the function the search index trigger calls, with
-/// the Scope's worker's claims. `source` is 'version', 'summary' or
-/// 'community'.
+/// the Scope's worker's claims. `source` is 'version' or 'summary'.
 pub async fn index(
     admin: &mut tokio_postgres::Client,
     tenant: gnomon::TenantId,
@@ -493,17 +485,17 @@ async fn embed(
     }
 }
 
-/// Loads `n` Summaries and `n` Communities into `scope` of `tenant`, each
-/// with a text of its own, a vector near one of `centres`. A third of them
-/// are closed, each from one to 400 days after it was recorded, and they
-/// were written for valid-at instants from 2023-01-01 to 2025-06-01, so a
-/// read at a past instant sees only some of them. Each Summary is of a Node
-/// of its own, which has no Version.
+/// Loads `n` Summaries into `scope` of `tenant`, each with a text of its own,
+/// a vector near one of `centres`. A third of them are closed, each from one
+/// to 400 days after it was recorded, and they were written for valid-at
+/// instants from 2023-01-01 to 2025-06-01, so a read at a past instant sees
+/// only some of them. Each Summary is of a Node of its own, which has no
+/// Version.
 ///
 /// The rows are inserted as the superuser with triggers off, because only
 /// that can give them a past Recorded time. Their search texts and embeddings
 /// are then written as [`load`] writes a Version's.
-pub async fn load_derived(
+pub async fn load_summaries(
     db: &super::TestDb,
     corpus: &mut Corpus,
     tenant: gnomon::TenantId,
@@ -514,91 +506,75 @@ pub async fn load_derived(
 ) {
     let utc = |y, m, d| super::utc(y, m, d);
     let mut admin = db.admin().await;
-    for (of, table) in [
-        (ResultType::Summary, "summary"),
-        (ResultType::Community, "community"),
-    ] {
-        let first = corpus.derived.len();
-        for _ in 0..n {
-            let text = corpus.texts.len();
-            let centre = &centres[rng.below(centres.len())];
-            corpus.texts.push(rng.near(centre, 0.6));
-            let recorded_from = day(rng, utc(2024, 1, 1), utc(2025, 10, 1));
-            let recorded_to = (rng.uniform() < 1.0 / 3.0)
-                .then(|| recorded_from + days(1 + rng.below(400) as i64));
-            corpus.derived.push(SyntheticDerived {
-                id: Uuid::new_v4(),
-                of,
-                scope: scope.to_owned(),
-                text,
-                as_of_valid: day(rng, utc(2023, 1, 1), utc(2025, 6, 1)),
-                recorded_from,
-                recorded_to,
-            });
-        }
-        let rows = &corpus.derived[first..];
-        let ids: Vec<Uuid> = rows.iter().map(|d| d.id).collect();
-        let contents: Vec<String> = rows
-            .iter()
-            .map(|d| format!("{scope} {table} {}", d.text))
-            .collect();
-        let valid: Vec<Timestamp> = rows.iter().map(|d| d.as_of_valid).collect();
-        let from: Vec<Timestamp> = rows.iter().map(|d| d.recorded_from).collect();
-        let to: Vec<Option<Timestamp>> = rows.iter().map(|d| d.recorded_to).collect();
+    let first = corpus.summaries.len();
+    for _ in 0..n {
+        let text = corpus.texts.len();
+        let centre = &centres[rng.below(centres.len())];
+        corpus.texts.push(rng.near(centre, 0.6));
+        let recorded_from = day(rng, utc(2024, 1, 1), utc(2025, 10, 1));
+        let recorded_to =
+            (rng.uniform() < 1.0 / 3.0).then(|| recorded_from + days(1 + rng.below(400) as i64));
+        corpus.summaries.push(SyntheticSummary {
+            id: Uuid::new_v4(),
+            scope: scope.to_owned(),
+            text,
+            as_of_valid: day(rng, utc(2023, 1, 1), utc(2025, 6, 1)),
+            recorded_from,
+            recorded_to,
+        });
+    }
+    let rows = &corpus.summaries[first..];
+    let ids: Vec<Uuid> = rows.iter().map(|s| s.id).collect();
+    let contents: Vec<String> = rows
+        .iter()
+        .map(|s| format!("{scope} summary {}", s.text))
+        .collect();
+    let valid: Vec<Timestamp> = rows.iter().map(|s| s.as_of_valid).collect();
+    let from: Vec<Timestamp> = rows.iter().map(|s| s.recorded_from).collect();
+    let to: Vec<Option<Timestamp>> = rows.iter().map(|s| s.recorded_to).collect();
 
-        let tx = admin.transaction().await.unwrap();
-        tx.batch_execute("set local session_replication_role = replica")
-            .await
-            .unwrap();
-        // A Summary's Node has the Summary's ID.
-        let (node_column, node_value) = match of {
-            ResultType::Summary => {
-                tx.execute_typed(
-                    "insert into gnomon.node (tenant_id, scope, id, kind)
-                     select $1, $2, x, 'company' from unnest($3::uuid[]) x",
-                    &[
-                        (&tenant.0, Type::UUID),
-                        (&scope, Type::TEXT),
-                        (&ids, Type::UUID_ARRAY),
-                    ],
-                )
-                .await
-                .unwrap();
-                ("node_id, ", "x.id, ")
-            }
-            ResultType::Community => ("lasting_id, ", "x.id, "),
-            _ => ("", ""),
-        };
-        tx.execute_typed(
-            &format!(
-                "insert into gnomon.{table} (tenant_id, scope, id, {node_column}content,
-                                             as_of_valid, recorded_from, recorded_to)
-                 select $1, $2, x.id, {node_value}x.content, x.valid, x.rf,
-                        coalesce(x.rt, 'infinity')
-                 from unnest($3::uuid[], $4::text[], $5::timestamptz[], $6::timestamptz[],
-                             $7::timestamptz[]) x(id, content, valid, rf, rt)"
-            ),
-            &[
-                (&tenant.0, Type::UUID),
-                (&scope, Type::TEXT),
-                (&ids, Type::UUID_ARRAY),
-                (&contents, Type::TEXT_ARRAY),
-                (&valid, Type::TIMESTAMPTZ_ARRAY),
-                (&from, Type::TIMESTAMPTZ_ARRAY),
-                (&to, Type::TIMESTAMPTZ_ARRAY),
-            ],
-        )
+    let tx = admin.transaction().await.unwrap();
+    tx.batch_execute("set local session_replication_role = replica")
         .await
         .unwrap();
-        tx.commit().await.unwrap();
+    // A Summary's Node has the Summary's ID.
+    tx.execute_typed(
+        "insert into gnomon.node (tenant_id, scope, id, kind)
+         select $1, $2, x, 'company' from unnest($3::uuid[]) x",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&ids, Type::UUID_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute_typed(
+        "insert into gnomon.summary (tenant_id, scope, id, node_id, content,
+                                     as_of_valid, recorded_from, recorded_to)
+         select $1, $2, x.id, x.id, x.content, x.valid, x.rf, coalesce(x.rt, 'infinity')
+         from unnest($3::uuid[], $4::text[], $5::timestamptz[], $6::timestamptz[],
+                     $7::timestamptz[]) x(id, content, valid, rf, rt)",
+        &[
+            (&tenant.0, Type::UUID),
+            (&scope, Type::TEXT),
+            (&ids, Type::UUID_ARRAY),
+            (&contents, Type::TEXT_ARRAY),
+            (&valid, Type::TIMESTAMPTZ_ARRAY),
+            (&from, Type::TIMESTAMPTZ_ARRAY),
+            (&to, Type::TIMESTAMPTZ_ARRAY),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 
-        index(&mut admin, tenant, scope, table, &ids).await;
-        let texts: Vec<(Uuid, usize)> = corpus.derived[first..]
-            .iter()
-            .map(|d| (d.id, d.text))
-            .collect();
-        embed(&mut admin, corpus, tenant, scope, &texts).await;
-    }
+    index(&mut admin, tenant, scope, "summary", &ids).await;
+    let texts: Vec<(Uuid, usize)> = corpus.summaries[first..]
+        .iter()
+        .map(|s| (s.id, s.text))
+        .collect();
+    embed(&mut admin, corpus, tenant, scope, &texts).await;
 }
 
 /// The hash of a text to embed: SHA-256 of its UTF-8 bytes, in hex, computed
