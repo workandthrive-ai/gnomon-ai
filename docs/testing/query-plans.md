@@ -17,14 +17,13 @@ The performance suite, its data sets and `scripts/perf.sh` are described in
   test does nothing against a server `GNOMON_TEST_DATABASE_URL` names.
 - `crates/gnomon/tests/query_plans.rs` also shows that an Erase Episode's reads of a Node's or an
   Edge's rows go through an index (#301, #377), on analyzed tables that hold 10,000 rows of
-  statements, bound statements, Contributions and Versions and 5,000 Community members, all of other
-  Nodes and Edges. The reads are the foreign key checks on statements and bound statements of the
+  statements, bound statements, Contributions and Versions, all of other Nodes and Edges. The reads are the foreign key checks on statements and bound statements of the
   Nodes and Edge it deletes; the `not exists` probes before it deletes them; the history guards on
   the Nodes and Edges it touched; the deletes of the Episode's bound statements; the delete of the
   statement of a Retraction the Erasure removes; and the reset of the statements that name a
   rewound Version. So are the reads that find the generated texts to remove (ADR-0054): the names a
-  Node holds, the Edges, Nodes and Summaries around a Node or an erased Edge, the Sentences a lost
-  name reaches, and the Communities that hold one of those Nodes. A Summary of each other Node and a
+  Node holds, the Edges, Nodes and Summaries around a Node or an erased Edge, and the Sentences a
+  lost name reaches. A Summary of each other Node and a
   Sentence of each other Edge stand beside them. Each probe or delete touches at most 6 blocks a
   time, the pages from an index's
   root to one leaf, its metapage and the next leaf, and each guard and each of those reads at most

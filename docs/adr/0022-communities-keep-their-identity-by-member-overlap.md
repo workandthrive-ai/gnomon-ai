@@ -4,6 +4,8 @@ status: accepted
 
 # Communities keep their identity by member overlap
 
+No longer in the code: Communities are removed (#759), and this ADR is deleted at the switch to the new Store core (#757).
+
 The Pipeline, not the Community detector, gives a Community its ID. The `CommunityDetector` trait takes one Scope's graph, an optional previous partition and a seed, and returns a partition with no IDs. An implementation may ignore the previous partition. The Pipeline splits every detected Community into its connected parts, drops each part of fewer than three Nodes, then compares each of the rest with the Scope's stored Communities by Jaccard similarity, which is the members the two share over all the members of either. A similarity strictly above 0.5 is a match. The match keeps the stored ID. Writing it closes the stored row and adds a new one (ADR-0015); ADR-0025 says when that happens. An unmatched new Community gets a new ID, and an unmatched stored Community ends.
 
 A Community's ID lasts across its rows, so the Store holds it apart from the row's ID. A write that replaces Communities names which of them, if any, passes its ID on. Reads and Search return both IDs. A Store call ends a Community that no write replaces and records that it ended on purpose, so the gap listing skips it. A Community that an Erasure left without a replacement is still listed.

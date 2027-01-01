@@ -125,12 +125,7 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
 
     let mine = claims(&w, &["billing"]);
     let mut setup = w.db.login().await;
-    let community = format!(
-        "select gnomon.write_community('{t}', 'billing', '{{}}', null, array['{a}']::uuid[], \
-         'who pays', now(), array['{e}']::uuid[], array['plan'], array[null]::text[], 0)"
-    );
     for sql in [
-        community.clone(),
         format!("select gnomon.stage_pending('{t}', '{f}', 'claimed')"),
         format!("select gnomon.claim_stage('{t}', '{f}', interval '1 hour')"),
         format!("select gnomon.stage_pending('{t}', '{e}', 'due')"),
@@ -138,7 +133,6 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
     ] {
         run(&mut setup, &mine, &sql, true).await.unwrap();
     }
-    let community_id = id_of(&admin, "select id from gnomon.community").await;
     let text_hash: String = admin
         .query_typed(
             "select text_hash from gnomon.search_text
@@ -303,12 +297,6 @@ async fn every_write_waits_while_its_scope_is_held_as_an_erase_scope_holds_it() 
                 "select gnomon.write_summary('{t}', 'billing', '{a}', 'pays', now(), \
                  array['{e}']::uuid[], array['plan'], array[null]::text[], 0, 0)"
             ),
-        ),
-        ("write_community", None, community),
-        (
-            "end_community",
-            None,
-            format!("select gnomon.end_community('{t}', 'billing', '{community_id}')"),
         ),
         (
             "store_embedding",
@@ -1060,46 +1048,6 @@ async fn a_call_of_another_tenant_is_refused_without_waiting_for_the_scope_lock(
     }
 }
 
-#[tokio::test]
-async fn a_community_with_a_node_of_another_scope_locks_no_node_before_that_scope() {
-    let w = World::new().await;
-    let b = w.episode_in("billing", at(2024, 1, 1), "billing").await;
-    let h = w.episode_in("hr", at(2024, 1, 1), "hr").await;
-    let ours = w
-        .node_in("billing", "company", b, json!({ "name": "Ours" }))
-        .await;
-    let theirs = w
-        .node_in("hr", "company", h, json!({ "name": "Theirs" }))
-        .await;
-    // The Nodes are locked in order of ID, so billing's comes first.
-    assert!(ours.0 < theirs.0);
-    let sql = format!(
-        "select gnomon.write_community('{}', 'billing', '{{}}', null, \
-         array['{}', '{}']::uuid[], 'x', now(), array['{}']::uuid[], array['name'], \
-         array[null]::text[], 0)",
-        w.tenant.0, ours.0, theirs.0, b.0
-    );
-
-    let holder = w.hold_scope("hr").await;
-    let admin = w.db.admin().await;
-    let call = failing(w.db.login().await, claims(&w, ALL_SCOPES), sql);
-    assert!(waits(&w, &admin, "hr", &call).await);
-    let node_locks: i64 = admin
-        .query_typed(
-            "select count(*) from pg_locks l, gnomon.node_lock_key($1, $2) k
-             where l.locktype = 'advisory' and l.granted
-               and l.classid::bigint = (k >> 32) & 4294967295
-               and l.objid::bigint = k & 4294967295",
-            &[(&w.tenant.0, Type::UUID), (&ours.0, Type::UUID)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    holder.batch_execute("rollback").await.unwrap();
-    assert_eq!(node_locks, 0);
-    assert_eq!(finished(call).await, Some(SqlState::from_code("9GW01")));
-}
-
 /// The Scopes whose locks the transaction that runs `sql` holds. It is rolled
 /// back.
 async fn scopes_locked(w: &World, admin: &Client, sql: &str) -> BTreeSet<&'static str> {
@@ -1221,14 +1169,6 @@ async fn a_call_locks_the_scopes_it_reaches_and_no_other() {
             format!(
                 "select gnomon.write_summary('{t}', 'billing', '{a}', 'pays', now(), \
                  array['{e}']::uuid[], array['plan'], array[null]::text[], 0, 0)"
-            ),
-            billing,
-        ),
-        (
-            format!(
-                "select gnomon.write_community('{t}', 'billing', '{{}}', null, \
-                 array['{a}']::uuid[], 'who pays', now(), array['{e}']::uuid[], array['plan'], \
-                 array[null]::text[], 0)"
             ),
             billing,
         ),
@@ -1528,8 +1468,8 @@ async fn an_erasure_of_an_edge_fails_to_be_run_again_when_a_summary_of_its_end_a
 async fn erase_episode_locks_the_scope_of_each_text_a_lost_name_reaches() {
     // Only e names y, a Node of support, and e writes nothing else. So the
     // Edge of hr that joins y, and what drew on it, are reached by y's name
-    // alone: the Sentence in hr, and in billing either the neighbour's
-    // Community, a Node of billing, or its Summary there.
+    // alone: the Sentence in hr, and in billing either the neighbour, a Node of
+    // billing, or its Summary there.
     for billing_holds in ["the neighbour", "a Summary of the neighbour"] {
         let w = World::new().await;
         let t = w.tenant.0;

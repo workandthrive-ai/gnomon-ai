@@ -2281,7 +2281,6 @@ async fn retract_episode_leaves_out_a_bound_its_own_transaction_stated_before_th
 const EPISODE_TABLES: &[(&str, bool)] = &[
     ("bound_statement", true),
     ("citation", true),
-    ("community_citation", true),
     ("contribution", true),
     // The marker itself.
     ("episode_retraction", false),

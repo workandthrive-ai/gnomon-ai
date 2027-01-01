@@ -1559,7 +1559,7 @@ async fn a_first_summary_of_another_scopes_node_is_refused_after_either_scope_wa
 }
 
 #[tokio::test]
-async fn a_summary_or_community_write_cannot_leave_an_erasure_count_out() {
+async fn a_summary_write_cannot_leave_an_erasure_count_out() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let pro = json!({ "plan": "pro" });
@@ -1572,12 +1572,7 @@ async fn a_summary_or_community_write_cannot_leave_an_erasure_count_out() {
             a.0, f.0
         )
     };
-    let community = format!(
-        "select gnomon.write_community('{t}', '{SCOPE}', '{{}}', null, array['{}']::uuid[], \
-         'pro', now(), array['{}']::uuid[], null, null, null)",
-        a.0, f.0
-    );
-    for sql in [summary("null", "0"), summary("0", "null"), community] {
+    for sql in [summary("null", "0"), summary("0", "null")] {
         let mut client = w.db.login().await;
         let tx = w.raw(&mut client).await;
 

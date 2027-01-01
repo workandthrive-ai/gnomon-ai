@@ -3,19 +3,19 @@
 -- ADR-0013).
 --
 -- Search texts (#86). A search text is one searchable text: that of a Node
--- Version, an Edge Version, a Summary or a Community, its source.
+-- Version, an Edge Version or a Summary, its source.
 -- `gnomon.search_text` holds one row for each source, whichever it is, so
 -- one set of tables and functions searches all of them:
 --
---   the source   one of three foreign keys, and a check requires exactly
+--   the source   one of two foreign keys, and a check requires exactly
 --                one. Deleting the source deletes the row. The row's ID is
 --                the source's, so a tie in Search goes to the lower ID of the
 --                source.
 --   `words`      the length of the text in words, zero when it has none.
 --   the times    the source's four time columns. The Valid time of a Summary
---                or a Community runs from its `as_of_valid` to infinity
---                (ADR-0015). Closing the source reaches the row's
---                Recorded-time end through the foreign key
+--                runs from its `as_of_valid` to infinity (ADR-0015).
+--                Closing the source reaches the row's Recorded-time
+--                end through the foreign key
 --                `(tenant_id, scope, ..., recorded_to)` with ON UPDATE
 --                CASCADE. The other three never change.
 --   `text_hash`  the hash of the text to embed, or null when there is none.
@@ -29,7 +29,7 @@
 -- names, a Node's `name` and `aliases`, and an Edge Version's Sentence once
 -- the Pipeline has stored one (ADR-0013). No other property is indexed.
 -- String and number values are indexed, inside arrays and objects too, and
--- keys are not. It matches a Summary or a Community on its text. The
+-- keys are not. It matches a Summary on its text. The
 -- `simple` text search configuration splits and lower-cases the words, with
 -- no stemming and no stop words, so every image splits a text the same way.
 -- Postgres keeps at most 256 positions of one word in a text, so a word's
@@ -43,7 +43,7 @@
 --                          properties, in mark order, one value on each
 --                          line. Values inside arrays and objects count.
 --   an Edge Version        its Sentence, and none until it has one.
---   a Summary, Community   its text.
+--   a Summary              its text.
 --   a name or Alias        the name (see Resolution below).
 --
 -- A text that is empty or only white space has no hash, so it is no gap. A
@@ -53,9 +53,9 @@
 -- it to the caller.
 --
 -- The full-text branch. A consumer searches with query text at a valid-at
--- and a known-at instant. The branch returns the Versions, Summaries and
--- Communities whose searchable text matches, ranked by BM25 and filtered by
--- Tenant, Scope and the As-of instants (ADR-0010).
+-- and a known-at instant. The branch returns the Versions and Summaries whose
+-- searchable text matches, ranked by BM25 and filtered by Tenant, Scope and
+-- the As-of instants (ADR-0010).
 --
 -- GIN on `tsvector` cannot serve this under RLS. Its operator `@@` is not
 -- leakproof, so it can never be an index condition, and every visible row
@@ -133,8 +133,8 @@
 -- caller's own, can write them. The functions run under the caller's claims
 -- and the definer's policies, and write only what their triggering rows give:
 --
---   A Version, Summary     its search text, token rows and, for a Version,
---   or Community inserted  name rows, in its Tenant and Scope. One statement
+--   A Version or Summary   its search text, token rows and, for a Version,
+--   inserted               name rows, in its Tenant and Scope. One statement
 --                          indexes a whole batch.
 --   An Episode inserted    its Passages and their token rows.
 --   A Sentence stored      its Version's search text and token rows again,
@@ -176,8 +176,8 @@
 --
 -- The vector branch. The Pipeline stores an embedding of a text after the
 -- write commits. A consumer searches with a query embedding at a valid-at and
--- a known-at instant, and gets the nearest Versions, Summaries and
--- Communities at full precision, exactly over the rows the caller can see,
+-- a known-at instant, and gets the nearest Versions and Summaries at full
+-- precision, exactly over the rows the caller can see,
 -- for every Tenant and Scope size (ADR-0010).
 --
 -- No vector index is used. A vector index scan applies Tenant, Scope and
@@ -201,8 +201,8 @@
 --
 -- Search scans the bit distance over the covering index, keeps the 400
 -- nearest, or the limit when it is larger, and re-ranks them at full
--- precision. That is one pool of candidates for every source, so Versions,
--- Summaries and Communities compete for its places. Prototype 5 found
+-- precision. That is one pool of candidates for every source, so Versions and
+-- Summaries compete for its places. Prototype 5 found
 -- recall@10 of 0.99 at 200,000 visible rows with 400, against 0.83 with 200.
 -- Under RLS the planner estimates one row for every scan, so it would join
 -- the candidates to the full vectors by scanning every visible full vector
@@ -353,8 +353,8 @@
 -- Erasure (ADR-0003). `gnomon.erase_version_text` deletes the search text,
 -- token rows and name rows of every Version an Erasure deletes or recomputes,
 -- and its Sentence, and those of an Edge Version that loses only its Sentence
--- to a lost name (see 0005). `gnomon.erase_summaries_and_communities`, which every
--- Erasure that removes a Summary or Community calls, deletes the search text
+-- to a lost name (see 0005). `gnomon.erase_summaries`, which every
+-- Erasure that removes a Summary calls, deletes the search text
 -- and token rows of those. Both return the texts whose full vectors the rows
 -- used. The Erasure passes them all to `gnomon.delete_unused_embeddings`
 -- once, which deletes each that nothing else uses. The counts go down
@@ -433,7 +433,7 @@
 -- Versions and Edge Versions too, and the probe of their name rows drops
 -- them, so its cost grows with a word's history in the Scope. That is the
 -- price of one token table, against a second one written on every write. The
--- token rows of Summaries and Communities are read too, and the probe drops
+-- token rows of Summaries are read too, and the probe drops
 -- them in the same way. A word that only another searchable property holds
 -- matches no name, so it finds nothing.
 -- A Node's best-scoring name is its match.
@@ -461,15 +461,15 @@
 -- above).
 --
 -- Neighbourhood search and fusion. A consumer runs one Search call, `gnomon.search`, and gets one fused,
--- ranked list of the Versions, Summaries and Communities that match its
+-- ranked list of the Versions and Summaries that match its
 -- query at a valid-at and a known-at instant (ADR-0010, GLOSSARY: Search).
 -- Every part is an invoker function under RLS (ADR-0009), so everything it counts is a row the caller can see.
 --
 -- Three branches find candidates:
 --
---   vector          the Versions, Summaries and Communities nearest the
---                   query embedding (`gnomon.search_vector`);
---   full text       the Versions, Summaries and Communities whose
+--   vector          the Versions and Summaries nearest the query embedding
+--                   (`gnomon.search_vector`);
+--   full text       the Versions and Summaries whose
 --                   searchable text matches the query by BM25
 --                   (`gnomon.search_full_text`);
 --   neighbourhood   the Edges that join the seed Nodes, and the Nodes at
@@ -483,12 +483,11 @@
 -- the graph signals:
 --
 --   mentions        how many Episodes cite the candidate: the Citations of
---                   every Version of a Node or an Edge, or a Summary's or a
---                   Community's own Citations;
+--                   every Version of a Node or an Edge, or a Summary's own
+--                   Citations;
 --   connectedness   how many Edges join a Node the candidate is about: the
---                   Node of a Node Version or a Summary, either end of an
---                   Edge Version (the Edge itself left out), or any Node a
---                   Community holds.
+--                   Node of a Node Version or a Summary, or either end of an
+--                   Edge Version (the Edge itself left out).
 --
 -- A signal ranks the candidates whose count is above zero, most first, and
 -- equal counts share a rank. Its weight adds as a branch's does. Both
@@ -501,15 +500,14 @@
 --
 -- What is visible at the As-of instants `(v, k)`, where a null `k` reads the
 -- current belief. `v` is a finite instant. Search refuses a null valid-at.
--- It refuses `infinity` and `-infinity` with 22023, and so do
--- `gnomon.read_summaries` and `gnomon.read_communities` (#135). No
--- `Timestamp` holds either, so only raw SQL can send them. At `infinity` the
--- rule for a Summary or a Community below would not hold, because its search
--- text's Valid time ends there.
+-- It refuses `infinity` and `-infinity` with 22023, and so does
+-- `gnomon.read_summaries` (#135). No `Timestamp` holds either, so only raw SQL
+-- can send them. At `infinity` the rule for a Summary below would not hold,
+-- because its search text's Valid time ends there.
 --
 --   A Version       its Valid time contains `v` and its Recorded time `k`.
---   A Summary or    its Recorded time contains `k` and `v >= as_of_valid`
---   a Community     (ADR-0015), so a Search at a past valid-at finds none.
+--   A Summary       its Recorded time contains `k` and `v >= as_of_valid`
+--                   (ADR-0015), so a Search at a past valid-at finds none.
 --   An Edge         it holds a Version visible at `(v, k)`, and the caller
 --                   sees both of its Nodes. The full-text and vector
 --                   branches read `gnomon.answerable_text`, which leaves
@@ -518,7 +516,7 @@
 --   A mention       an Episode the caller sees, recorded at or before `k`,
 --                   cited by a Citation recorded at or before `k`, of a
 --                   Version whose Valid time contains `v`, or of the
---                   Summary or Community itself. A
+--                   Summary itself. A
 --                   retracted Episode counts until its Episode Retraction is
 --                   recorded: at a known-at before that it is a mention, and
 --                   at or after it, or in a read of the current belief, it
@@ -602,32 +600,12 @@
 --               current Summary in the Scope. "Current" means an open
 --               Recorded time (ADR-0015). A Node with no current Version,
 --               bare or retracted, has nothing to summarise.
---   community   A closed Community of the Scope that lost its replacement:
---               no Community of the Scope opened at the instant it closed,
---               and no current Community of the Scope holds any of its
---               Nodes. A Community that `gnomon.end_community` closed is
---               skipped, because it ended on purpose (ADR-0022).
---
--- Why a Community that lost its replacement is a gap. A Community's text is
--- its Summary. `gnomon.write_community` closes the Communities it replaces
--- and adds the new one in one transaction, at one instant,
--- so a closed Community always has a Community that opened when it closed,
--- unless an Erasure deleted every Community that transaction wrote for
--- citing an erased Episode (ADR-0003). The closed row's Nodes then have no
--- current Community, and the Pipeline regenerates one from the Episodes that
--- remain. A row whose replacement stands, closed or open, is ordinary
--- history, whatever Nodes the replacement holds, so a write that regroups
--- Nodes leaves no gap. Nor is a row listed whose Nodes a current Community
--- holds again. Two limits follow. An Erasure that removed every row of a
--- Community leaves nothing to list. And where one transaction replaced
--- several Communities and an Erasure deleted only some of the new ones, the
--- old rows still have a replacement that stands and are not listed.
 --
 -- A gap with a failure record (`gnomon.record_gap_failure`) is not listed: its
 -- last attempt failed for a reason a retry cannot change, and a run of
 -- `maintain` that listed it would pay for the same refusal again (#39). The
--- record goes when the gap is repaired, when its Version, Node or Community
--- is deleted, when the last text of its hash leaves the Scope, or when
+-- record goes when the gap is repaired, when its Version or Node is
+-- deleted, when the last text of its hash leaves the Scope, or when
 -- `gnomon.reset_gap_failures` deletes it.
 --
 -- Paging. The order is fixed: by kind as above, then by ID, or for a missing
@@ -683,7 +661,7 @@ create function gnomon.text_hash(p_text text) returns text
   $$;
 
 -- The search texts of these sources as they stand now. `p_source` says what
--- `p_ids` are: 'version', 'summary' or 'community'. Each has its source's
+-- `p_ids` are: 'version' or 'summary'. Each has its source's
 -- Tenant, Scope and time columns, the words full-text Search matches, and
 -- the text to embed, which is null when it is empty or only white space (see
 -- the header). The trigger hashes that text and the gap listing returns it,
@@ -694,7 +672,6 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
     scope text,
     version_id uuid,
     summary_id uuid,
-    community_id uuid,
     valid_from timestamptz,
     valid_to timestamptz,
     recorded_from timestamptz,
@@ -704,12 +681,11 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
   )
   language sql stable security invoker set search_path = pg_catalog, pg_temp
   as $$
-    select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
+    select x.tenant_id, x.scope, x.version_id, x.summary_id,
            x.valid_from, x.valid_to, x.recorded_from, x.recorded_to, x.words,
            case when x.embed_text ~ '[^[:space:]]' then x.embed_text end
     from (
       select v.tenant_id, v.scope, v.id as version_id, null::uuid as summary_id,
-             null::uuid as community_id,
              v.valid_from, v.valid_to, v.recorded_from, v.recorded_to,
              pg_catalog.jsonb_to_tsvector(
                'simple'::pg_catalog.regconfig,
@@ -758,17 +734,11 @@ create function gnomon.search_texts(p_tenant_id uuid, p_source text, p_ids uuid[
       ) k
       where p_source = 'version' and v.tenant_id = p_tenant_id and v.id = any(p_ids)
       union all
-      select y.tenant_id, y.scope, null, y.id, null,
+      select y.tenant_id, y.scope, null, y.id,
              y.as_of_valid, 'infinity', y.recorded_from, y.recorded_to,
              pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, y.content), y.content
       from gnomon.summary y
       where p_source = 'summary' and y.tenant_id = p_tenant_id and y.id = any(p_ids)
-      union all
-      select c.tenant_id, c.scope, null, null, c.id,
-             c.as_of_valid, 'infinity', c.recorded_from, c.recorded_to,
-             pg_catalog.to_tsvector('simple'::pg_catalog.regconfig, c.content), c.content
-      from gnomon.community c
-      where p_source = 'community' and c.tenant_id = p_tenant_id and c.id = any(p_ids)
       offset 0
     ) x
   $$;
@@ -824,14 +794,14 @@ create function gnomon.index_search_text(
                (select coalesce(pg_catalog.sum(pg_catalog.cardinality(u.positions)), 0)::integer
                 from pg_catalog.unnest(x.words) u) as length
         from gnomon.search_texts(p_tenant_id, p_source, p_ids) x
-        order by coalesce(x.version_id, x.summary_id, x.community_id)
+        order by coalesce(x.version_id, x.summary_id)
       ),
       written as (
-        insert into gnomon.search_text (tenant_id, scope, version_id, summary_id, community_id,
+        insert into gnomon.search_text (tenant_id, scope, version_id, summary_id,
                                         words, text_hash,
                                         valid_from, valid_to, recorded_from, recorded_to,
                                         source_elsewhere, target_elsewhere)
-          select x.tenant_id, x.scope, x.version_id, x.summary_id, x.community_id,
+          select x.tenant_id, x.scope, x.version_id, x.summary_id,
                  x.length, gnomon.text_hash(x.embed_text),
                  x.valid_from, x.valid_to, x.recorded_from, x.recorded_to,
                  f.source_elsewhere, f.target_elsewhere
@@ -856,7 +826,7 @@ create function gnomon.index_search_text(
       )
       insert into gnomon.search_token (tenant_id, scope, token, text_id, tf, dl)
         select x.tenant_id, x.scope, w.lexeme,
-               coalesce(x.version_id, x.summary_id, x.community_id),
+               coalesce(x.version_id, x.summary_id),
                pg_catalog.cardinality(w.positions), x.length
         from texts x
         cross join lateral pg_catalog.unnest(x.words) w;
@@ -1207,8 +1177,8 @@ create function gnomon.record_search_count_delta() returns trigger
   end
   $$;
 
--- The index of search texts. A statement trigger of `version`, `sentence`,
--- `summary` and `community`.
+-- The index of search texts. A statement trigger of `version`, `sentence` and
+-- `summary`.
 create function gnomon.index_changed_search_texts() returns trigger
   language plpgsql security definer set search_path = pg_catalog, pg_temp
   as $$
@@ -1217,8 +1187,8 @@ create function gnomon.index_changed_search_texts() returns trigger
     v_source text;
     v_ids uuid[];
   begin
-    -- A Version, Summary or Community inserted, a Sentence stored, or a
-    -- Version an Erasure reopened: its search text. The function reads the
+    -- A Version or Summary inserted, a Sentence stored, or a Version an
+    -- Erasure reopened: its search text. The function reads the
     -- source under the caller's claims, so it refuses one they do not let it
     -- see rather than index nothing.
     for t in select distinct c.tenant_id from changed c loop
@@ -1379,10 +1349,6 @@ create trigger summary_index_search_text after insert on gnomon.summary
   referencing new table as changed
   for each statement execute function gnomon.index_changed_search_texts();
 
-create trigger community_index_search_text after insert on gnomon.community
-  referencing new table as changed
-  for each statement execute function gnomon.index_changed_search_texts();
-
 create trigger search_token_count_inserted after insert on gnomon.search_token
   referencing new table as changed
   for each statement execute function gnomon.record_search_count_delta();
@@ -1457,7 +1423,7 @@ create function gnomon.sees_node(p_tenant_id uuid, p_node_id uuid)
 -- Version, the Edge and both Nodes of every candidate instead took fused
 -- Search from 89 ms to 287 ms at p95 at 50,000 visible rows.
 create view gnomon.answerable_text with (security_invoker = true) as
-  select t.tenant_id, t.scope, t.id, t.version_id, t.summary_id, t.community_id,
+  select t.tenant_id, t.scope, t.id, t.version_id, t.summary_id,
          t.text_hash, t.q, t.valid_from, t.valid_to, t.recorded_from, t.recorded_to
   from gnomon.search_text t
   where (t.source_elsewhere is null
@@ -1465,7 +1431,7 @@ create view gnomon.answerable_text with (security_invoker = true) as
     and (t.target_elsewhere is null
          or gnomon.sees_node(t.tenant_id, t.target_elsewhere));
 
--- The full-text branch of Search: the Versions, Summaries and Communities
+-- The full-text branch of Search: the Versions and Summaries
 -- whose search text holds a word of `p_query`, As-of the valid-at and
 -- known-at instants (a null known-at reads the current belief), best first,
 -- at most `p_limit`, each with its rank.
@@ -1914,9 +1880,7 @@ create function gnomon.search_full_text(
         order by s.score desc, s.text_id
         limit p_limit
       )
-      select case when r.version_id is not null then 'version'
-                  when r.summary_id is not null then 'summary'
-                  else 'community' end,
+      select case when r.version_id is not null then 'version' else 'summary' end,
              r.text_id, coalesce(v.node_id, y.node_id), v.edge_id, r.vscope, r.score,
              pg_catalog.row_number() over (order by r.score desc, r.text_id)
       from visible r
@@ -2125,7 +2089,7 @@ create function gnomon.store_embedding(
   end
   $fn$;
 
--- The vector branch of Search: the Versions, Summaries and Communities
+-- The vector branch of Search: the Versions and Summaries
 -- nearest `p_query` by cosine distance at full precision, As-of the valid-at
 -- and known-at instants (a null known-at reads the current belief), nearest
 -- first, at most `p_limit`, each with its rank. A null `p_query` finds
@@ -2200,9 +2164,7 @@ create function gnomon.search_vector(
         limit p_limit
       )
       -- Then what each is, and its Node or Edge from its source, by key.
-      select case when s.version_id is not null then 'version'
-                  when s.summary_id is not null then 'summary'
-                  else 'community' end,
+      select case when s.version_id is not null then 'version' else 'summary' end,
              r.tid, coalesce(v.node_id, y.node_id), v.edge_id, r.tscope, r.dist,
              pg_catalog.row_number() over (order by r.dist, r.tid)
       from reranked r
@@ -2556,10 +2518,9 @@ create function gnomon.resolve(
 -- The mentions of a set of things at the As-of instants (see the header):
 -- for each `p_keys[i]`, how many Episodes the caller sees cite `p_ids[i]`,
 -- a Node or an Edge through the Citations of its Versions valid at
--- `p_valid_at` and recorded by `p_known_at`, or a Summary or a Community
--- through its own, as `p_kinds[i]`
--- says, in Scope `p_scopes[i]`. One query counts them all, so the cost is
--- one plan, not one per thing.
+-- `p_valid_at` and recorded by `p_known_at`, or a Summary through its own, as
+-- `p_kinds[i]` says, in Scope `p_scopes[i]`. One query counts them all, so
+-- the cost is one plan, not one per thing.
 create function gnomon.search_mentions(
   p_tenant_id uuid,
   p_keys uuid[],
@@ -2627,12 +2588,6 @@ create function gnomon.search_mentions(
       join gnomon.summary_citation x
         on x.tenant_id = p_tenant_id and x.scope = t.scope and x.summary_id = t.id
       where t.kind = 'summary'
-      union all
-      select t.key, x.episode_id, null
-      from things t
-      join gnomon.community_citation x
-        on x.tenant_id = p_tenant_id and x.scope = t.scope and x.community_id = t.id
-      where t.kind = 'community'
     )
     select c.key, pg_catalog.count(distinct c.episode_id)
     from cited c
@@ -2925,8 +2880,8 @@ create function gnomon.search_neighbourhood(
     limit p_limit
   $$;
 
--- Search (ADR-0010): one fused, ranked list of the Versions, Summaries and
--- Communities that match `p_query` and `p_embedding` at `p_valid_at` and
+-- Search (ADR-0010): one fused, ranked list of the Versions and Summaries
+-- that match `p_query` and `p_embedding` at `p_valid_at` and
 -- `p_known_at` (a null known-at reads the current belief), at most
 -- `p_limit`, best first. `p_seeds` names the neighbourhood's seed Nodes; null
 -- or empty takes the top Node hits. `p_depth` is 1 or 2, and null is 1. A
@@ -3074,7 +3029,7 @@ create function gnomon.search(
                                                   p_valid_at, p_known_at) m
       ),
       -- The Nodes each candidate is about: a Node Version's or a Summary's
-      -- Node, both ends of an Edge Version, and every Node a Community holds.
+      -- Node, and both ends of an Edge Version.
       about as materialized (
         select f.id as key, f.node_id as node, null::uuid as skip
         from fused f where f.node_id is not null
@@ -3083,12 +3038,6 @@ create function gnomon.search(
         from fused f
         join gnomon.edge e on e.tenant_id = p_tenant_id and e.scope = f.scope and e.id = f.edge_id
         cross join lateral pg_catalog.unnest(array[e.source_id, e.target_id]) u
-        union all
-        select f.id, m.node_id, null
-        from fused f
-        join gnomon.community_member m
-          on m.tenant_id = p_tenant_id and m.scope = f.scope and m.community_id = f.id
-        where f.kind = 'community'
       ),
       connected as materialized (
         select c.key, c.connectedness
@@ -3455,7 +3404,7 @@ create function gnomon.search_episodes_full_text(
 -- equal distances go to the newer Episode. A null `p_query` finds nothing.
 --
 -- The Passages have a pool of candidates of their own, apart from that of the
--- Versions, Summaries and Communities: the 400 nearest by bit distance, or the
+-- Versions and Summaries: the 400 nearest by bit distance, or the
 -- limit when it is larger, re-ranked at full precision. An Episode of several
 -- Passages can take several places of it, so fewer Episodes than the limit can
 -- come back. The bit scan reads `passage_embedding_scan` alone, as
@@ -3789,7 +3738,7 @@ create function gnomon.list_gaps(
   as $$
   #variable_conflict use_column
   declare
-    v_kinds constant text[] := array['sentence', 'embedding', 'summary', 'community'];
+    v_kinds constant text[] := array['sentence', 'embedding', 'summary'];
     v_after integer := 0;
     v_id uuid := coalesce(p_after_id, '00000000-0000-0000-0000-000000000000');
     v_hash text := coalesce(p_after_hash, '');
@@ -3881,31 +3830,6 @@ create function gnomon.list_gaps(
              and (v_after < 3 or v_after = 3 and n.id > v_id)
            order by n.id
            limit p_limit)
-          union all
-          (select 4, c.id, '', null
-           from gnomon.community c
-           where c.tenant_id = p_tenant_id and c.scope = p_scope
-             and c.recorded_to <> 'infinity'
-             and not c.ended_on_purpose
-             and not exists (select from gnomon.gap_failure f
-                             where f.tenant_id = c.tenant_id and f.scope = c.scope
-                               and f.community_id = c.id)
-             and not exists (
-               select from gnomon.community r
-               where r.tenant_id = c.tenant_id and r.scope = c.scope
-                 and r.recorded_from = c.recorded_to)
-             and not exists (
-               select from gnomon.community_member cm
-               join gnomon.community_member rm
-                 on rm.tenant_id = cm.tenant_id and rm.scope = cm.scope
-                and rm.node_id = cm.node_id
-               join gnomon.community r
-                 on r.tenant_id = rm.tenant_id and r.scope = rm.scope and r.id = rm.community_id
-               where cm.tenant_id = c.tenant_id and cm.scope = c.scope
-                 and cm.community_id = c.id and r.recorded_to = 'infinity')
-             and (v_after < 4 or v_after = 4 and c.id > v_id)
-           order by c.id
-           limit p_limit)
           offset 0
         ) g(ord, id, hash, edge_id)
         order by g.ord, g.id, g.hash collate "C"
@@ -3926,9 +3850,8 @@ create function gnomon.list_gaps(
       left join lateral (
         select b.embed_text
         from (
-          select case when x.version_id is not null then 'version'
-                      when x.summary_id is not null then 'summary'
-                      else 'community' end as source, x.id
+          select case when x.version_id is not null then 'version' else 'summary' end as source,
+                 x.id
           from gnomon.search_text x
           where n.name is null and x.tenant_id = p_tenant_id and x.scope = p_scope
             and x.text_hash = p.hash and x.q is null
@@ -3950,7 +3873,7 @@ create function gnomon.list_gaps(
 -- of `gnomon.list_gaps` (`sentence`, then `embedding`), and names a gap as it
 -- does, a `sentence` gap only to a caller who sees both Nodes of its Edge.
 -- An embedding gap is a text of a Version of the Episode, or a current
--- name or Alias of one, with no bits. A Summary or a Community is never the
+-- name or Alias of one, with no bits. A Summary is never the
 -- Episode's. The listing is an invoker under RLS and names one Scope of the
 -- caller's.
 create function gnomon.list_episode_gaps(
@@ -4050,9 +3973,8 @@ create function gnomon.list_episode_gaps(
       left join lateral (
         select b.embed_text
         from (
-          select case when x.version_id is not null then 'version'
-                      when x.summary_id is not null then 'summary'
-                      else 'community' end as source, x.id
+          select case when x.version_id is not null then 'version' else 'summary' end as source,
+                 x.id
           from gnomon.search_text x
           where n.name is null and x.tenant_id = p_tenant_id and x.scope = p_scope
             and x.text_hash = p.hash and x.q is null
@@ -4068,8 +3990,7 @@ create function gnomon.list_episode_gaps(
 -- Records that the last attempt to repair a gap failed for a reason a retry
 -- cannot change, so `gnomon.list_gaps` skips it (#39). The gap is an Edge
 -- Version without a Sentence (`sentence`, `p_id` the Version), a Node
--- without a Summary (`summary`, the Node), a Community that lost its
--- replacement (`community`, the Community) or a text without an embedding
+-- without a Summary (`summary`, the Node) or a text without an embedding
 -- (`embedding`, `p_text_hash`). `p_error_code` names the error and holds no
 -- text. A record that exists is replaced. It runs as `gnomon_writer`.
 create function gnomon.record_gap_failure(
@@ -4087,7 +4008,7 @@ create function gnomon.record_gap_failure(
     perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
     perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
-    if p_kind is null or p_kind <> all (array['sentence', 'embedding', 'summary', 'community'])
+    if p_kind is null or p_kind <> all (array['sentence', 'embedding', 'summary'])
        or (p_kind = 'embedding') <> (p_text_hash is not null)
        or (p_kind = 'embedding') = (p_id is not null) then
       raise exception using errcode = 'invalid_parameter_value',
@@ -4115,17 +4036,6 @@ create function gnomon.record_gap_failure(
       insert into gnomon.gap_failure as f (tenant_id, scope, node_id, error_code)
         values (p_tenant_id, p_scope, p_id, p_error_code)
         on conflict (tenant_id, scope, node_id) where node_id is not null
-          do update set error_code = excluded.error_code, recorded_at = pg_catalog.now();
-    elsif p_kind = 'community' then
-      if not exists (select from gnomon.community c
-                     where c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = p_id) then
-        raise exception using errcode = '9GW01',
-          message = pg_catalog.format('%s is not a Community of Scope %s the caller sees',
-                                      p_id, p_scope);
-      end if;
-      insert into gnomon.gap_failure as f (tenant_id, scope, community_id, error_code)
-        values (p_tenant_id, p_scope, p_id, p_error_code)
-        on conflict (tenant_id, scope, community_id) where community_id is not null
           do update set error_code = excluded.error_code, recorded_at = pg_catalog.now();
     else
       if not exists (select from gnomon.search_text t
@@ -4164,7 +4074,7 @@ create function gnomon.reset_gap_failures(
   begin
     perform gnomon.require_read_committed();
     perform gnomon.check_write_scope(p_tenant_id, p_scope);
-    if p_kind is not null and p_kind <> all (array['sentence', 'embedding', 'summary', 'community'])
+    if p_kind is not null and p_kind <> all (array['sentence', 'embedding', 'summary'])
        or p_kind is null and (p_id is not null or p_text_hash is not null)
        or p_kind = 'embedding' and p_id is not null
        or p_kind is distinct from 'embedding' and p_text_hash is not null then
@@ -4179,8 +4089,6 @@ create function gnomon.reset_gap_failures(
                 and (p_id is null or f.version_id = p_id)
              or p_kind = 'summary' and f.node_id is not null
                 and (p_id is null or f.node_id = p_id)
-             or p_kind = 'community' and f.community_id is not null
-                and (p_id is null or f.community_id = p_id)
              or p_kind = 'embedding' and f.text_hash is not null
                 and (p_text_hash is null or f.text_hash = p_text_hash));
     get diagnostics v_count = row_count;
@@ -4203,9 +4111,8 @@ create function gnomon.read_gap_failures(p_tenant_id uuid, p_scope text)
     return query
       select case when f.version_id is not null then 'sentence'
                   when f.text_hash is not null then 'embedding'
-                  when f.node_id is not null then 'summary'
-                  else 'community' end,
-             coalesce(f.version_id, f.node_id, f.community_id), f.text_hash,
+                  else 'summary' end,
+             coalesce(f.version_id, f.node_id), f.text_hash,
              f.error_code, f.recorded_at
       from gnomon.gap_failure f
       where f.tenant_id = p_tenant_id and f.scope = p_scope

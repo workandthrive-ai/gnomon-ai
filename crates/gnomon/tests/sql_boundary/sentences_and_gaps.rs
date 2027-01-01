@@ -404,15 +404,14 @@ const LIST_GAPS: &str = "select kind, id, text_hash, embed_text
      from gnomon.list_gaps($1, $2, null, null, null, 1000)";
 
 /// Every ID of a row of a Tenant's Scope that a gap can name: its Versions,
-/// Nodes, Summaries and Communities, read past RLS.
+/// Nodes and Summaries, read past RLS.
 async fn ids_in(db: &TestDb, tenant: Uuid, scope: &str) -> std::collections::HashSet<Uuid> {
     db.admin()
         .await
         .query_typed(
             "select id from gnomon.version where tenant_id = $1 and scope = $2
              union all select id from gnomon.node where tenant_id = $1 and scope = $2
-             union all select id from gnomon.summary where tenant_id = $1 and scope = $2
-             union all select id from gnomon.community where tenant_id = $1 and scope = $2",
+             union all select id from gnomon.summary where tenant_id = $1 and scope = $2",
             &[(&tenant, Type::UUID), (&scope, Type::TEXT)],
         )
         .await

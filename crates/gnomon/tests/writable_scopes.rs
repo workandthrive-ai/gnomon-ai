@@ -414,39 +414,6 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
         .await,
         "writing a Summary",
     );
-    // No gnomon call writes a Community (#802), and the SQL function stays
-    // until #759.
-    let mut client = w.db.login().await;
-    let tx = client.transaction().await.unwrap();
-    tx.batch_execute("set local role authenticated")
-        .await
-        .unwrap();
-    tx.query_typed(
-        "select set_config('request.jwt.claims', $1, true)",
-        &[(&restricted_claims(w), Type::TEXT)],
-    )
-    .await
-    .unwrap();
-    let refused = tx
-        .query_typed(
-            "select gnomon.write_community($1, $2, '{}', null, array[$3],
-                 'A Community.', '2024-06-01T00:00:00Z', array[$4],
-                 array[null]::text[], array[null]::text[], 0)",
-            &[
-                (&t.0, Type::UUID),
-                (&READ_ONLY, Type::TEXT),
-                (&r.account.0, Type::UUID),
-                (&r.episode.0, Type::UUID),
-            ],
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
-    assert_eq!(
-        refused.as_db_error().unwrap().message(),
-        format!("Scope {READ_ONLY} is read-only for the caller")
-    );
-    tx.rollback().await.unwrap();
     for text in ["Acme", "An account on the gold plan."] {
         let hash = support::vectors::text_hash(&r.w, text).await;
         assert_read_only(

@@ -117,7 +117,7 @@ How a case measures:
   query vector near one of 200 subtopic centres. Then it times 50 more, after 5 discarded, with the
   word `text`, which every text holds, so the full-text branch scores every visible row. It times
   the full-text branch alone for that word after every second of them. Those are recorded with no
-  budget. A branch alone is its SQL function, over Versions, Summaries and Communities, called as
+  budget. A branch alone is its SQL function, over Versions and Summaries, called as
   the worker in a transaction like the Store's, because the Store has no call for one branch.
 - The data set with realistic word frequencies (#85) holds the same Nodes, Versions, times and
   vectors as the other at each size, and a Summary of every tenth Node. Each text has a name of two

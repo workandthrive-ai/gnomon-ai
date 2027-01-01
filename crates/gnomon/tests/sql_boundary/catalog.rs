@@ -362,11 +362,8 @@ const CALLER_READS: &[&str] = &[
     "gnomon.neighbourhood_edges(uuid,uuid[],timestamp with time zone,timestamp with time zone)",
     "gnomon.period_end(timestamp with time zone,gnomon.time_precision)",
     "gnomon.read_background(uuid,uuid,integer)",
-    "gnomon.read_communities(uuid,uuid,timestamp with time zone,timestamp with time zone)",
-    "gnomon.read_scope_communities(uuid,text)",
     "gnomon.read_scope_edges(uuid,text,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_scope_summaries(uuid,text,timestamp with time zone,timestamp with time zone)",
-    "gnomon.read_community(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge(uuid,uuid,timestamp with time zone,timestamp with time zone)",
     "gnomon.read_edge_version(uuid,uuid)",
     "gnomon.read_episode(uuid,uuid)",
@@ -601,6 +598,44 @@ async fn every_gnomon_function_runs_as_the_invoker_with_a_search_path_ending_in_
             "{name}: search_path {path:?} does not end with pg_temp"
         );
     }
+}
+
+/// Communities are gone (#759): no relation, column, constraint, index,
+/// trigger, type or function of the schema names one, a function's body and
+/// its comments included.
+#[tokio::test]
+async fn the_schema_names_no_community() {
+    let db = TestDb::migrated().await;
+    let rows = db
+        .admin()
+        .await
+        .query_typed(
+            "with s as (select oid from pg_namespace where nspname = 'gnomon')
+             select name from (
+               select relname::text as name from pg_class, s where relnamespace = s.oid
+               union all
+               select c.relname || '.' || a.attname from pg_attribute a
+                 join pg_class c on c.oid = a.attrelid, s
+                 where c.relnamespace = s.oid and not a.attisdropped
+               union all select conname::text from pg_constraint, s where connamespace = s.oid
+               union all
+               select t.tgname::text from pg_trigger t join pg_class c on c.oid = t.tgrelid, s
+                 where c.relnamespace = s.oid
+               union all select typname::text from pg_type, s where typnamespace = s.oid
+               union all
+               select proname || case when prosrc ilike '%communit%' then ' (body)' else '' end
+                 from pg_proc, s
+                 where pronamespace = s.oid
+                   and (proname ilike '%communit%' or prosrc ilike '%communit%')
+             ) x
+             where name ilike '%communit%' or name like '% (body)'
+             order by 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    let found: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    assert!(found.is_empty(), "the schema names a Community: {found:#?}");
 }
 
 #[tokio::test]

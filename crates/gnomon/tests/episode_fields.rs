@@ -15,7 +15,6 @@ use gnomon::{
 };
 use serde_json::{Value, json};
 use support::TestDb;
-use tokio_postgres::types::Type;
 
 #[tokio::test]
 async fn an_episode_reads_back_the_speaker_and_conversation_it_was_recorded_with() {
@@ -224,43 +223,6 @@ impl World {
             .map(drop)
     }
 
-    /// A Community of the person that cites `episode`, written through SQL,
-    /// as no gnomon call writes a Community (#802). The function and the
-    /// trigger on its Citations stay until #759.
-    async fn write_community_by_sql(
-        &self,
-        episode: EpisodeId,
-    ) -> Result<(), tokio_postgres::Error> {
-        let claims = json!({
-            "role": "gnomon_worker",
-            "app_metadata": { "tenant_id": self.tenant.0.to_string(), "scopes": [SCOPE] }
-        })
-        .to_string();
-        let mut client = self.db.login().await;
-        let tx = client.transaction().await.unwrap();
-        tx.batch_execute("set local role gnomon_worker")
-            .await
-            .unwrap();
-        tx.query_typed(
-            "select set_config('request.jwt.claims', $1, true)",
-            &[(&claims, Type::TEXT)],
-        )
-        .await
-        .unwrap();
-        tx.query_typed(
-            "select gnomon.write_community($1, $2, '{}', null, array[$3], 'The people of Acme.',
-                 '2024-06-01T00:00:00Z', array[$4], array[null]::text[], array[null]::text[], 0)",
-            &[
-                (&self.tenant.0, Type::UUID),
-                (&SCOPE, Type::TEXT),
-                (&self.person.0, Type::UUID),
-                (&episode.0, Type::UUID),
-            ],
-        )
-        .await?;
-        tx.commit().await
-    }
-
     /// The rows that name `episode` in each table that derives from one.
     async fn rows_naming(&self, episode: EpisodeId) -> i64 {
         let admin = self.db.admin().await;
@@ -291,10 +253,9 @@ fn assert_not_evidence<T: std::fmt::Debug>(what: &str, written: Result<T, Error>
 
 /// The tables whose rows derive something from the Episode they name: a
 /// Contribution, a statement or a Citation.
-const DERIVING: [&str; 6] = [
+const DERIVING: [&str; 5] = [
     "bound_statement",
     "citation",
-    "community_citation",
     "contribution",
     "statement",
     "summary_citation",
@@ -384,14 +345,6 @@ async fn the_store_refuses_every_write_that_derives_from_an_episode_that_is_not_
             .await,
     );
     assert_not_evidence("write_summary", w.write_derived(reply).await);
-    let refused = w.write_community_by_sql(reply).await.unwrap_err();
-    let refused = refused.as_db_error().unwrap();
-    assert_eq!(refused.code().code(), gnomon::INVALID_WRITE);
-    assert!(
-        refused.message().contains("is not evidence"),
-        "write_community: {refused:?}"
-    );
-
     assert_eq!(w.rows_naming(reply).await, 0);
 }
 
@@ -429,7 +382,6 @@ async fn a_direct_insert_that_derives_from_an_episode_that_is_not_evidence_is_re
         .await
         .unwrap();
     w.write_derived(w.said).await.unwrap();
-    w.write_community_by_sql(w.said).await.unwrap();
     let admin = w.db.admin().await;
 
     for table in DERIVING {
@@ -496,7 +448,6 @@ async fn a_direct_insert_that_derives_from_an_episode_that_is_not_evidence_is_re
 const EPISODE_TABLES: &[(&str, bool)] = &[
     ("bound_statement", true),
     ("citation", true),
-    ("community_citation", true),
     ("contribution", true),
     // A marker that the Episode never held, which any Episode can get.
     ("episode_retraction", false),

@@ -1,6 +1,6 @@
 //! The reads, called directly with another Tenant (#200).
 
-use crate::helpers::{USER, WORKER, as_caller, claims, write_community};
+use crate::helpers::{USER, WORKER, as_caller, claims};
 use crate::support;
 use crate::support::TestDb;
 use gnomon::{NewEpisode, Scope, Store, TenantId};
@@ -13,8 +13,7 @@ use uuid::Uuid;
 /// read's name, naming the Tenant `$1`. The other parameters hold both
 /// Tenants' rows, so a call that takes ids names the other Tenant's rows as
 /// well as the caller's: the query embedding `$2`, and every Node `$3`, Node
-/// Version `$4`, Episode `$5`, Edge `$6`, Edge Version `$7` and Community
-/// `$8`. A read that takes one id is called once for each.
+/// Version `$4`, Episode `$5`, Edge `$6`, Edge Version `$7` and Summary `$8`. A read that takes one id is called once for each.
 fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
     vec![
         // The Tenant itself, and the check every write runs first. Each read
@@ -97,7 +96,7 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
             "read_erasure_count",
             "select * from gnomon.read_erasure_count($1, 'support')",
         ),
-        // Summaries and Communities.
+        // Summaries.
         (
             "read_summaries",
             "select r.* from pg_catalog.unnest($3) n(id),
@@ -106,20 +105,6 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
         (
             "read_scope_summaries",
             "select * from gnomon.read_scope_summaries($1, 'support', '2024-06-01', null)",
-        ),
-        (
-            "read_communities",
-            "select r.* from pg_catalog.unnest($3) n(id),
-                             gnomon.read_communities($1, n.id, '2024-06-01', null) r",
-        ),
-        (
-            "read_community",
-            "select r.* from pg_catalog.unnest($8) c(id),
-                             gnomon.read_community($1, c.id, '2024-06-01', null) r",
-        ),
-        (
-            "read_scope_communities",
-            "select * from gnomon.read_scope_communities($1, 'support')",
         ),
         // The Pipeline's stage records.
         (
@@ -135,7 +120,7 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
         (
             "search_texts",
             "select * from gnomon.search_texts($1, 'version', $4)
-             union all select * from gnomon.search_texts($1, 'community', $8)",
+             union all select * from gnomon.search_texts($1, 'summary', $8)",
         ),
         (
             "search_full_text",
@@ -219,8 +204,7 @@ fn tenant_read_calls() -> Vec<(&'static str, &'static str)> {
 /// One Tenant's rows in `support`, of every kind a read returns: two
 /// `product` Nodes, whose Kind marks `tagline` and ranks its merge, each
 /// named with the word "engine", a Correction of the first, an Edge each
-/// way between them, a Summary of the first and a Community of both, all
-/// cited by one Episode, which has stage records and follows another in its
+/// way between them and a Summary of the first, all cited by one Episode, which has stage records and follows another in its
 /// Conversation. Every text of the Nodes has `embedding`. The Edges'
 /// Versions have no Sentence, so they are gaps, and one has a failure
 /// recorded.
@@ -230,10 +214,10 @@ struct Readable {
     episode: Uuid,
     edges: Vec<Uuid>,
     edge_versions: Vec<Uuid>,
-    community: Uuid,
+    summary: Uuid,
 }
 
-async fn readable(db: &TestDb, store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
+async fn readable(store: &Store, tenant: Uuid, embedding: &[f32]) -> Readable {
     let t = TenantId(tenant);
     let scope = Scope::new("support");
     let caller = store.as_worker(t, scope.clone(), None);
@@ -344,7 +328,7 @@ async fn readable(db: &TestDb, store: &Store, tenant: Uuid, embedding: &[f32]) -
         edge_versions.push(written.opened[0].0);
     };
     edge(nodes[0], nodes[1]).await;
-    caller
+    let gnomon::SummaryId(summary) = caller
         .write_summary(
             t,
             &gnomon::NewSummary {
@@ -359,15 +343,6 @@ async fn readable(db: &TestDb, store: &Store, tenant: Uuid, embedding: &[f32]) -
         )
         .await
         .unwrap();
-    let community = write_community(
-        db,
-        tenant,
-        "support",
-        &nodes.iter().map(|n| n.0).collect::<Vec<_>>(),
-        "the engines",
-        episode.0,
-    )
-    .await;
     caller
         .write_stages(t, &[gnomon::StageWrite::pending(episode, "graph")])
         .await
@@ -422,7 +397,7 @@ async fn readable(db: &TestDb, store: &Store, tenant: Uuid, embedding: &[f32]) -
         episode: episode.0,
         edges,
         edge_versions,
-        community,
+        summary,
     }
 }
 
@@ -440,8 +415,8 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
     let embedding = support::vectors::Rng::new(200).unit();
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     let rows = [
-        readable(&db, &store, a, &embedding).await,
-        readable(&db, &store, b, &embedding).await,
+        readable(&store, a, &embedding).await,
+        readable(&store, b, &embedding).await,
     ];
     let both = |of: fn(&Readable) -> Vec<Uuid>| -> Vec<Uuid> { rows.iter().flat_map(of).collect() };
     let nodes = both(|r| r.nodes.clone());
@@ -449,7 +424,7 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
     let episodes = both(|r| vec![r.episode]);
     let edges = both(|r| r.edges.clone());
     let edge_versions = both(|r| r.edge_versions.clone());
-    let communities = both(|r| vec![r.community]);
+    let summaries = both(|r| vec![r.summary]);
 
     // The reads from the catalog: every gnomon function a caller role may
     // execute that runs as the invoker, takes a Tenant first and only reads.
@@ -505,7 +480,7 @@ async fn every_read_returns_nothing_to_a_direct_call_naming_another_tenant() {
                             (&episodes, Type::UUID_ARRAY),
                             (&edges, Type::UUID_ARRAY),
                             (&edge_versions, Type::UUID_ARRAY),
-                            (&communities, Type::UUID_ARRAY),
+                            (&summaries, Type::UUID_ARRAY),
                         ],
                     )
                     .await

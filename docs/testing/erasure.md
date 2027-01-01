@@ -53,8 +53,8 @@
   Episode reopened it goes. The no-residue test also writes a
   Summary that cites the erased Episode and is then regenerated to cite another, so a closed row
   cites it. Every row that cites the erased Episode goes, closed or
-  open, with its Citations and members, and the rows that cite the other alone stand. Each of the
-  four is embedded for Search and has a search text and token rows, and those of the two that cite
+  open, with its Citations, and the rows that cite the other alone stand. Each of the
+  three is embedded for Search and has a search text and token rows, and those of the two that cite
   the erased Episode go with them while the counts match the token rows. Last, the test looks up the
   hash of each text E alone gave, an Alias, two Sentences and two Summaries, and of the
   Sentence the Erasure deleted, and finds no full vector and no search text with it. The Edge
@@ -355,7 +355,7 @@ key checks give the Scope and Erasure's own probes do not. `query_plans.rs` show
 The other reads of an Erase Episode that lacked an index read a whole table or the whole Tenant's
 part of one, and #377 changes them with no change of what Erasure deletes:
 
-- The `not exists` probes on `contribution`, `version` and `community_member`, in
+- The `not exists` probes on `contribution` and `version`, in
   `erase_empty_nodes` and in the Edge delete of `erase_episode`, and the history guards on
   `contribution` and `bound_statement`, named no Scope, so the indexes that lead with the Tenant and
   the Scope were read over the Tenant's whole range, or not used. They name it now. A row of a Node

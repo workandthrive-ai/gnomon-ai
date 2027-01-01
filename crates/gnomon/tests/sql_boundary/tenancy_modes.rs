@@ -4,7 +4,6 @@
 
 use crate::helpers::{
     USER, WORKER, as_caller, assert_refused, claims, embed_gaps, tenant_tables, visible_ids, world,
-    write_community,
 };
 use crate::support;
 use crate::support::TestDb;
@@ -372,8 +371,8 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "Ada knows herself.",
     )
     .await;
-    // A Summary of the Node and a Community holding it, each citing the
-    // Episode (ADR-0014, `0003_reads_and_writes.sql`).
+    // A Summary of the Node, citing the Episode (ADR-0014,
+    // `0003_reads_and_writes.sql`).
     let count = single
         .erasure_count(None, &Scope::new("support"))
         .await
@@ -393,18 +392,6 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         )
         .await
         .unwrap();
-    let tenant = single.transaction(None).await.unwrap();
-    let default_tenant = tenant.tenant().0;
-    tenant.rollback().await.unwrap();
-    write_community(
-        &db,
-        default_tenant,
-        "support",
-        &[node.0],
-        "Ada, on her own.",
-        episode.0,
-    )
-    .await;
     // Their embeddings and the others', for Search (`0004_search.sql`). The
     // search texts and token rows are written with each source.
     embed_gaps(&single, None, "support", 8).await;
@@ -445,9 +432,6 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "passage_embedding",
         "summary",
         "summary_citation",
-        "community",
-        "community_member",
-        "community_citation",
         "search_text",
         "search_token",
     ] {

@@ -1,6 +1,6 @@
 //! The commit-time cleanups that refuse a changed Tenant claim (ADR-0056).
 
-use crate::helpers::{USER, WORKER, World, as_caller, claims, searchable_world, write_community};
+use crate::helpers::{USER, WORKER, World, as_caller, claims, searchable_world};
 use crate::support;
 use gnomon::{EpisodeId, NewEpisode, Scope, Store, TenantId};
 use serde_json::json;
@@ -38,7 +38,6 @@ const COMMIT_TRIGGERS_WITH_OTHER_RULES: &[&str] = &[
     "gnomon.delete_unused_vector()",
     "gnomon.write_of_retracted_episode_check()",
     "gnomon.retraction_of_written_episode_check()",
-    "gnomon.community_member_exclusive()",
 ];
 
 /// The tables whose rows the three cleanups and the rows that fire them touch.
@@ -70,7 +69,7 @@ struct CleanupWorld {
 
 /// A searchable world and, in Tenant one's `support`, the rows that fire each
 /// cleanup: an Episode, a Node and an Edge that nothing cites, a Summary, a
-/// Community, a Sentence, a search text that has a text hash, and the name row
+/// Sentence, a search text that has a text hash, and the name row
 /// of the Node `searchable_world` made.
 /// The search text's hash and the name's each have a recorded gap failure.
 async fn cleanup_world() -> CleanupWorld {
@@ -120,7 +119,7 @@ async fn cleanup_world() -> CleanupWorld {
         .unwrap()[0]
         .get(0);
     tx.commit().await.unwrap();
-    // A Summary and a Community of a Node no driver deletes.
+    // A Summary of a Node no driver deletes.
     let caller = store.as_worker(TenantId(t1), Scope::new("support"), None);
     let summary = caller
         .write_summary(
@@ -138,15 +137,6 @@ async fn cleanup_world() -> CleanupWorld {
         .await
         .unwrap()
         .0;
-    let community = write_community(
-        &w.db,
-        t1,
-        "support",
-        &[made[1]],
-        "a Community to delete",
-        w.t1_support,
-    )
-    .await;
     // A Sentence of an Edge no driver deletes.
     let (owned, _) = caller
         .create_edge(
@@ -276,29 +266,15 @@ async fn cleanup_world() -> CleanupWorld {
                 version.0
             ),
         },
-        // The eraser's function deletes the rows that reference a Summary or
-        // a Community first.
+        // The eraser's function deletes the rows that reference a Summary
+        // first.
         CleanupDriver {
             function: "gnomon.request_maintain_after_erasure()",
             cleanup: "the request for a run of maintain",
             table: "summary",
             trigger: "summary_request_maintain",
             role: "gnomon_eraser",
-            fire: format!(
-                "select gnomon.erase_summaries_and_communities('{t1}', array['{summary}']::uuid[], \
-                 '{{}}')"
-            ),
-        },
-        CleanupDriver {
-            function: "gnomon.request_maintain_after_erasure()",
-            cleanup: "the request for a run of maintain",
-            table: "community",
-            trigger: "community_request_maintain",
-            role: "gnomon_eraser",
-            fire: format!(
-                "select gnomon.erase_summaries_and_communities('{t1}', '{{}}', \
-                 array['{community}']::uuid[])"
-            ),
+            fire: format!("select gnomon.erase_summaries('{t1}', array['{summary}']::uuid[])"),
         },
     ];
     CleanupWorld { w, drivers }
@@ -633,9 +609,9 @@ async fn a_commit_time_cleanup_still_commits_and_does_its_work_after_a_change_of
                 (r[0].get(0), r[0].get(1))
             };
             // The change went into the Scope's counts: the Node of
-            // `searchable_world`, the Summary, Community and Sentence of
+            // `searchable_world`, the Summary and Sentence of
             // `cleanup_world` and the Node this driver wrote.
-            assert_eq!(counted, (0, 5), "the count apply after {later}");
+            assert_eq!(counted, (0, 4), "the count apply after {later}");
         }
         if driver.function == "gnomon.request_maintain_after_erasure()" {
             // The Scope still holds Nodes, so each commit asked for a run.

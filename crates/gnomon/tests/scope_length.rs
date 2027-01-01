@@ -161,8 +161,7 @@ async fn scheduling_maintain_passes_over_a_claimed_scope_the_store_refuses() {
 }
 
 /// Every table where a Scope is first written checks it, including those no
-/// Store call can reach with a refused Scope, such as `community`, whose
-/// members must be Nodes of its own Scope.
+/// Store call can reach with a refused Scope.
 #[tokio::test]
 async fn each_table_where_a_scope_is_first_written_checks_it() {
     let w = World::new().await;
@@ -183,7 +182,6 @@ async fn each_table_where_a_scope_is_first_written_checks_it() {
     assert_eq!(
         checked,
         [
-            "community",
             "edge",
             "episode",
             "erasure_count",

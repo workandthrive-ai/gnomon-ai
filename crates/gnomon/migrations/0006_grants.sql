@@ -351,21 +351,8 @@ grant select on gnomon.summary_citation to authenticated, gnomon_worker;
 grant select, delete on gnomon.summary_citation to gnomon_writer, gnomon_eraser;
 grant insert (tenant_id, scope, summary_id, episode_id, property, place, episode_reference_time, episode_recorded_at) on gnomon.summary_citation to gnomon_writer;
 
-grant select on gnomon.community to authenticated, gnomon_worker, gnomon_definer;
-grant select, delete on gnomon.community to gnomon_writer, gnomon_eraser;
-grant insert (tenant_id, scope, lasting_id, content, as_of_valid) on gnomon.community to gnomon_writer;
-grant update (recorded_to, ended_on_purpose) on gnomon.community to gnomon_writer;
-
-grant select on gnomon.community_member to authenticated, gnomon_worker;
-grant select, delete on gnomon.community_member to gnomon_writer, gnomon_eraser;
-grant insert (tenant_id, scope, community_id, node_id) on gnomon.community_member to gnomon_writer;
-
-grant select on gnomon.community_citation to authenticated, gnomon_worker;
-grant select, delete on gnomon.community_citation to gnomon_writer, gnomon_eraser;
-grant insert (tenant_id, scope, community_id, episode_id, property, place, episode_reference_time, episode_recorded_at) on gnomon.community_citation to gnomon_writer;
-
 grant select on gnomon.gap_failure to authenticated, gnomon_worker, gnomon_writer;
-grant insert (tenant_id, scope, version_id, node_id, community_id, text_hash, error_code)
+grant insert (tenant_id, scope, version_id, node_id, text_hash, error_code)
   on gnomon.gap_failure to gnomon_writer;
 grant update (error_code, recorded_at) on gnomon.gap_failure to gnomon_writer;
 grant delete on gnomon.gap_failure to gnomon_writer;
@@ -615,21 +602,11 @@ grant execute on function gnomon.check_write_scope(uuid, text)
   to authenticated, gnomon_worker, gnomon_writer;
 grant execute on function gnomon.write_summary(uuid, text, uuid, text, timestamptz, uuid[], text[], text[], bigint, bigint)
   to authenticated, gnomon_worker;
-grant execute on function gnomon.write_community(uuid, text, uuid[], uuid, uuid[], text, timestamptz, uuid[], text[], text[], bigint)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.end_community(uuid, text, uuid)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.read_scope_communities(uuid, text)
-  to authenticated, gnomon_worker;
 grant execute on function gnomon.read_scope_summaries(uuid, text, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_scope_edges(uuid, text, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.read_summaries(uuid, uuid, timestamptz, timestamptz)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.read_communities(uuid, uuid, timestamptz, timestamptz)
-  to authenticated, gnomon_worker;
-grant execute on function gnomon.read_community(uuid, uuid, timestamptz, timestamptz)
   to authenticated, gnomon_worker;
 grant execute on function gnomon.kind_search(uuid, text)
   to authenticated, gnomon_worker, gnomon_definer, gnomon_eraser;
@@ -723,7 +700,7 @@ grant execute on function gnomon.erase_graph(uuid, text, uuid[], uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.erasure_check_tenant(uuid)
   to gnomon_eraser;
-grant execute on function gnomon.erase_summaries_and_communities(uuid, uuid[], uuid[])
+grant execute on function gnomon.erase_summaries(uuid, uuid[])
   to gnomon_eraser;
 grant execute on function gnomon.list_node_episodes(uuid, uuid)
   to authenticated, gnomon_worker;
@@ -784,8 +761,7 @@ begin
         'write_edge_borrowing', 'correct_node', 'correct_edge', 'correct_edge_borrowing', 'state_bound',
         'state_edge_bound', 'end_validity',
         'retract_version', 'retract_episode', 'stage_pending', 'claim_stage', 'finish_stage',
-        'add_stage_usage', 'write_summary', 'write_community', 'end_community',
-        'store_embedding', 'store_passage_embedding',
+        'add_stage_usage', 'write_summary', 'store_embedding', 'store_passage_embedding',
         'store_sentence', 'record_gap_failure', 'reset_gap_failures',
         'schedule_maintain', 'claim_maintain', 'finish_maintain', 'count_due'])
   loop
