@@ -1,5 +1,5 @@
 //! Search (ADR-0010, `0004_search.sql`). The fused call, the search texts of
-//! Versions, Summaries and Communities, and its graph signals run as the
+//! Versions and Summaries, and its graph signals run as the
 //! caller under RLS. No caller writes a search text, a token row or a vector.
 
 use crate::helpers::{
@@ -14,9 +14,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 use uuid::Uuid;
 
-/// `searchable_world()` with a Summary and a Community of each Scope's Node,
-/// "zebra summary <scope>" and "zebra community <scope>", each citing the
-/// Scope's Episode, and every text embedded by the Scope's worker.
+/// `searchable_world()` with a Summary of each Scope's Node, "zebra summary
+/// <scope>", citing the Scope's Episode, and every text embedded by the Scope's
+/// worker.
 struct DerivedWorld {
     w: World,
     /// Tenant 1's rows: its `support` Summary, its `billing` Summary, and
@@ -59,22 +59,6 @@ async fn derived_world() -> DerivedWorld {
                     citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
                 },
                 0,
-                0,
-            )
-            .await
-            .unwrap();
-        caller
-            .write_community(
-                TenantId(tenant),
-                &gnomon::NewCommunity {
-                    scope: Scope::new(scope.clone()),
-                    replaces: vec![],
-                    inherits: None,
-                    members: vec![gnomon::NodeId(node)],
-                    content: format!("zebra community {scope}"),
-                    as_of_valid: at,
-                    citations: vec![gnomon::DerivedCitation::of(EpisodeId(episode))],
-                },
                 0,
             )
             .await
@@ -122,7 +106,6 @@ async fn a_direct_read_of_a_search_text_table_by_a_caller_of_another_tenant_or_s
     for (table, what) in [
         ("search_text", "version_id is not null"),
         ("search_text", "summary_id is not null"),
-        ("search_text", "community_id is not null"),
         ("search_text", "q is not null"),
         ("search_token", "true"),
         ("embedding", "true"),
@@ -159,15 +142,15 @@ async fn a_direct_read_of_a_search_text_table_by_a_caller_of_another_tenant_or_s
 }
 
 #[tokio::test]
-async fn a_caller_searches_only_its_own_tenants_and_scopes_versions_summaries_and_communities() {
+async fn a_caller_searches_only_its_own_tenants_and_scopes_versions_and_summaries() {
     let dw = derived_world().await;
     let w = &dw.w;
     let search = search_sql(&sql_vector());
     for role in [USER, WORKER] {
         let mut client = w.db.login().await;
         let tx = as_caller(&mut client, role, &claims(w.t1, &["support"])).await;
-        // Search finds Versions, Summaries and Communities of the caller's
-        // own Scope only, and nothing when it names the other Tenant.
+        // Search finds Versions and Summaries of the caller's own Scope
+        // only, and nothing when it names the other Tenant.
         for (tenant, expected) in [(w.t1, vec!["support".to_owned()]), (w.t2, vec![])] {
             let rows = tx
                 .query_typed(&search, &[(&tenant, Type::UUID)])
@@ -180,20 +163,19 @@ async fn a_caller_searches_only_its_own_tenants_and_scopes_versions_summaries_an
                 let mut kinds: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
                 kinds.sort();
                 kinds.dedup();
-                assert_eq!(kinds, ["community", "summary", "version"], "{role}");
+                assert_eq!(kinds, ["summary", "version"], "{role}");
             }
         }
     }
 }
 
 #[tokio::test]
-async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinity_or_minus_infinity()
- {
+async fn search_and_the_summary_read_refuse_a_valid_at_of_infinity_or_minus_infinity() {
     // Only raw SQL can send these instants: no `Timestamp` holds them (#135,
     // ADR-0010). Each function refuses both with 22023 and says which it
     // got. At the largest finite `timestamptz` each still finds what it finds
-    // at any other instant after `as_of_valid`: Search the Summary and the
-    // Community of the caller's Scope, and each read its own one.
+    // at any other instant after `as_of_valid`: Search and the read each find
+    // the Summary of the caller's Scope.
     let dw = derived_world().await;
     let w = &dw.w;
     let (vector, node) = (sql_vector(), dw.support_node);
@@ -205,27 +187,22 @@ async fn search_and_the_summary_and_community_reads_refuse_a_valid_at_of_infinit
                                                     null, null, null, null, null, 50)"
                 ),
                 "a Search",
-                &["community", "summary"][..],
+                &["summary"][..],
             ),
             (
                 format!("select kind from gnomon.search_full_text($1, 'zebra', {t}, null, 50)"),
                 "a Search",
-                &["community", "summary"][..],
+                &["summary"][..],
             ),
             (
                 format!("select kind from gnomon.search_vector($1, {vector}, {t}, null, 50)"),
                 "a Search",
-                &["community", "summary"][..],
+                &["summary"][..],
             ),
             (
                 format!("select 'summary' from gnomon.read_summaries($1, '{node}', {t}, null)"),
                 "a read of Summaries",
                 &["summary"][..],
-            ),
-            (
-                format!("select 'community' from gnomon.read_communities($1, '{node}', {t}, null)"),
-                "a read of Communities",
-                &["community"][..],
             ),
         ]
     };

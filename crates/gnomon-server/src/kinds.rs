@@ -1,7 +1,7 @@
 //! `gnomon kinds export` (ADR-0016): the JSON Schema of every Kind a
 //! deployment registered, so that a consumer runs its own generator in its
 //! build. The same schemas are the `kind_schemas` operation of the HTTP API
-//! and of both bindings.
+//! and of the Node binding.
 
 use std::path::{Path, PathBuf};
 

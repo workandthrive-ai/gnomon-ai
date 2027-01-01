@@ -514,9 +514,9 @@ create function gnomon.switch_to_multi_tenant() returns uuid
 -- A Scope is 1 to 1,024 bytes, so that a bad key is refused when it is
 -- written and does not fail later in an index (ADR-0033). The tables where a
 -- Scope is first written check it: `episode`, `node`, `edge`, `summary`,
--- `community`, `maintain_request` and `erasure_count`. A row of any other
--- table takes its Scope from a row of one of these, or from a text or an item
--- already in that Scope.
+-- `maintain_request` and `erasure_count`. A row of any other table takes its
+-- Scope from a row of one of these, or from a text or an item already in that
+-- Scope.
 create function gnomon.is_scope(p_scope text) returns boolean
   language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
   as $$ select pg_catalog.octet_length(p_scope) between 1 and 1024 $$;
@@ -1343,85 +1343,12 @@ create index summary_citation_episode on gnomon.summary_citation (tenant_id, epi
 create index summary_citation_tenant_scope on gnomon.summary_citation
   (tenant_id, scope, summary_id);
 
-create table gnomon.community (
-  tenant_id uuid not null,
-  scope text not null check (gnomon.require_scope(scope)),
-  -- The ID of this row. Regenerating a Community closes the row and adds one
-  -- with a new ID (ADR-0015).
-  id uuid not null default gnomon.uuid_v7(),
-  -- The ID that lasts across the rows of one Community (ADR-0022). A new
-  -- Community's is its own row's ID, and a row that replaces one and passes
-  -- its ID on takes the replaced row's. A trigger sets it, because a write
-  -- cannot choose it.
-  lasting_id uuid not null,
-  -- The generated Summary of the group.
-  content text not null check (content <> ''),
-  as_of_valid timestamptz not null check (isfinite(as_of_valid)),
-  recorded_from timestamptz not null default transaction_timestamp(),
-  recorded_to timestamptz not null default 'infinity',
-  -- Whether `gnomon.end_community` closed the row, with no row to replace it.
-  -- The gap listing skips such a row (ADR-0022).
-  ended_on_purpose boolean not null default false,
-  written_in xid8 not null default pg_current_xact_id(),
-  primary key (tenant_id, id),
-  unique (tenant_id, scope, id),
-  check (recorded_from < recorded_to),
-  check (not ended_on_purpose or recorded_to <> 'infinity')
-);
-
-create index community_as_of on gnomon.community
-  (tenant_id, scope, recorded_from) include (recorded_to, as_of_valid);
-
--- One current row for each lasting ID.
-create unique index community_lasting_current on gnomon.community
-  (tenant_id, scope, lasting_id) where recorded_to = 'infinity';
-
-create index community_lasting on gnomon.community (tenant_id, scope, lasting_id);
-
--- A Node a Community holds. The foreign key to the Node carries the
--- Community's Scope (ADR-0014).
-create table gnomon.community_member (
-  tenant_id uuid not null,
-  scope text not null,
-  community_id uuid not null,
-  node_id uuid not null,
-  written_in xid8 not null default pg_current_xact_id(),
-  primary key (tenant_id, community_id, node_id),
-  foreign key (tenant_id, scope, community_id) references gnomon.community (tenant_id, scope, id),
-  foreign key (tenant_id, scope, node_id) references gnomon.node (tenant_id, scope, id)
-);
-
-create index community_member_node on gnomon.community_member (tenant_id, scope, node_id);
-
-create table gnomon.community_citation (
-  tenant_id uuid not null,
-  scope text not null,
-  community_id uuid not null,
-  episode_id uuid not null,
-  property text,
-  place text,
-  episode_reference_time timestamptz not null,
-  episode_recorded_at timestamptz not null,
-  written_in xid8 not null default pg_current_xact_id(),
-  foreign key (tenant_id, scope, community_id) references gnomon.community (tenant_id, scope, id),
-  foreign key (tenant_id, scope, episode_id, episode_reference_time, episode_recorded_at)
-    references gnomon.episode (tenant_id, scope, id, reference_time, recorded_at),
-  constraint community_citation_once unique nulls not distinct
-    (tenant_id, community_id, episode_id, property, place)
-);
-
-create index community_citation_episode on gnomon.community_citation (tenant_id, episode_id);
-
-create index community_citation_tenant_scope on gnomon.community_citation
-  (tenant_id, scope, community_id);
-
 -- RLS, with the policies at the end of this file.
 do $$
 declare
   t text;
 begin
-  foreach t in array array['summary', 'summary_citation', 'community', 'community_member',
-                           'community_citation'] loop
+  foreach t in array array['summary', 'summary_citation'] loop
     execute format('alter table gnomon.%I enable row level security', t);
   end loop;
 end
@@ -1477,23 +1404,19 @@ create index node_name_embedded on gnomon.node_name (tenant_id, scope, embedded_
 
 alter table gnomon.node_name enable row level security;
 
--- The keys of a search text's foreign keys to a Summary and a Community,
--- which carry the Recorded-time end.
+-- The key of a search text's foreign key to a Summary, which carries the
+-- Recorded-time end.
 create unique index summary_recorded_key on gnomon.summary (tenant_id, scope, id, recorded_to);
 
-create unique index community_recorded_key on gnomon.community
-  (tenant_id, scope, id, recorded_to);
-
--- The search texts: one row for each Node Version, Edge Version, Summary and
--- Community, its source (0004). Deleting the source deletes the row.
+-- The search texts: one row for each Node Version, Edge Version and Summary,
+-- its source (0004). Deleting the source deletes the row.
 create table gnomon.search_text (
   tenant_id uuid not null,
   scope text not null,
   version_id uuid,
   summary_id uuid,
-  community_id uuid,
   -- The source's ID, which breaks a tie in Search.
-  id uuid generated always as (coalesce(version_id, summary_id, community_id)) stored,
+  id uuid generated always as (coalesce(version_id, summary_id)) stored,
   -- The length of the searchable text in words, as its token rows hold it.
   words integer not null check (words >= 0),
   -- The hash of the text to embed, `gnomon.text_hash` of it, or null when
@@ -1504,8 +1427,8 @@ create table gnomon.search_text (
   q bit varying check (length(q) = gnomon.embedding_dimension()),
   -- The hash while the row has bits, for the foreign key to the full vector.
   embedded_hash text generated always as (case when q is not null then text_hash end) stored,
-  -- The source's time columns. The Valid time of a Summary or a Community
-  -- runs from its `as_of_valid` to infinity.
+  -- The source's time columns. The Valid time of a Summary runs from its
+  -- `as_of_valid` to infinity.
   valid_from timestamptz not null,
   valid_to timestamptz not null,
   recorded_from timestamptz not null,
@@ -1529,15 +1452,12 @@ create table gnomon.search_text (
   foreign key (tenant_id, scope, summary_id, recorded_to)
     references gnomon.summary (tenant_id, scope, id, recorded_to)
     on update cascade on delete cascade,
-  foreign key (tenant_id, scope, community_id, recorded_to)
-    references gnomon.community (tenant_id, scope, id, recorded_to)
-    on update cascade on delete cascade,
   -- A statement this key fails raises 40001 in its place, so the Store runs
   -- the call again (see 0004, ADR-0032).
   constraint search_text_embedding foreign key (tenant_id, scope, embedded_hash)
     references gnomon.embedding (tenant_id, scope, text_hash),
   constraint search_text_one_source
-    check (num_nonnulls(version_id, summary_id, community_id) = 1),
+    check (num_nonnulls(version_id, summary_id) = 1),
   check (q is null or text_hash is not null)
 );
 
@@ -1547,9 +1467,6 @@ create index search_text_version on gnomon.search_text (tenant_id, scope, versio
 
 create index search_text_summary on gnomon.search_text (tenant_id, scope, summary_id)
   where summary_id is not null;
-
-create index search_text_community on gnomon.search_text (tenant_id, scope, community_id)
-  where community_id is not null;
 
 -- The rows with a text to embed and no bits, which the gap listing lists and
 -- storing an embedding fills.
@@ -1686,36 +1603,30 @@ alter table gnomon.passage_embedding enable row level security;
 -- A gap whose last attempt failed for a reason a retry cannot change, such as
 -- a model's refusal (#39). The gap listing skips it until the record is
 -- reset. A record names one gap: an Edge Version without a Sentence, a Node
--- without a Summary, a Community that lost its replacement, or the hash of a
--- text without an embedding. It holds the name of the error and no text a
--- model or an Episode wrote. The rows of a Version, a Node and a Community
--- go with them. A record of a text goes when the last text of the Scope with
--- that hash does, in the transaction that deletes it (0004).
+-- without a Summary, or the hash of a text without an embedding. It holds the
+-- name of the error and no text a model or an Episode wrote. The rows of a
+-- Version and a Node go with them. A record of a text goes when the last text
+-- of the Scope with that hash does, in the transaction that deletes it (0004).
 create table gnomon.gap_failure (
   tenant_id uuid not null,
   scope text not null,
   version_id uuid,
   node_id uuid,
-  community_id uuid,
   text_hash text check (text_hash ~ '^[0-9a-f]{64}$'),
   error_code text not null
     constraint gap_failure_error_code_shape check (error_code ~ '^[a-z][a-z0-9_.]{0,62}$'),
   recorded_at timestamptz not null default pg_catalog.now(),
-  constraint gap_failure_one_gap check (num_nonnulls(version_id, node_id, community_id, text_hash) = 1),
+  constraint gap_failure_one_gap check (num_nonnulls(version_id, node_id, text_hash) = 1),
   foreign key (tenant_id, scope, version_id)
     references gnomon.version (tenant_id, scope, id) on delete cascade,
   foreign key (tenant_id, scope, node_id)
-    references gnomon.node (tenant_id, scope, id) on delete cascade,
-  foreign key (tenant_id, scope, community_id)
-    references gnomon.community (tenant_id, scope, id) on delete cascade
+    references gnomon.node (tenant_id, scope, id) on delete cascade
 );
 
 create unique index gap_failure_version on gnomon.gap_failure (tenant_id, scope, version_id)
   where version_id is not null;
 create unique index gap_failure_node on gnomon.gap_failure (tenant_id, scope, node_id)
   where node_id is not null;
-create unique index gap_failure_community on gnomon.gap_failure (tenant_id, scope, community_id)
-  where community_id is not null;
 create unique index gap_failure_text on gnomon.gap_failure (tenant_id, scope, text_hash)
   where text_hash is not null;
 
@@ -1752,9 +1663,9 @@ create table gnomon.maintain_request (
 alter table gnomon.maintain_request enable row level security;
 
 -- The erasure count of each Scope (ADR-0054). Each Erasure that reaches a
--- Scope advances its count, once, and a write of a Sentence, a Summary or a
--- Community passes the count its writer read before it read its inputs. A
--- moved count refuses the write (`gnomon.require_erasure_count`, 0003). A
+-- Scope advances its count, once, and a write of a Sentence or a Summary
+-- passes the count its writer read before it read its inputs. A moved count
+-- refuses the write (`gnomon.require_erasure_count`, 0003). A
 -- Scope no Erasure has reached has no row and counts 0. The row holds one
 -- integer and nothing of what was erased. It outlives an Erase Scope of its
 -- Scope, so a count never repeats.
@@ -1799,8 +1710,8 @@ alter table gnomon.erasure_count enable row level security;
 --   version     closing an open row at the start of the current
 --               transaction, or reopening a row this transaction closed. A
 --               trigger records the closing transaction in `closed_in`.
---   summary,    closing an open row at the start of the current
---   community   transaction.
+--   summary     closing an open row at the start of the current
+--               transaction.
 --   the others  any change to the columns its grants allow.
 --
 -- The writer reads neither the token table of Search nor the BM25 count
@@ -1811,7 +1722,7 @@ alter table gnomon.erasure_count enable row level security;
 -- The definer reads the tables the search index trigger derives text from,
 -- and reads and writes the tables it writes:
 --
---   select  version, node, edge, sentence, summary, community
+--   select  version, node, edge, sentence, summary
 --   all     search_text, search_token, embedding, node_name, passage,
 --           passage_token
 --
@@ -1842,14 +1753,13 @@ begin
       -- delete policy also needs that column to be `transaction_timestamp()`,
       -- and the Version update policy needs the same of `recorded_to` for a
       -- row this transaction closed (ADR-0009). A table with no start-time
-      -- column of its own, a Summary's or a Community's Citation or a
-      -- Community's member, names its parent table and the column that holds
-      -- the parent's ID. Its delete policy needs the parent to have been
-      -- written by this transaction too: `recorded_from` is the parent's
-      -- start time, which a primary-key lookup finds. That keeps those three
-      -- tables free of a column of their own that a restore would also
-      -- carry. A table whose last two fields are null is checked by its mark
-      -- alone.
+      -- column of its own, a Summary's Citation, names its parent table and
+      -- the column that holds the parent's ID. Its delete policy needs the
+      -- parent to have been written by this transaction too: `recorded_from`
+      -- is the parent's start time, which a primary-key lookup finds. That
+      -- keeps that table free of a column of its own that a restore would
+      -- also carry. A table whose last two fields are null is checked by its
+      -- mark alone.
       ('episode',              true,  true,  null, null, false, null, null, null),
       ('node',                 true,  true,  null, null, false, 'select', null, null),
       ('edge',                 true,  true,  null, null, false, 'select', null, null),
@@ -1879,13 +1789,6 @@ begin
          'recorded_from', null),
       ('summary_citation',     true,  true,  null, null, true,  null, null,
          array['summary', 'summary_id']),
-      ('community',            true,  true,
-         'recorded_to = ''infinity''', 'recorded_to = transaction_timestamp()', true, 'select',
-         'recorded_from', null),
-      ('community_member',     true,  true,  null, null, true,  null, null,
-         array['community', 'community_id']),
-      ('community_citation',   true,  true,  null, null, true,  null, null,
-         array['community', 'community_id']),
       ('node_name',            true,  false, 'true', 'true', false, 'all', null, null),
       ('gap_failure',          true,  true,  'true', 'true', false, null, null, null),
       ('maintain_request',     true,  true,  'true', 'true', false, null, null, null),

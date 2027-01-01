@@ -12,13 +12,12 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   only white space is no gap. The tests compute every hash without the Store's function. A second
   Node with the same text, a Refinement and a Node written later share the full vector stored first,
   whatever vector a later call passes, and none is a gap. One call attaches a vector to a Node
-  Version, an Edge Version's Sentence, a Summary, a Community and a name that share its text. The
+  Version, an Edge Version's Sentence, a Summary and a name that share its text. The
   same text in another Scope stays a gap, even for a caller who writes both Scopes, its rows get no
   bits, and it takes a full vector of its own. A write and a store of the same text in two open
   transactions leave the new row without bits. It is a gap, and the next call attaches the vector
   stored first. No call leaves a full vector that no row uses. The test covers a refused hash, one
-  transaction that stores a vector and replaces its text as a Node, a Summary, a Community and a
-  Sentence, a write of the same text again, a replaced Sentence, a rename, a Retraction and three
+  transaction that stores a vector and replaces its text as a Node, a Summary and a Sentence, a write of the same text again, a replaced Sentence, a rename, a Retraction and three
   Erasures. A vector goes at commit when a transaction drops its other uses, by a Sentence or an
   Erasure, and then replaces the text of its own that kept it, a Summary or an Alias. Two
   overlapping transactions that each drop one of its last two uses delete it. The test runs every
@@ -48,9 +47,8 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   inside a Tenant whose other Scope holds 9,000 near the same subtopics, at prototype 5's "now" and
   its past known-at, for the small Scope and for both. The exact top 10 comes from the vectors the
   test generated, and each recall must be within 0.05 of prototype 5's 1.00; the test prints each
-  value and the server's pgvector version. A second recall test (#86) loads Versions, Summaries and
-  Communities of one Scope near the same subtopics, 1,500 texts of Versions and 1,000 rows of each
-  of the other two. It compares `Caller::search` by vector alone with the exact top 10 of all three
+  value and the server's pgvector version. A second recall test (#86) loads Versions and Summaries of
+one Scope near the same subtopics, 1,500 texts of Versions and 1,000 Summaries. It compares `Caller::search` by vector alone with the exact top 10 of both
   together, at the same two As-of instants. The recall of all three and the recall of each type's
   own rows among those top 10s must each reach the same threshold. The plan test loads 1,000 texts
   in one Scope and reads `pg_stat_xact_user_tables` before and after one search in the caller's
@@ -65,7 +63,7 @@ The full-text plan tests are described in [Full-text Search](full-text-search.md
   names embedded and no statistics, replacing one Sentence must read the full vectors, the search
   texts and the names only by key, and so must writing one Summary. One pool of 400 candidates, or
   the limit when that is larger, must cover Versions and Summaries together. No test asserts timing.
-  Erasing an Episode deletes the search texts of the Versions, Summaries and Communities it erases
+  Erasing an Episode deletes the search texts of the Versions and Summaries it erases
   or recomputes and the full vectors only they used, and keeps one a surviving Version shares.
   Erasing a Node deletes the full vectors of its Edges and its Summary in a Scope the caller cannot
   see, and keeps the one another Edge of that Scope shares.
@@ -77,8 +75,7 @@ The functions that use pgvector keep the search path `pg_catalog, <pgvector's sc
 `extensions`. A test that calls a pgvector function itself as the superuser looks the schema up in
 `pg_extension`.
 
-The recall and plan tests load thousands of Versions through `support::vectors::load`, and Summaries
-and Communities through `load_derived`. Both insert the rows as the superuser with
+The recall and plan tests load thousands of Versions through `support::vectors::load`, and Summaries through `load_summaries`. Both insert the rows as the superuser with
 `session_replication_role = replica`, because only that gives them a past Recorded time, and write
 their search texts through `support::vectors::index`. They then store every embedding through
 `gnomon.store_embedding` as the Scope's worker, so the vectors pass every check a caller's do. A

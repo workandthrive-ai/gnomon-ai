@@ -4,6 +4,8 @@ status: accepted
 
 # A Community's Summary is written from member Summaries and Sentences, and follows every change to them
 
+Communities are removed (#759), so what this ADR says of them is no longer in the code. Two rules for `maintain` still hold for Node Summaries: it ignores the minimum number of changes, and a second run with no new writes changes nothing. This ADR is deleted at the switch to the new Store core (#757).
+
 The Pipeline writes a Community's Summary with the main model from two inputs: the current Summary of each member Node in the Community's Scope, and the Sentences of the Edges between members whose Version is current in Recorded time and valid at the Community's `as_of_valid` instant. Its Citations are the union of the inputs' Citations. A member with no Summary adds none. A Community with no input that carries a Citation is not written, and the stored Community it would have replaced ends.
 
 A refresh regenerates a Community when its member set changed or an input did. One change is a member joining or leaving, or a member's Summary or a Sentence between members being added, replaced or dropped. The minimum number of changes (ADR-0014) applies to each Community on its own and is 1 unless a deployment raises it. A new Community is always written, and an ending one always ends (ADR-0022). `maintain` ignores the minimum for Summaries and Communities alike. It regenerates every stale Node Summary before it handles Communities, then regenerates every stale Community, so a Community is built from current member Summaries. A second run with no new writes changes nothing.

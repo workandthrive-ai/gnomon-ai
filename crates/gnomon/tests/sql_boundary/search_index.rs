@@ -106,11 +106,6 @@ const SEARCH_INDEX_TRIGGERS: &[(&str, &str, &str)] = &[
         "summary_index_search_text",
         "gnomon.index_changed_search_texts()",
     ),
-    (
-        "community",
-        "community_index_search_text",
-        "gnomon.index_changed_search_texts()",
-    ),
 ];
 
 #[tokio::test]

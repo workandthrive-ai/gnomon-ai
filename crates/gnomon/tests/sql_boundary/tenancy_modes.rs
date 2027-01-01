@@ -371,8 +371,8 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "Ada knows herself.",
     )
     .await;
-    // A Summary of the Node and a Community holding it, each citing the
-    // Episode (ADR-0014, `0003_reads_and_writes.sql`).
+    // A Summary of the Node, citing the Episode (ADR-0014,
+    // `0003_reads_and_writes.sql`).
     let count = single
         .erasure_count(None, &Scope::new("support"))
         .await
@@ -388,22 +388,6 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
                 citations: vec![gnomon::DerivedCitation::of(episode)],
             },
             count,
-            count,
-        )
-        .await
-        .unwrap();
-    single
-        .write_community(
-            None,
-            &gnomon::NewCommunity {
-                scope: Scope::new("support"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![node],
-                content: "Ada, on her own.".into(),
-                as_of_valid: "2024-04-01T00:00:00Z".parse().unwrap(),
-                citations: vec![gnomon::DerivedCitation::of(episode)],
-            },
             count,
         )
         .await
@@ -448,9 +432,6 @@ async fn after_the_switch_a_caller_of_the_former_default_tenant_sees_every_row_o
         "passage_embedding",
         "summary",
         "summary_citation",
-        "community",
-        "community_member",
-        "community_citation",
         "search_text",
         "search_token",
     ] {

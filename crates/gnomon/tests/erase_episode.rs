@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EndOfValidity, EpisodeId, MergeRule,
-    NewCommunity, NewEdge, NewEpisode, NewNode, NewSummary, Patch, Precision, Retraction, Scope,
-    StatementKind, ValidTime, WriteStatus,
+    NewEdge, NewEpisode, NewNode, NewSummary, Patch, Precision, Retraction, Scope, StatementKind,
+    ValidTime, WriteStatus,
 };
 use serde_json::{Value, json};
 use support::erasure::{
@@ -186,14 +186,13 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
             .await
             .unwrap();
     }
-    // Summaries and Communities the Pipeline would have written (ADR-0014,
-    // ADR-0015). a's first Summary cites E and its regeneration F alone, so a
-    // closed row cites E. A Community of a and c cites E and F, and one of d,
-    // which no Edge the Erasure erases joins, cites F alone. Every row that
-    // cites E goes, closed or open.
-    let summarize = |content: String, cites: Vec<EpisodeId>| NewSummary {
+    // Summaries the Pipeline would have written (ADR-0014, ADR-0015). a's
+    // first Summary cites E and its regeneration F alone, so a closed row
+    // cites E. c's current Summary cites E and F. Every row that cites E
+    // goes, closed or open.
+    let summarize = |node, content: String, cites: Vec<EpisodeId>| NewSummary {
         scope: Scope::new(SCOPE),
-        node: a,
+        node,
         content,
         as_of_valid: at(2024, 4, 1),
         citations: cites.into_iter().map(DerivedCitation::of).collect(),
@@ -201,35 +200,18 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     let e_summary = w
         .write_summary(
             &w.caller(),
-            &summarize(format!("{MARKER}: a's plan"), vec![e, f]),
+            &summarize(a, format!("{MARKER}: a's plan"), vec![e, f]),
         )
         .await
         .unwrap();
     let f_summary = w
-        .write_summary(&w.caller(), &summarize("a is on basic".into(), vec![f]))
+        .write_summary(&w.caller(), &summarize(a, "a is on basic".into(), vec![f]))
         .await
         .unwrap();
-    let community =
-        |members: Vec<gnomon::NodeId>, content: String, cites: Vec<EpisodeId>| NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members,
-            content,
-            as_of_valid: at(2024, 4, 1),
-            citations: cites.into_iter().map(DerivedCitation::of).collect(),
-        };
-    let e_community = w
-        .write_community(
+    let c_summary = w
+        .write_summary(
             &w.caller(),
-            &community(vec![a], format!("{MARKER}: a and Acme"), vec![f, e]),
-        )
-        .await
-        .unwrap();
-    let f_community = w
-        .write_community(
-            &w.caller(),
-            &community(vec![d], "d's group".into(), vec![f]),
+            &summarize(c, format!("{MARKER}: a and Acme"), vec![f, e]),
         )
         .await
         .unwrap();
@@ -269,9 +251,9 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     assert!(!recomputed.contains(&untouched_version.0));
 
     // E's words are in the token table: its Alias of a, which Node Kinds
-    // search, its Sentence, its Summary and its Community. So the check below
-    // finds any it leaves.
-    for (source, at_least) in [("version_id", 2), ("summary_id", 1), ("community_id", 1)] {
+    // search, its Sentence and its Summaries. So the check below finds any it
+    // leaves.
+    for (source, at_least) in [("version_id", 2), ("summary_id", 2)] {
         let marked: i64 = admin
             .query_typed(
                 &format!(
@@ -346,7 +328,6 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
     for expected in [
         "bound_statement",
         "citation",
-        "community_citation",
         "contribution",
         "episode_retraction",
         "passage",
@@ -369,29 +350,22 @@ async fn after_an_erasure_no_row_of_any_table_names_the_episode_or_holds_a_value
             .unwrap()
             .is_none()
     );
-    // The Summary and Community that cite E are gone with their members, and
-    // those that cite F alone stand.
-    for (table, id) in [("summary", e_summary.0), ("community", e_community.0)] {
+    // The Summaries that cite E are gone, and the one that cites F alone
+    // stands.
+    for id in [e_summary.0, c_summary.0] {
         assert!(
-            !w.exists(table, id).await,
-            "{table} {id} cites E and stands"
+            !w.exists("summary", id).await,
+            "summary {id} cites E and stands"
         );
     }
-    for (table, id) in [("summary", f_summary.0), ("community", f_community.0)] {
-        assert!(w.exists(table, id).await, "{table} {id} cites F alone");
-    }
-    let members: i64 = admin
-        .query_typed(
-            "select count(*) from gnomon.community_member where community_id = $1",
-            &[(&e_community.0, Type::UUID)],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert_eq!(members, 0, "the erased Community's members stand");
+    assert!(
+        w.exists("summary", f_summary.0).await,
+        "summary {} cites F alone",
+        f_summary.0
+    );
     // Their Search rows go with them, and those of the rows that cite F
     // alone stand.
-    for (gone, kept) in [(e_summary.0, f_summary.0), (e_community.0, f_community.0)] {
+    for (gone, kept) in [(e_summary.0, f_summary.0), (c_summary.0, f_summary.0)] {
         for (table, column) in [("search_text", "id"), ("search_token", "text_id")] {
             let count = |id: Uuid| {
                 let admin = &admin;
@@ -1410,8 +1384,7 @@ async fn an_erasure_keeps_a_node_whose_only_remaining_contribution_is_a_null() {
 }
 
 #[tokio::test]
-async fn an_erasure_erases_a_node_left_with_nothing_whatever_other_nodes_hold_but_not_one_a_community_holds()
- {
+async fn an_erasure_erases_a_node_left_with_nothing_whatever_other_nodes_hold() {
     let w = World::new().await;
     let f = w.episode(at(2024, 1, 1), None).await;
     let g = w.episode(at(2024, 1, 2), None).await;
@@ -1451,35 +1424,15 @@ async fn an_erasure_erases_a_node_left_with_nothing_whatever_other_nodes_hold_bu
         )
         .await
         .unwrap();
-    // Two accounts only E describes, one of them in a Community that cites F.
+    // An account only E describes.
     let a = w
         .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "pro" }))
         .await;
-    let member = w
-        .node("account", e, ValidTime::UNKNOWN, json!({ "plan": "gold" }))
-        .await;
-    w.write_community(
-        &w.caller(),
-        &NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members: vec![member],
-            content: "An account".into(),
-            as_of_valid: at(2024, 4, 1),
-            citations: vec![DerivedCitation::of(f)],
-        },
-    )
-    .await
-    .unwrap();
 
     let erasure = w.erase(e).await;
 
     assert_eq!(erasure.erased_nodes, vec![a]);
     assert!(!w.exists("node", a.0).await);
-    // The Community still names the member, so it stays as a bare identity.
-    assert!(w.exists("node", member.0).await);
-    assert_eq!(w.read(member, at(2024, 1, 1)).await, None);
 }
 
 #[tokio::test]

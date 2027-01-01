@@ -6,8 +6,7 @@ use tokio_postgres::types::Type;
 use super::Transaction;
 use super::columns::{ColumnSource, Columns, scalar_count};
 use crate::{
-    CommunityId, EdgeId, EpisodeId, Error, Gap, GapCursor, GapFailure, GapKey, GapPage, NodeId,
-    Scope, VersionId,
+    EdgeId, EpisodeId, Error, Gap, GapCursor, GapFailure, GapKey, GapPage, NodeId, Scope, VersionId,
 };
 
 /// Gaps.
@@ -164,7 +163,6 @@ fn key_parts(gap: &GapKey) -> (&'static str, Option<uuid::Uuid>, Option<&str>) {
         GapKey::Sentence(v) => ("sentence", Some(v.0), None),
         GapKey::Embedding(hash) => ("embedding", None, Some(hash.as_str())),
         GapKey::Summary(n) => ("summary", Some(n.0), None),
-        GapKey::Community(c) => ("community", Some(c.0), None),
     }
 }
 
@@ -198,9 +196,6 @@ fn gap<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<Gap, Error> {
         "summary" => Gap::Summary {
             node: NodeId(columns.get(1)?),
         },
-        "community" => Gap::Community {
-            community: CommunityId(columns.get(1)?),
-        },
         other => return Err(columns.unexpected(0, format!("no gap kind is named {other:?}"))),
     })
 }
@@ -211,7 +206,6 @@ fn gap_failure<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<GapFailure, 
         "sentence" => GapKey::Sentence(VersionId(columns.get(1)?)),
         "embedding" => GapKey::Embedding(columns.get(2)?),
         "summary" => GapKey::Summary(NodeId(columns.get(1)?)),
-        "community" => GapKey::Community(CommunityId(columns.get(1)?)),
         other => return Err(columns.unexpected(0, format!("no gap kind is named {other:?}"))),
     };
     Ok(GapFailure {
@@ -291,13 +285,6 @@ mod tests {
                 },
                 &[2, 3, 4][..],
             ),
-            (
-                "community",
-                Gap::Community {
-                    community: CommunityId(id(1)),
-                },
-                &[2, 3, 4][..],
-            ),
         ] {
             assert_eq!(decode(&row(kind)).unwrap(), expected, "{kind}");
             assert_refuses(&row(kind), "gnomon.list_gaps", &GAP, &[], unread, decode);
@@ -310,7 +297,6 @@ mod tests {
             ("sentence", GapKey::Sentence(VersionId(id(1))), 2),
             ("embedding", GapKey::Embedding("a hash".into()), 1),
             ("summary", GapKey::Summary(NodeId(id(1))), 2),
-            ("community", GapKey::Community(CommunityId(id(1))), 2),
         ] {
             assert_eq!(
                 decode_failure(&failure_row(kind)).unwrap(),

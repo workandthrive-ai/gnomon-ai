@@ -187,7 +187,7 @@ export abstract class Methods {
 
   /**
    * Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,
-   * missing embeddings, and missing or stale Node Summaries and Communities.
+   * missing embeddings, and missing or stale Node Summaries.
    */
   maintain(
     request: Operations['maintain']['request'],

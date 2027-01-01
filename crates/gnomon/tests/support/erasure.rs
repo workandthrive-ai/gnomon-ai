@@ -4,10 +4,10 @@
 //! until Erasure deletes from it.
 
 use gnomon::{
-    AsOf, Caller, CommunityId, EdgeId, EpisodeErasure, EpisodeId, Error, GraphErasure, KindOf,
-    NewCommunity, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeId, NodeVersion, Patch,
-    Scope, StageOutcome, StageRecord, StageUsage, StageWrite, Store, SummaryId, TenantId,
-    Transaction, ValidTime, VersionId,
+    AsOf, Caller, EdgeId, EpisodeErasure, EpisodeId, Error, GraphErasure, KindOf, NewEdge,
+    NewEpisode, NewKind, NewNode, NewSummary, NodeId, NodeVersion, Patch, Scope, StageOutcome,
+    StageRecord, StageUsage, StageWrite, Store, SummaryId, TenantId, Transaction, ValidTime,
+    VersionId,
 };
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -669,7 +669,7 @@ impl World {
     }
 
     /// The erasure count of `scope` as it stands, read past RLS: what a
-    /// write of a Community of it names.
+    /// write of a text of it names.
     pub async fn count_of(&self, scope: &Scope) -> i64 {
         self.db
             .admin()
@@ -704,27 +704,6 @@ impl World {
     ) -> Result<SummaryId, Error> {
         let (own, node) = self.summary_counts(summary).await;
         tx.write_summary(summary, own, node).await
-    }
-
-    /// Writes `community` as `caller` with the count as it stands, which
-    /// [`write_summary`](Self::write_summary) says when not to use.
-    pub async fn write_community(
-        &self,
-        caller: &Caller<'_>,
-        community: &NewCommunity,
-    ) -> Result<CommunityId, Error> {
-        let count = self.count_of(&community.scope).await;
-        caller.write_community(self.tenant, community, count).await
-    }
-
-    /// [`write_community`](Self::write_community) in the transaction `tx`.
-    pub async fn write_community_in(
-        &self,
-        tx: &mut Transaction,
-        community: &NewCommunity,
-    ) -> Result<CommunityId, Error> {
-        let count = self.count_of(&community.scope).await;
-        tx.write_community(community, count).await
     }
 
     pub async fn sentence_of(&self, version: VersionId) -> Option<String> {
@@ -1157,8 +1136,8 @@ async fn assert_search_texts_derived_anew(admin: &Client, residue: &Residue<'_>)
 
 /// Checks that the BM25 counts, read past RLS, are those the token rows give
 /// when counted again: each Scope's texts per word, and its texts and words,
-/// counted separately for each Tenant's Scope. The texts are Versions',
-/// Summaries' and Communities', and, counted apart, Passages. No committed
+/// counted separately for each Tenant's Scope. The texts are those of every
+/// source, and, counted apart, Passages. No committed
 /// transaction leaves a change to them behind.
 pub async fn assert_search_counts_match_the_token_rows(admin: &Client) {
     let left: i64 = admin

@@ -1,6 +1,6 @@
 # Tests for write checks no Store function can reach
 
-The merge check that every Version it opens is cited, and the `citation_check_insert` and `derived_check_insert` triggers, stay as a second line of defence. They get no tests of their own.
+The merge check that every Version it opens is cited, and the `citation_check_insert` and `summary_citation_check_insert` triggers, stay as a second line of defence. They get no tests of their own.
 
 ## Why this is out of scope
 

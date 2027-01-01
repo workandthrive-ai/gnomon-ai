@@ -138,8 +138,6 @@ pub const WRITERS: &[&str] = &[
     "gnomon.finish_stage(uuid,uuid,text,uuid,gnomon.stage_status,text,integer,interval)",
     "gnomon.add_stage_usage(uuid,uuid,text,text,integer,bigint,bigint,numeric)",
     "gnomon.write_summary(uuid,text,uuid,text,timestamp with time zone,uuid[],text[],text[],bigint,bigint)",
-    "gnomon.write_community(uuid,text,uuid[],uuid,uuid[],text,timestamp with time zone,uuid[],text[],text[],bigint)",
-    "gnomon.end_community(uuid,text,uuid)",
     "gnomon.store_embedding(uuid,text,text,real[])",
     "gnomon.store_passage_embedding(uuid,uuid,integer,real[])",
     "gnomon.store_sentence(uuid,uuid,text,bigint)",

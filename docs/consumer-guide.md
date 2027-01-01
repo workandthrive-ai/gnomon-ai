@@ -4,51 +4,46 @@ This guide helps you pick the way your application reaches gnomon and use it saf
 
 ## The interfaces
 
-gnomon is one Rust library with five ways in.
+gnomon is one Rust library with four ways in.
 
 | Interface | Runs | Who verifies the caller's token | What it exposes |
 |---|---|---|---|
 | Rust crate `gnomon` | in your process | your application | the whole Store API and the Pipeline API |
-| Python package `gnomon-ai` | in your process | your application | the Pipeline calls, with the Store calls beside them |
-| npm package `gnomon-ai` | in your process | your application | the same calls as the Python package |
-| HTTP API (`gnomon serve`) | in its own process | the server | the same calls as the bindings, one `POST /v1/<operation>` route each |
+| npm package `gnomon-ai` | in your process | your application | the Pipeline calls, with the Store calls beside them |
+| HTTP API (`gnomon serve`) | in its own process | the server | the same calls as the binding, one `POST /v1/<operation>` route each |
 | MCP (`gnomon serve` or `gnomon mcp`) | in its own process | the server | a subset of tools for a model: `context`, `search`, `get_as_of`, `traverse`, `citations`, `add_episode`, `retract_episode`, and `erase_episode` when `mcp.erasure` is on |
 
-The bindings and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
+The binding, which is the npm package, and the HTTP API share one list of operations, one set of request and response bodies, and one set of stable error codes, so a request that works on one works on the others.
 
-- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`. The bindings add [`run_due`](#running-the-queue-with-no-server), which is no operation.
+- The Pipeline calls are the entry point: `add_episode`, `maintain`, `context`, and, for the queue, `run_queue` and `count_due`. The binding adds [`run_due`](#running-the-queue-with-no-server), which is no operation.
 - The Store calls sit beside them: `get_as_of`, `traverse`, `search`, `citations`, `list_node_episodes`, `retract_episode`, the Erasure calls (`erase_episode`, `erase_node`, `erase_edge`, `erase_scope`), Kind registration (`register_kind`, `read_kind`), and `kind_schemas`, which gives one flattened JSON Schema per Kind for generating your own types.
 
-Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the bindings or HTTP, where your application sets them:
+Over MCP, `add_episode` records a Note: an Episode the agent chose to save. It is evidence, has Authority -1 and the Speaker `agent`, and is not a person's message. The tool takes none of `authority`, `speaker`, `evidence` and `from_person`, so a model cannot give its own words the rank of a person's. Record messages, documents and tool results over the binding or HTTP, where your application sets them:
 
 - `evidence: false` for an agent's reply. It is kept and read as background, and nothing is derived from it. With an embedder its one stage is `passage_embeddings`, which stores a vector for each of its Passages, by which `search` finds it. Without an embedder, the call returns `stages: []` with `complete: true`.
 - `from_person: true` for a person's own message.
 - `authority` to rank a document or a tool result you trust. What people say has 0 and a Note -1.
 
-Neither the bindings nor the HTTP API expose the Store's direct writes, such as `create_node`, `write_edge` or `correct_node`, or `set_merge_rule`. Every Node and Edge they write comes from an Episode through the Pipeline. A deployment that needs the direct writes or merge rules uses the Rust crate.
+Neither the binding nor the HTTP API exposes the Store's direct writes, such as `create_node`, `write_edge` or `correct_node`, or `set_merge_rule`. Every Node and Edge they write comes from an Episode through the Pipeline. A deployment that needs the direct writes or merge rules uses the Rust crate.
 
-Beyond the calls, the bindings and the server differ in what they trust and what they bound:
+Beyond the calls, the binding and the server differ in what they trust and what they bound:
 
 - A binding runs each call with the claims you give it and checks no token. The server verifies a bearer token against the issuers in its configuration before any call.
-- A binding's worker caller (`as_worker` in Python, `asWorker` in Node) needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token. A worker issuer lists its public keys in `public_keys`, each under a `kid`. To rotate a key, list the new one beside the old, mint with `--kid <new>`, and remove the old one once the last token it signed has expired, at most an hour later.
+- A binding's worker caller, from `asWorker`, needs no token. The server's queue routes, `run_queue` and `count_due`, accept only a worker token from a worker issuer (`gnomon token mint-worker`), and refuse a user token. A worker issuer lists its public keys in `public_keys`, each under a `kid`. To rotate a key, list the new one beside the old, mint with `--kid <new>`, and remove the old one once the last token it signed has expired, at most an hour later.
 - The server's MCP endpoint takes a token whose `aud` is its issuer's `mcp_audience`. MCP clients ask for a token for the URL in `mcp.resource`, so when it is set, the server refuses to start unless each user issuer's `mcp_audience` is that URL.
 - The server bounds its own work. A binding has none of these bounds, so your application sets its own limits.
-  - It can cap one Tenant's `add_episode` and `maintain` calls in flight, with `limits.tenant_calls`, which is unset by default. It refuses a call over the cap at once with 429, `rate_limited` and `Retry-After: 1`, as a tool error on MCP. The Python client raises `RateLimitedError`. Stages that an `add_episode` leaves for the worker are not counted, and a token with no Tenant counts in one bucket that all such tokens share.
+  - It can cap one Tenant's `add_episode` and `maintain` calls in flight, with `limits.tenant_calls`, which is unset by default. It refuses a call over the cap at once with 429, `rate_limited` and `Retry-After: 1`, as a tool error on MCP. Stages that an `add_episode` leaves for the worker are not counted, and a token with no Tenant counts in one bucket that all such tokens share.
   - It refuses a body over `server.max_body_bytes`.
   - It runs at most `server.max_model_calls` model calls at once, and shares them between Tenants. A free slot goes to the waiting Tenant that holds the fewest, and one Tenant holds at most `limits.tenant_model_calls`, by default half of the slots and at least one. A call waits for a slot and is never refused. The calls of a single-tenant deployment are one shared pool with no share of its own.
   - It runs at most `server.max_requests_in_flight` requests at once, 256 by default, and refuses one over the cap at once with 503, `unavailable` and `Retry-After: 1`.
   - It ends a call of an Operation with no bound of its own after `server.request_deadline_seconds`, 60 by default, with `unavailable`, and rolls back what the call had not committed.
 - A server that takes traffic from outside its host sits behind a TLS-terminating proxy that you run. The proxy owns TLS and the limits per client (README, Running the server).
 
-## The HTTP clients
+## The HTTP client
 
-Each client is generated from the server's OpenAPI document. Both release under gnomon's version number, so one version names one API.
+`gnomon-ai-client` on npm, in [`clients/typescript`](../clients/typescript/README.md), calls the HTTP API from TypeScript or JavaScript. Its methods have the names of the npm package's: `addEpisode`, `search`, `context`, `runQueue` and the rest. It is generated from the server's OpenAPI document and releases under gnomon's version number, so one version names one API.
 
 Upgrade the server before the client. The server refuses a request field it does not know, with `invalid_request`, and a patch release can add one. Within one minor version, a newer server takes an older client's requests.
-
-### TypeScript
-
-`gnomon-ai-client` on npm, in [`clients/typescript`](../clients/typescript/README.md), calls the HTTP API from TypeScript or JavaScript. Its methods have the names of the npm package's: `addEpisode`, `search`, `context`, `runQueue` and the rest.
 
 ```ts
 import { Client } from 'gnomon-ai-client'
@@ -58,42 +53,24 @@ const caller = client.asUser(accessToken)
 const found = await caller.context({ query: 'billing', max_tokens: 500 }, { signal: AbortSignal.timeout(3000) })
 ```
 
-### Python
-
-`gnomon-ai-client` on PyPI, imported as `gnomon_client` and kept in [`clients/python`](../clients/python/README.md), calls the HTTP API from Python 3.12 or later. Its methods have the names and arguments of the `gnomon` package's, each with a `_sync` twin.
-
-```python
-import asyncio
-
-from gnomon_client import Client
-
-client = Client("https://gnomon.internal.example")  # once, at module scope
-
-
-async def billing(access_token: str) -> str:
-    async with asyncio.timeout(3):
-        found = await client.as_user(access_token).context("billing", max_tokens=500)
-    return found["text"]
-```
-
 ## Where each interface runs
 
-The bindings are native modules. They load where the host runs a normal Python or Node process on a platform the packages are built for:
+The binding is a native module. It loads where the host runs a normal Node process on a platform the package is built for:
 
 - Linux on x86_64 and arm64, with glibc 2.28 or later (manylinux_2_28) or with musl (musllinux_1_2, such as Alpine)
 - macOS 11 or later on Apple silicon (arm64), for local development. The server binary is Linux only
 
-The Python package needs Python 3.12 or later. The npm package needs Node 24 or later.
+The npm package needs Node 24 or later.
 
 | Host | Use |
 |---|---|
-| AWS Lambda (Python 3.12 or later, Node 24 or later) | a binding. The release smoke tests run the Linux packages inside Amazon Linux 2023, which these runtimes use |
-| Google Cloud Run and Cloud Run functions | a binding, or the server as a container |
-| Vercel Functions (Node, or Python 3.12 or later) | a binding is expected to work. Vercel does not document its function libc or say that native modules load, and no test has run there yet |
-| A container, VM or long-running process | a binding, or the server |
+| AWS Lambda (Node 24 or later) | the binding. The release smoke tests run the Linux packages inside Amazon Linux 2023, which this runtime uses |
+| Google Cloud Run and Cloud Run functions | the binding, or the server as a container |
+| Vercel Functions (Node) | the binding is expected to work. Vercel does not document its function libc or say that native modules load, and no test has run there yet |
+| A container, VM or long-running process | the binding, or the server |
 | Cloudflare Workers | the server |
 | Supabase Edge Functions | the server |
-| A browser, or any language other than Rust, Python and Node | the server |
+| A browser, or any language other than Rust and Node | the server |
 | An MCP client, such as an agent host | the server's MCP endpoint, or `gnomon mcp` over stdio |
 
 Cloudflare Workers run in V8 isolates, and Supabase Edge Functions run TypeScript on Deno. Neither documents loading a native Node module, so both are expected to need the server. That claim is unconfirmed: no primary source we have read says either host refuses a native module, and nobody has tried gnomon's package on them. Treat it as a reason to plan for the server there, and test before you rely on either answer.
@@ -102,7 +79,7 @@ Cloudflare Workers run in V8 isolates, and Supabase Edge Functions run TypeScrip
 
 Every call runs as a caller under Postgres row-level security. The database reads the caller's claims from `request.jwt.claims`, which gnomon sets for each call. The Store does not verify those claims. It trusts whatever it is given.
 
-- With a binding, your application verifies the user's token first, and then passes the verified claims to `as_user` (`asUser` in Node). Never pass claims you have not verified, such as claims decoded from a token without checking its signature, or claims a client sent in a request body.
+- With the binding, your application verifies the user's token first, and then passes the verified claims to `asUser`. Never pass claims you have not verified, such as claims decoded from a token without checking its signature, or claims a client sent in a request body.
 - With the server, the server verifies each token itself and passes the claims it verified to the Store. Your application sends the token as `Authorization: Bearer <token>`.
 
 Pass all the verified claims unchanged. Do not pick out fields or rename them. The database functions decide what a caller may reach, and the reference versions read three claims:
@@ -125,7 +102,7 @@ A standard Supabase token holds no gnomon Tenant or Scopes. Its `app_metadata` h
 
 ### The Tenant argument
 
-Every call takes an optional `tenant`. On every interface, a call that leaves it out runs in the caller's own Tenant: the HTTP API and the MCP tools read it from the token at the issuer's `tenant_claim`, and the bindings read it from the claims at `app_metadata.tenant_id`. When the claims carry no Tenant either, the call runs in the default Tenant in single-tenant mode and fails with `tenant_required` in multi-tenant mode. A Tenant the claims do not carry fails with `tenant_mismatch`.
+Every call takes an optional `tenant`. On every interface, a call that leaves it out runs in the caller's own Tenant: the HTTP API and the MCP tools read it from the token at the issuer's `tenant_claim`, and the binding reads it from the claims at `app_metadata.tenant_id`. When the claims carry no Tenant either, the call runs in the default Tenant in single-tenant mode and fails with `tenant_required` in multi-tenant mode. A Tenant the claims do not carry fails with `tenant_mismatch`.
 
 ### Supabase Auth in a Node function
 
@@ -153,36 +130,11 @@ async function handle(request) {
 }
 ```
 
-### Any issuer in Python
-
-Verify the token with a JWT library against the issuer's keys, then pass the claims on. With PyJWT and Supabase Auth's keys:
-
-```python
-import os
-
-import gnomon
-import jwt
-
-ISSUER = os.environ["SUPABASE_URL"] + "/auth/v1"
-keys = jwt.PyJWKClient(ISSUER + "/.well-known/jwks.json")
-client = gnomon.Client("gnomon.toml")  # once, at module scope
-
-
-async def handle(token: str, query: str) -> str:
-    key = keys.get_signing_key_from_jwt(token)
-    claims = jwt.decode(
-        token, key.key, algorithms=["ES256", "RS256"], audience="authenticated", issuer=ISSUER
-    )
-    caller = client.as_user(claims)  # all of them, unchanged
-    result = await caller.context(query, tenant=claims["app_metadata"].get("tenant_id"))
-    return result["text"]
-```
-
 ## Who recorded an Episode
 
-gnomon records `recorded_by` on each Episode: the caller's `sub` when the Episode is stored. Each edit a person makes is a new Episode, recorded by them, so every Version, Summary and Community leads through its Citations to the people who stated it. gnomon keeps no other record of who made a write, so log what else you need in your application.
+gnomon records `recorded_by` on each Episode: the caller's `sub` when the Episode is stored. Each edit a person makes is a new Episode, recorded by them, so every Version and Summary leads through its Citations to the people who stated it. gnomon keeps no other record of who made a write, so log what else you need in your application.
 
-A background job that works for a person, such as an import of their upload, should record that person. It passes their user ID to the worker caller, and the Episodes it records name them: `as_worker(tenant, scope, user=user)` in Python, `asWorker(tenant, scope, user)` in Node, and `Store::as_worker(tenant, scope, Some(user))` with the Rust crate. Without a user, `recorded_by` is null. The README's section on [claims](../README.md#claims-scopes-and-who-recorded-an-episode) has the details.
+A background job that works for a person, such as an import of their upload, should record that person. It passes their user ID to the worker caller, and the Episodes it records name them: `asWorker(tenant, scope, user)` in Node, and `Store::as_worker(tenant, scope, Some(user))` with the Rust crate. Without a user, `recorded_by` is null. The README's section on [claims](../README.md#claims-scopes-and-who-recorded-an-episode) has the details.
 
 ## Grants for Erasure and Kind registration
 
@@ -196,12 +148,9 @@ While `erase_scope` runs, every write to that Scope waits. A write that waited t
 
 ## Cancellation and deadlines
 
-Python and Node differ in what happens to a call you stop waiting for.
+A Promise cannot be cancelled. Dropping a call of the binding, or racing it against a timer, does not stop the Rust work, which runs to its end whatever holds the Promise. Use the deadlines below instead.
 
-- Python: cancelling the task that awaits a call, for example with `asyncio.timeout`, drops the Rust work. The `_sync` forms cannot be cancelled: they run to their end.
-- Node: a Promise cannot be cancelled. Dropping it, or racing it against a timer, does not stop the Rust work, which runs to its end whatever holds the Promise. Use the deadlines below instead.
-
-Each long call has a deadline of its own, and these hold whatever the language does:
+Each long call has a deadline of its own:
 
 - `run_queue` stops claiming stages at its `deadline_ms`. `deadline_ms` defaults to 25000 and may be at most 120000. See the next section for a stage still running then.
 - `maintain` ends with `unavailable` at its `deadline_ms`, which has the same default and limit.
@@ -217,16 +166,11 @@ Each long call has a deadline of its own, and these hold whatever the language d
 
 The server ends every other call, the reads, `search`, `context`, Kind registration, `retract_episode` and `count_due` among them, after `server.request_deadline_seconds` (60 by default). The caller gets `unavailable` and can call again, and what the call had not committed is rolled back. A commit already in flight when the deadline falls may still land, so check before you repeat a write that is not safe to repeat. Each Operation's entry in `gnomon::api::REGISTRY` names its deadline class, and the list above is the one that holds today. The server applies no such deadline to `maintain`, `run_queue`, `add_episode` or the four Erasures.
 
-A waiting `add_episode` has no deadline of its own beyond its stages. To bound it, pass `wait=False` (`wait: false` in Node) with a `deadline_ms`, and run the stages from the queue.
+A waiting `add_episode` has no deadline of its own beyond its stages. To bound it, pass `wait: false` with a `deadline_ms`, and run the stages from the queue.
 
 ### A deadline on context, search and add_episode
 
 In a binding, `context`, `search` and an `add_episode` that does not wait take an optional `deadline_ms`, so that a slow database cannot hold an agent's turn. It is at least 1 and is cut to 120000. Left out, the call has no deadline of its own. It is an option of the binding and no field of the request, so the HTTP API and MCP do not take it.
-
-```python
-async def recall(caller):
-    return await caller.context("billing", deadline_ms=3000)
-```
 
 ```js
 const found = await caller.context({ query: 'billing' }, { deadline_ms: 3000 })
@@ -250,7 +194,7 @@ A stage that fails in a way that can pass with time, such as a network error, a 
 
 The retry limit ends a stage once it has had 34 attempts and was queued 24 hours ago or longer. An `add_episode` that waits, repeated with the same `episode_id`, takes attempts without a wait between them, so it can use up the 34 early. The stage is then still retried until the 24 hours have passed, and a retry set before then runs even when it falls due later. A stage whose worker stops on every attempt, for example because the process runs out of memory, reaches the limit too. The claim after that marks it failed, with `stage.abandoned` as its error code, and goes on to the next one. No attempt ran, so the `failed` count of `run_queue` does not include it. The Episode's stage record shows it.
 
-The bindings start no worker, timer or connection keepalive of their own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_due` on the client from a scheduled function or job ([below](#running-the-queue-with-no-server)), or run the server's worker. `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
+The binding starts no worker, timer or connection keepalive of its own. Everything happens inside a call you make, because a serverless host may freeze the process as soon as a response returns. So if you pass `wait: false`, run the queue yourself: call `run_due` on the client from a scheduled function or job ([below](#running-the-queue-with-no-server)), or run the server's worker. `count_due` says how many stages and Maintain runs a worker could take now. An Episode that the order holds back is not counted, so zero does not mean that every queued Episode is done.
 
 The server's worker needs no list of Scopes. It finds the Tenant and Scope pairs with due work and runs each as a worker of that pair alone. It runs `server.worker.concurrent_stages` stages at once, 4 by default, and hands each free place to the Tenants in turn, and within a Tenant to its Scopes in turn, so a busy Tenant does not hold back another. It looks for new pairs at most once a second. `server.worker.tenant` and `server.worker.scopes` restrict it, each on its own:
 
@@ -265,7 +209,7 @@ An earlier release's worker claimed nothing without `scopes`. To keep a process 
 
 ### Running the queue with no server
 
-An application with no server needs no list of its Scopes. `client.run_due()` in Python, or `client.runDue()` in Node, finds the Tenant and Scope pairs with due work and runs their stages and `maintain` requests one at a time, in the same turns as the server's worker. It acts on each pair as a worker of that pair alone. It is a call on the client, not on a caller, and neither the HTTP API nor MCP offers it. The database login it uses can find work in every Tenant, so call it from a job of your own and not on behalf of a user.
+An application with no server needs no list of its Scopes. `client.runDue()` finds the Tenant and Scope pairs with due work and runs their stages and `maintain` requests one at a time, in the same turns as the server's worker. It acts on each pair as a worker of that pair alone. It is a call on the client, not on a caller, and neither the HTTP API nor MCP offers it. The database login it uses can find work in every Tenant, so call it from a job of your own and not on behalf of a user.
 
 One call ends when no pair is left, after `max_stages` stages and `maintain` runs (100 by default, at most 1000), or once `deadline_ms` passes (25000 by default, at most 120000). `tenant` restricts it to one Tenant. It returns what it ran, and `stopped` says which of the three ended it. `work_left` is true when a pair still has due work, when the call gave up on a stage at its deadline, when `errors` is not 0, or when the call could not find out, as when its deadline passed. Call again then, or on your next schedule. A stage waiting for a retry is not due and does not count. The call reads the pairs once, when it starts. `errors` counts the pairs whose claim or stage ended in an error: each is logged, and the other pairs still run.
 
@@ -309,7 +253,7 @@ A client opens no connection when you create it. Create one per process, at modu
 - `statement_timeout` defaults to 30 seconds. A statement that runs longer is cancelled.
 - `idle_in_transaction_timeout` defaults to 60 seconds. A transaction that sits idle for longer between two statements has its session ended.
 - `connection_check_interval` defaults to 5 seconds. While a statement runs, the database server checks this often that the client is still connected, so a statement that a cancelled call left behind ends, and releases its locks.
-- `long_statement_timeout` defaults to 0, which is no limit. The four Erasure calls (`erase_episode`, `erase_node`, `erase_edge` and `erase_scope`) run under it in place of `statement_timeout`, because a large Erasure takes many seconds. Set it to bound them, to well over the time your largest Erasure takes. A statement that reaches it fails as one that reaches `statement_timeout` does. `maintain` runs under `statement_timeout`. On a Scope of 50,000 Nodes and 50,000 Edges its longest statement took 0.78 seconds, the read the Community detector starts from, and it grows with the Scope. For a Scope hundreds of times larger, raise `statement_timeout`, or set it to 0, in the process that runs `maintain`. The statement timeout does not bound a `maintain` run: that Scope took 674 seconds the first time and 277 the second, in thousands of statements, none over one second. Its `deadline_ms` bounds a call instead, as [above](#cancellation-and-deadlines), and `Pipeline::maintain` called from Rust has none, so run it under a timeout of your own. The README's database section gives the measurement.
+- `long_statement_timeout` defaults to 0, which is no limit. The four Erasure calls (`erase_episode`, `erase_node`, `erase_edge` and `erase_scope`) run under it in place of `statement_timeout`, because a large Erasure takes many seconds. Set it to bound them, to well over the time your largest Erasure takes. A statement that reaches it fails as one that reaches `statement_timeout` does. `maintain` runs under `statement_timeout`. On a Scope of 50,000 Nodes and 50,000 Edges its longest statement took 0.78 seconds and the longest of the reads `maintain` still makes 0.39, and they grow with the Scope. For a Scope hundreds of times larger, raise `statement_timeout`, or set it to 0, in the process that runs `maintain`. The statement timeout does not bound a `maintain` run: that Scope took 674 seconds the first time and 277 the second, measured while `maintain` also built Communities, in thousands of statements, none over one second. Its `deadline_ms` bounds a call instead, as [above](#cancellation-and-deadlines), and `Pipeline::maintain` called from Rust has none, so run it under a timeout of your own. The README's database section gives the measurement.
 
 The last four are limits the database enforces. The Store sets the first three in every transaction it opens, and the fourth in the calls that use it, so they hold behind a transaction-mode pooler, and they take precedence over the login role's `statement_timeout`, `idle_in_transaction_session_timeout` and `client_connection_check_interval`. To change one, change it here, not on the role. 0 sets nothing for the first three, so the role's own setting applies. For `long_statement_timeout`, 0 is no limit, and it also overrides a `statement_timeout` on the role. PostgreSQL counts a limit up to about 24.8 days, and a longer value is set as that. The statement timeout does not cover the work the database does at COMMIT, such as gnomon's deferred checks.
 
@@ -341,7 +285,7 @@ A binding may replace the chat model, the embedder and the reranker with an asyn
 
 ### The query's embedding
 
-With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries, Communities and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, or its reply is not one vector of the Store's embedding dimension, finite and not all zeros, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
+With an embedder, `search` embeds the `text` when the request has no `embedding`, so Versions, Summaries and Episodes all match by vector. The response says `embedded: true`. When the embedder fails, or its reply is not one vector of the Store's embedding dimension, finite and not all zeros, the call searches by text alone and says `embedded: false`. It does not retry. It makes no embedder call for a text that is empty or only white space, or for a `weights.vector` of 0.
 
 A call with no [deadline](#a-deadline-on-context-search-and-add_episode) waits for the embedder's one attempt, which a built-in embedder ends after `[models] request_timeout_seconds`, 120 by default. Over HTTP and MCP the server's `server.request_deadline_seconds`, 60 by default, ends the whole call before that, with `unavailable` and no search by text. A `deadline_ms` covers the embedder call too, and does not fall back to text when it passes: the call fails with `unavailable`. So set the embedder's own timeout below what a turn can wait if a slow embedder should not cost the whole `search`.
 
@@ -367,7 +311,7 @@ What Retract Episode changes:
 
 - It records an Episode Retraction. From then on none of the Episode's values count, whether or not they were winning, so the current Versions read as an Erasure of the Episode would leave them, and keep doing so at every later write: a Version only the Episode supported stops being current, one another Episode also supports is replaced by one with only that Episode's values, and a value of the Episode's that another Episode outranked does not come back when that Episode goes. As-of reads at a later known-at instant, Search and Context no longer return the Episode's values.
 - The Episode's own Corrections, Ends of validity and Retractions stop counting.
-- Summaries and Communities that cite the Episode stay until the Pipeline regenerates them. A Summary that cites it is regenerated at the next refresh whatever the minimum, and no Summary or Community written after the Episode Retraction cites it.
+- Summaries that cite the Episode stay until the Pipeline regenerates them. A Summary that cites it is regenerated at the next refresh whatever the minimum, and no Summary written after the Episode Retraction cites it.
 - It deletes nothing. The Episode, its Contributions and its Citations stay, and an As-of read at a known-at instant before the Episode Retraction still returns the retracted Versions.
 
 What Retract Episode leaves current:
@@ -377,15 +321,15 @@ What Retract Episode leaves current:
 
 ## Errors
 
-Every failed call carries one of the stable error codes, such as `forbidden`, `tenant_mismatch` or `unavailable`. The Python package raises a subclass of `gnomon.GnomonError` for each code (`gnomon.BY_CODE` maps a code to its class). The npm package throws a `GnomonError` whose `code` is the code. The HTTP API returns RFC 9457 problem details with the same `code`.
+Every failed call carries one of the stable error codes, such as `forbidden`, `tenant_mismatch` or `unavailable`. The npm package throws a `GnomonError` whose `code` is the code. The HTTP API returns RFC 9457 problem details with the same `code`.
 
 The message of an error is its public detail, which is safe to show to your own users. `database`, `invalid_connection`, `forbidden` and `conflict` get a fixed text, because the full text can name a host, a table or a value (ADR-0030). Every other code keeps its own text.
 
-In Python and Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users. [Observing gnomon](#observing-gnomon) covers what to log and count.
+In Node the full text is on the error's `private_detail`. Log it on purpose, and do not show it to your own users. [Observing gnomon](#observing-gnomon) covers what to log and count.
 
 A call that reaches the statement timeout, the long statement timeout or the idle timeout ([Connections and the pool](#connections-and-the-pool)) fails with `database`, and the transaction that reached it saves nothing. `private_detail` says which limit it was, and a Rust caller gets `Error::Timeout`, which names it. With `idle_in_transaction_timeout` at 0, a session that the login role's own idle timeout ends usually fails with `unavailable` instead, as a lost connection does.
 
-Only the server's Surfaces raise the codes `unauthenticated` and `rate_limited`, so an in-process client never sees them. The Python package keeps `UnauthenticatedError` and `RateLimitedError` so that every code has a class.
+Only the server's Surfaces raise the codes `unauthenticated` and `rate_limited`, so an in-process client never sees them.
 
 A call that conflicts with a concurrent transaction fails with `conflict` (HTTP 409). The Store runs a single call again, up to 8 times, before it returns `conflict`, so a call that returns it has lost each time. Run the call again. An Erasure and a write, or two writes, that share a stored text can deadlock on its full vector and cause this, and PostgreSQL rolls one back in full (ADR-0007, #131). Two Erasures do not, because one waits for the other at the erasure count of the text's Scope (ADR-0054). By reading, no erased value is left. A Rust caller that holds a Store transaction gets `conflict` from the transaction and must run the whole transaction again. A caller of raw SQL gets the deadlock error, SQLSTATE 40P01, and must do the same.
 
@@ -543,44 +487,40 @@ service:
 
 ### In your own process
 
-The Python and Node packages set up no tracing subscriber, so gnomon's events and spans go nowhere in them, the [Erasure events](#erasure-events) among them. Take what you need from each call's result, and time calls yourself. Log the result of each Erasure with who ran it.
+The npm package sets up no tracing subscriber, so gnomon's events and spans go nowhere in it, the [Erasure events](#erasure-events) among them. Take what you need from each call's result, and time calls yourself. Log the result of each Erasure with who ran it.
 
 - **Errors.** An exception carries its `code`, which is safe to count. Its full text is on `private_detail` ([Errors](#errors)). Log that on purpose, knowing that it can name a host, a table or a value and that your log is outside Erasure.
 - **Usage.** `maintain` returns `usage`, by model, and lists the codes of what failed in `failures` and `failed_permanently`. `add_episode` returns each stage's `status` with no Usage or error code, and `context` returns no Usage.
-- **Stage records.** They hold the Usage of each stage and the code of its latest failure. Python and Node have no call that reads them. Query `gnomon.read_stage_records(tenant, episode)` and `gnomon.read_stage_usage(tenant, episode)` in SQL, as the caller's role with its claims.
+- **Stage records.** They hold the Usage of each stage and the code of its latest failure. The npm package has no call that reads them. Query `gnomon.read_stage_records(tenant, episode)` and `gnomon.read_stage_usage(tenant, episode)` in SQL, as the caller's role with its claims.
 - **The queue.** `run_queue` returns how many stages succeeded, were retried and failed, and `count_due` how much work a worker could take now.
 
-```python
-import logging
-import time
+```js
+const gnomon = require('gnomon-ai')
 
-import gnomon
-
-log = logging.getLogger("memory")
-
-
-async def repair(caller: gnomon.Caller, scope: str):
-    start = time.monotonic()
-    outcome = "interrupted"  # what stays if the task is cancelled
-    try:
-        report = await caller.maintain(scope)
-        outcome = "ok"
-    except gnomon.GnomonError as error:
-        outcome = error.code
-        log.warning("maintain failed: %s: %s", error.code, error.private_detail)
-        raise
-    finally:
-        log.info("maintain outcome=%s seconds=%.3f", outcome, time.monotonic() - start)
-    for used in report["usage"]:
-        log.info(
-            "usage model=%s calls=%d input_tokens=%d output_tokens=%d cost_usd=%s",
-            used["model"],
-            used["calls"],
-            used["input_tokens"],
-            used["output_tokens"],
-            used["cost_usd"],
-        )
+async function repair(caller, scope) {
+  const start = performance.now()
+  let outcome = 'failed'
+  try {
+    const report = await caller.maintain({ scope })
+    outcome = 'ok'
+    for (const used of report.usage) {
+      console.log(
+        `usage model=${used.model} calls=${used.calls} input_tokens=${used.input_tokens}` +
+          ` output_tokens=${used.output_tokens} cost_usd=${used.cost_usd}`,
+      )
+    }
     return report
+  } catch (error) {
+    if (error instanceof gnomon.GnomonError) {
+      outcome = error.code
+      console.warn(`maintain failed: ${error.code}: ${error.private_detail}`)
+    }
+    throw error
+  } finally {
+    const seconds = (performance.now() - start) / 1000
+    console.log(`maintain outcome=${outcome} seconds=${seconds.toFixed(3)}`)
+  }
+}
 ```
 
 A Rust application installs its own subscriber, which receives gnomon's events and the span of each Operation call, with the target `gnomon::operation`, the fields [above](#logs-and-traces-from-the-server) and `surface` as `rust`. It receives the span of each model attempt too, with the target `gnomon::model_call`, the name `chat`, `embeddings` or `rerank`, and the fields above, and the [spans beneath an Operation](#spans-beneath-an-operation), with the targets `gnomon::store` and `gnomon::pipeline`. Its own calls of the Store and the Pipeline have those spans with no Operation span above them. `Caller::stage_records` reads the stage records with their Usage. The server's rule for libraries is not applied for you, so your filter decides what their events reach: `gnomon::telemetry::is_gnomons` tells gnomon's own apart.

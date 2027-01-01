@@ -139,7 +139,7 @@ export declare class Caller {
   addEpisode(request: Req<'add_episode'>, options?: CallOptions): Res<'add_episode'>
   /**
    * Repairs a Scope (`{ scope, valid_at? }`): fills the Sentences,
-   * embeddings, Node summaries and Communities that are missing or stale.
+   * embeddings and Node summaries that are missing or stale.
    */
   maintain(request: Req<'maintain'>): Res<'maintain'>
   /**
@@ -230,7 +230,7 @@ export declare function errorCodes(): string[]
 /** The core's operations, in the documented order, from the native addon. */
 export declare function operations(): string[]
 
-/** The release, which the npm packages, the wheel, the server and the Rust crate share. */
+/** The release, which the npm packages, the server and the Rust crate share. */
 export declare const version: string
 
 /**

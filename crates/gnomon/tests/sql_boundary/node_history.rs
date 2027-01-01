@@ -18,15 +18,7 @@ use uuid::Uuid;
 async fn history_rows(db: &TestDb) -> Vec<String> {
     let admin = db.admin().await;
     let mut rows = Vec::new();
-    for table in [
-        "version",
-        "citation",
-        "summary",
-        "summary_citation",
-        "community",
-        "community_member",
-        "community_citation",
-    ] {
+    for table in ["version", "citation", "summary", "summary_citation"] {
         rows.extend(
             admin
                 .query_typed(
@@ -442,22 +434,6 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
         )
         .await
         .unwrap();
-    let gnomon::CommunityId(community) = caller
-        .write_community(
-            TenantId(n.w.t1),
-            &gnomon::NewCommunity {
-                scope: Scope::new("support"),
-                replaces: vec![],
-                inherits: None,
-                members: vec![gnomon::NodeId(n.n1)],
-                content: "a Community".into(),
-                as_of_valid: "2024-06-01T00:00:00Z".parse().unwrap(),
-                citations: cites,
-            },
-            0,
-        )
-        .await
-        .unwrap();
     let before = history_rows(&n.w.db).await;
     let claims = claims(n.w.t1, &["support"]);
 
@@ -474,15 +450,6 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
         (
             "delete from gnomon.summary_citation where summary_id = $1",
             summary,
-        ),
-        ("delete from gnomon.community where id = $1", community),
-        (
-            "delete from gnomon.community_member where community_id = $1",
-            community,
-        ),
-        (
-            "delete from gnomon.community_citation where community_id = $1",
-            community,
         ),
         (
             "update gnomon.version set recorded_to = 'infinity' where id = $1",
@@ -524,8 +491,8 @@ async fn as_the_writer_role_deleting_or_rewriting_committed_history_changes_noth
             summary,
         ),
         (
-            "update gnomon.community set recorded_to = now() + interval '1 day' where id = $1",
-            community,
+            "update gnomon.summary set recorded_to = now() + interval '1 day' where id = $1",
+            summary,
         ),
         (
             "update gnomon.contribution set value = '\"forged\"' where node_id = $1",

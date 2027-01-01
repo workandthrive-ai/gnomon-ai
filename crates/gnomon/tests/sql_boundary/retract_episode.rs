@@ -196,15 +196,6 @@ async fn no_transaction_both_writes_a_row_naming_an_episode_and_retracts_it() {
                    array['{episode}']::uuid[], null, null, 0, 0)"
             ),
         ),
-        (
-            "community_citation",
-            episode,
-            format!(
-                "select gnomon.write_community('{t}', 'support', '{{}}', null,
-                   array['{node}']::uuid[], 'a Community', now(),
-                   array['{episode}']::uuid[], null, null, 0)"
-            ),
-        ),
     ];
     let retract = |e: Uuid| format!("select gnomon.retract_episode('{t}', '{e}')");
 
@@ -304,18 +295,15 @@ async fn restored_marks_that_match_the_retracting_transaction_do_not_refuse_it()
     let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
     tx.batch_execute(&format!(
         "select gnomon.write_summary('{t}', 'support', '{node}', 'a Summary', now(),
-           array['{episode}']::uuid[], null, null, 0, 0);
-         select gnomon.write_community('{t}', 'support', '{{}}', null,
-           array['{node}']::uuid[], 'a Community', now(),
-           array['{episode}']::uuid[], null, null, 0);"
+           array['{episode}']::uuid[], null, null, 0, 0)"
     ))
     .await
     .unwrap();
     tx.commit().await.unwrap();
 
-    // A Node for the Summary and the Community the retracting transaction
-    // writes, which cite another Episode. Its own parents must not lend their
-    // start time to the older Citations.
+    // A Node for the Summary the retracting transaction writes, which cites
+    // another Episode. Its own parent must not lend its start time to the
+    // older Citations.
     let mut client = n.w.db.login().await;
     let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
     let other = record_episode(&tx, t, "2030-01-01").await;
@@ -332,7 +320,7 @@ async fn restored_marks_that_match_the_retracting_transaction_do_not_refuse_it()
     let mut client = n.w.db.login().await;
     let tx = as_caller(&mut client, USER, &claims(t, &["support"])).await;
     let me = own_xid(&tx).await;
-    let marks: String = ["citation", "summary_citation", "community_citation"]
+    let marks: String = ["citation", "summary_citation"]
         .map(|table| {
             format!(
                 "update gnomon.{table} set written_in = '{me}'::xid8
@@ -343,10 +331,7 @@ async fn restored_marks_that_match_the_retracting_transaction_do_not_refuse_it()
     restore_marks(&n.w.db, &marks).await;
     tx.batch_execute(&format!(
         "select gnomon.write_summary('{t}', 'support', '{second}', 'a Summary', now(),
-           array['{other}']::uuid[], null, null, 0, 0);
-         select gnomon.write_community('{t}', 'support', '{{}}', null,
-           array['{second}']::uuid[], 'a Community', now(),
-           array['{other}']::uuid[], null, null, 0);"
+           array['{other}']::uuid[], null, null, 0, 0)"
     ))
     .await
     .unwrap();

@@ -11,7 +11,7 @@
   `Error::Forbidden` (`insufficient_privilege`) and a message that the Scope is read-only, a Scope
   the caller may read and not write: recording an Episode, creating and writing Nodes and Edges,
   Corrections, bound statements, Ends of validity, Retractions, Retract Episode, stage records and
-  claims, Summaries, Communities, embeddings of each kind of text, Sentences and the four Erasures.
+  claims, Summaries, embeddings of each kind of text, Sentences and the four Erasures.
   Nothing in that Scope changes, and a claim that names no Episode claims none of its records. An
   Edge and a Summary in a writable Scope about a Node in the read-only one succeed. Erasing a Node
   of a writable Scope removes an Edge and a Summary of it in the read-only Scope. A deployment whose

@@ -336,7 +336,6 @@ async fn each_call_goes_to_its_role_unless_the_configuration_names_another() {
         (Call::ContradictionLabelling, Main),
         (Call::Sentence, Small),
         (Call::NodeSummary, Small),
-        (Call::CommunitySummary, Main),
     ];
     for (call, role) in calls {
         let other = if role == Main { Small } else { Main };

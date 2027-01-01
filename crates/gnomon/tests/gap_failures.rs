@@ -7,10 +7,7 @@
 
 mod support;
 
-use gnomon::{
-    CommunityId, DerivedCitation, Gap, GapKey, NewCommunity, NewSummary, NodeId, Scope, ValidTime,
-    VersionId,
-};
+use gnomon::{DerivedCitation, Gap, GapKey, NewSummary, NodeId, Scope, ValidTime, VersionId};
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
 use support::vectors::{Rng, text_hash};
@@ -326,27 +323,6 @@ async fn a_record_of_a_text_in_another_scope_leaves_the_same_text_listed() {
 }
 
 #[tokio::test]
-async fn a_community_gap_is_skipped_for_its_own_record_alone() {
-    // Two generations of a Community, the second drawn on an Episode an
-    // Erasure removes, so the first, closed, lost its replacement.
-    let w = World::new().await;
-    let f = fixture(&w).await;
-    let e = w.episode(at(2024, 2, 1), None).await;
-    let caller = w.caller();
-    let first = community_of(&caller, &w, SCOPE, vec![], vec![f.node], f.edge_episode).await;
-    community_of(&caller, &w, SCOPE, vec![first], vec![f.node], e).await;
-    w.erase(e).await;
-    let gap = Gap::Community { community: first };
-    assert!(listed(&w).await.contains(&gap));
-
-    // Another gap's record leaves it listed, and its own skips it.
-    record(&w, &GapKey::Sentence(f.version)).await;
-    assert!(listed(&w).await.contains(&gap));
-    record(&w, &GapKey::Community(first)).await;
-    assert!(!listed(&w).await.contains(&gap));
-}
-
-#[tokio::test]
 async fn an_episodes_gaps_skip_a_gap_for_its_own_record_alone() {
     // The Edge Episode's gaps are its Edge's Sentence and Acme's name. Jo
     // owns Bolt too, by the Node Episode, and billing has an Acme.
@@ -417,35 +393,9 @@ async fn an_episodes_gaps_skip_a_gap_for_its_own_record_alone() {
     );
 }
 
-/// A Community of `members` in `scope`, replacing `replaces`, drawn on
-/// `episode`.
-async fn community_of(
-    caller: &gnomon::Caller<'_>,
-    w: &World,
-    scope: &str,
-    replaces: Vec<CommunityId>,
-    members: Vec<NodeId>,
-    episode: gnomon::EpisodeId,
-) -> CommunityId {
-    w.write_community(
-        caller,
-        &NewCommunity {
-            scope: Scope::new(scope),
-            replaces,
-            inherits: None,
-            members,
-            content: "A group.".into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: vec![DerivedCitation::of(episode)],
-        },
-    )
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
 async fn resetting_a_gap_ends_its_own_record_alone() {
-    // Two records of each kind but a Community's, and one of billing's.
+    // Two records of each kind, and one of billing's.
     let w = World::new().await;
     let f = fixture(&w).await;
     let bolt = w
@@ -466,13 +416,11 @@ async fn resetting_a_gap_ends_its_own_record_alone() {
         )
         .await;
     let other = w.current_edge_version(other, at(2025, 1, 1)).await;
-    let c = community_of(&w.caller(), &w, SCOPE, vec![], vec![f.node], f.edge_episode).await;
     let keys = vec![
         GapKey::Sentence(f.version),
         GapKey::Sentence(other),
         GapKey::Summary(f.node),
         GapKey::Summary(bolt),
-        GapKey::Community(c),
         GapKey::Embedding(text_hash(&w, "Jo").await),
         GapKey::Embedding(text_hash(&w, "Bolt").await),
     ];
@@ -527,8 +475,8 @@ async fn resetting_a_gap_ends_its_own_record_alone() {
 
 #[tokio::test]
 async fn a_record_names_a_gap_of_its_own_scope_and_kind() {
-    // Billing has an Edge, a Community and a text of its own. This caller
-    // writes in both Scopes.
+    // Billing has an Edge and a text of its own. This caller writes in both
+    // Scopes.
     let w = World::new().await;
     let f = fixture(&w).await;
     let billing = w.episode_in("billing", at(2024, 1, 1), "an Episode").await;
@@ -548,15 +496,11 @@ async fn a_record_names_a_gap_of_its_own_scope_and_kind() {
         .unwrap()
         .unwrap()
         .id;
-    let billing_community = community_of(&both, &w, "billing", vec![], vec![cy], billing).await;
-    community_of(&w.caller(), &w, SCOPE, vec![], vec![f.node], f.edge_episode).await;
     let jo_version = w.read(f.node, at(2025, 1, 1)).await.unwrap().id;
     for key in [
         GapKey::Sentence(billing_version),
         GapKey::Sentence(jo_version),
         GapKey::Summary(cy),
-        GapKey::Community(billing_community),
-        GapKey::Community(CommunityId(uuid::Uuid::new_v4())),
         GapKey::Embedding(text_hash(&w, "Cy").await),
     ] {
         let e = both

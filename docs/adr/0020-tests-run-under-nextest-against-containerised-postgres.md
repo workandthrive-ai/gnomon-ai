@@ -19,18 +19,17 @@ Lane 3 exists apart from lane 2 because the two test different things. The bare 
 
 ## What CI runs, and when
 
-GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Its nine jobs run in parallel:
+GitHub Actions runs `.github/workflows/ci.yml` on each pull request, on each merge group of the merge queue (`merge_group`) and on demand (`workflow_dispatch`), never on a push to `main`. Its eight jobs run in parallel:
 
 | Job | Runs | Required |
 |---|---|---|
 | `test-pg17` | `cargo nextest run --workspace`, which is lane 1, then `cargo nextest run -p gnomon-server --features otlp`, for the tests behind the feature that is off by default (#229) | Yes |
 | `test-supabase` | The workspace run with `GNOMON_TEST_IMAGE=supabase`, which is lane 2, without the `otlp` run | Yes |
-| `lint` | The migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check`, ESLint on the Node package's tests, the tests of the release notes script, the freeze check, the coverage map, the mutation runner and the SQL mutation script, `cargo deny check bans licenses sources`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `scripts/notices/generate.sh --check` for `THIRD-PARTY-NOTICES` | Yes |
+| `lint` | The migration freeze check `scripts/check-migration-freeze.sh` (ADR-0029), `cargo fmt --all --check`, `ruff check`, ESLint on the Node package's tests, the tests of the release notes script and the freeze check, `cargo deny check bans licenses sources`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `scripts/notices/generate.sh --check` for `THIRD-PARTY-NOTICES` | Yes |
 | `test-python` | `scripts/test-python.sh`, the Python binding's tests | Yes |
 | `test-node` | `mise run test:node`, the Node binding's tests | Yes |
 | `test-clients` | `mise run test:client-typescript` and `mise run test:client-python`, the HTTP clients' tests | No |
 | `test-adapter-eve` | `mise run test:adapter-eve`, the eve adapter's tests (ADR-0041) | No |
-| `mutants` | `scripts/mutants.py`, mutation testing of the lines a pull request changes (ADR-0027), on pull request runs only | No |
 | `advisories` | `cargo deny check advisories` | No |
 
 A ruleset on `main` requires the checks marked above, accepted only from GitHub Actions, and merges through a merge queue. The queue runs them again on `main` plus the pull requests queued ahead, so what lands on `main` has been tested and no branch needs updating first. A branch still has to be updated to resolve a conflict. The ruleset has no bypass actor, the repository admin role included, so every change to `main`, documents too, goes through a pull request and the queue. A second ruleset on `main`, which nobody can bypass either, blocks force pushes and deletion and requires linear history. No run caches the build or its dependencies. We accept that each run builds the Rust code from nothing, and that a merged pull request has been through at least two runs, one on the pull request and one in the queue. The builds leave out debug information.
@@ -43,7 +42,7 @@ A ruleset on `main` requires the checks marked above, accepted only from GitHub 
 
 GitHub runs a schedule, and accepts `workflow_dispatch`, only for a workflow file on `main`, and it disables the schedules of a public repository that has had no activity for 60 days.
 
-Every job that tests against a database, `mutants` included, gets its image with `scripts/pull-test-image.sh`, because `public.ecr.aws` refuses pulls at times ("Rate exceeded", "Data limit exceeded"; #117). The script pulls the pinned image, tries again after a delay when the registry refuses (4 attempts, 20 seconds apart), and then pulls the same image by digest from a second registry, with the same retries, (`ghcr.io` for Supabase, `mirror.gcr.io` for pgvector) and tags it with the name the harness requests, so no test pulls inside its time limit. When every attempt fails, the step fails and shows the registry errors. The digests are in `ci.yml` beside each image, and a new image tag changes them too. The fallback adds no secret and no action.
+Every job that tests against a database gets its image with `scripts/pull-test-image.sh`, because `public.ecr.aws` refuses pulls at times ("Rate exceeded", "Data limit exceeded"; #117). The script pulls the pinned image, tries again after a delay when the registry refuses (4 attempts, 20 seconds apart), and then pulls the same image by digest from a second registry, with the same retries, (`ghcr.io` for Supabase, `mirror.gcr.io` for pgvector) and tags it with the name the harness requests, so no test pulls inside its time limit. When every attempt fails, the step fails and shows the registry errors. The digests are in `ci.yml` beside each image, and a new image tag changes them too. The fallback adds no secret and no action.
 
 `mise.toml` is where a tool version is chosen, for development and for the workflows, and `mise.lock` records the checksum of each prebuilt download. The workflows install from it with `jdx/mise-action` in locked mode, so a tool that the lockfile does not hold fails the job, and each job names its tools in `MISE_ENABLE_TOOLS`. A developer therefore runs the tools CI runs.
 

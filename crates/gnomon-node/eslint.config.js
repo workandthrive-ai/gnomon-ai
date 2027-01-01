@@ -1,7 +1,7 @@
 'use strict'
 
 // ESLint checks one thing in the tests: a test that expects a failure says
-// which one (CODING_STANDARDS.md, ADR-0027). No rule set is loaded.
+// which one (CODING_STANDARDS.md). No rule set is loaded.
 
 // `assert.throws` or `assert.rejects`.
 const EXPECTS_A_FAILURE =

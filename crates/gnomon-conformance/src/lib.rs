@@ -1,11 +1,11 @@
 //! The conformance suite's cases, written once as data, and the loop that
 //! replays them (#49, ADR-0017).
 //!
-//! The Rust API, both bindings, the HTTP API and the MCP tools each get a
+//! The Rust API, the Node binding, the HTTP API and the MCP tools each get a
 //! runner. A runner implements [`Surface`], which sends one operation and
 //! returns its [`Reply`], and calls [`run_case`] on every case that
 //! [`load_cases`] returns. Nothing here knows a surface, a database or the
-//! shared request types: a case holds JSON, so a Python or Node runner can
+//! shared request types: a case holds JSON, so a Node runner can
 //! read the same files and apply the same rules.
 //!
 //! # The case file
@@ -76,7 +76,7 @@
 //! did. [`run_case`] returns one [`Ran`] per step, in step order, and a
 //! failure message names the failing step's. A runner in another language
 //! writes the same report as JSON, such as
-//! `[{"surfaces": ["python"], "setup": false}]`.
+//! `[{"surfaces": ["node"], "setup": false}]`.
 //!
 //! - A runner reports its own Surface for a step it runs there.
 //! - A runner that hands a step to another Surface names that one and labels
@@ -317,7 +317,6 @@ pub enum SurfaceName {
     Rust,
     Http,
     Mcp,
-    Python,
     Node,
 }
 
@@ -327,7 +326,6 @@ impl std::fmt::Display for SurfaceName {
             SurfaceName::Rust => "Rust",
             SurfaceName::Http => "HTTP",
             SurfaceName::Mcp => "MCP",
-            SurfaceName::Python => "Python",
             SurfaceName::Node => "Node",
         })
     }
@@ -825,8 +823,8 @@ mod tests {
 
     #[test]
     fn every_surface_has_the_name_the_glossary_gives_it() {
-        use SurfaceName::{Http, Mcp, Node, Python, Rust};
-        let names: Vec<_> = [Rust, Http, Mcp, Python, Node]
+        use SurfaceName::{Http, Mcp, Node, Rust};
+        let names: Vec<_> = [Rust, Http, Mcp, Node]
             .map(|s| (s.to_string(), serde_json::to_value(s).unwrap()))
             .into();
         let named = |shown: &str, written: &str| (shown.to_owned(), json!(written));
@@ -836,7 +834,6 @@ mod tests {
                 named("Rust", "rust"),
                 named("HTTP", "http"),
                 named("MCP", "mcp"),
-                named("Python", "python"),
                 named("Node", "node"),
             ]
         );

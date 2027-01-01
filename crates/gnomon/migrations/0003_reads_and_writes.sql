@@ -1,8 +1,7 @@
 -- gnomon 0003: reads and writes. Episodes, Nodes, Edges, Contributions,
 -- Versions and Citations, bound statements, Corrections, End of validity and
--- Retraction, Retract Episode, stage records, Summaries and Communities, and
--- the triggers that guard them (ADR-0003, ADR-0007, ADR-0008, ADR-0011,
--- ADR-0014, ADR-0015).
+-- Retraction, Retract Episode, stage records, Summaries, and the triggers that
+-- guard them (ADR-0003, ADR-0007, ADR-0008, ADR-0011, ADR-0014, ADR-0015).
 --
 -- Who writes (ADR-0009, #81). Callers read the tables and execute the Store
 -- functions, and hold no INSERT, UPDATE, DELETE or TRUNCATE privilege on any
@@ -283,23 +282,18 @@
 -- Node and Erase Edge leave Episodes, and their stage records, alone. The
 -- eraser role gets its Tenant policy and SELECT and DELETE on both tables. Retract Episode changes neither table.
 --
--- Summaries and Communities. The Pipeline writes a Summary of a Node, generated prose describing it,
--- and a Community of Nodes, a group of closely connected Nodes with a
--- generated Summary of the group (GLOSSARY.md). The Store writes and reads
--- them with their Citations under the same Tenant and Scope rules as every
--- other row. It makes no model calls: the text is the Pipeline's.
+-- Summaries. The Pipeline writes a Summary of a Node, generated prose
+-- describing it (GLOSSARY.md). The Store writes and reads them with their
+-- Citations under the same Tenant and Scope rules as every other row. It makes
+-- no model calls: the text is the Pipeline's.
 --
--- One Scope (ADR-0014). A Summary or Community belongs to one Scope and
--- cites only Episodes of that Scope. The foreign key from a Citation to its
--- Episode carries the Scope of the Summary or Community, so a Citation of an
--- Episode in another Scope is refused whoever writes it. A Summary describes
--- one Node the writer can see, in any of the writer's Scopes: a Node in Scope
--- A that Edges in Scope B join may have a Summary in Scope B too, built from
--- Scope B's Episodes, which is how a Node cited from two Scopes has one
--- Summary per Scope. A Community is detected over the Nodes and Edges of one
--- Scope, so every Node it holds is in its own Scope. The foreign key from a
--- member to its Node carries the Community's Scope, so a Node of another
--- Scope is refused, even one the writer can see.
+-- One Scope (ADR-0014). A Summary belongs to one Scope and cites only Episodes
+-- of that Scope. The foreign key from a Citation to its Episode carries the
+-- Scope of the Summary, so a Citation of an Episode in another Scope is
+-- refused whoever writes it. A Summary describes one Node the writer can see,
+-- in any of the writer's Scopes: a Node in Scope A that Edges in Scope B join
+-- may have a Summary in Scope B too, built from Scope B's Episodes, which is
+-- how a Node cited from two Scopes has one Summary per Scope.
 --
 -- Versioned by Recorded time (ADR-0015). Each row carries a Recorded time,
 -- which only gnomon assigns, and `as_of_valid`, the valid-at instant the
@@ -307,37 +301,24 @@
 -- Recorded time contains `k` and `v >= as_of_valid`. Regenerating one closes
 -- the old row at the start of the current transaction and adds a new one, so
 -- nothing is deleted and a read at an earlier known-at instant still finds
--- the old row. A Node has at most one current Summary in each Scope. A new
--- Community names the current Communities it replaces, which it closes.
---
--- A Community's ID lasts across its rows (ADR-0022). A row has its own ID and
--- a lasting ID. A new Community's lasting ID is its row's ID. A write that
--- replaces Communities names which of them, if any, passes its lasting ID on,
--- and its new row takes that one's. The caller cannot choose a lasting ID.
--- `gnomon.end_community` closes a current Community that no write replaces
--- and records that it ended on purpose, which the gap listing reads. A Node is
--- never in two current Communities: a constraint trigger checks it when the
--- transaction commits, so one transaction can move Nodes between Communities
--- in any order.
+-- the old row. A Node has at most one current Summary in each Scope.
 -- Replacing a row the current transaction wrote deletes it instead, as for
 -- Versions (ADR-0015): closing a row at the instant it opened would leave it
 -- an empty Recorded time, so a second write in one transaction replaces the
 -- first (ADR-0008, ADR-0009). No committed row is deleted.
 --
--- Who writes (ADR-0009). Callers write through `gnomon.write_summary` and
--- `gnomon.write_community`, definers owned by `gnomon_writer`. What a row
--- may hold is kept by the writer's policies and grants, the write
--- functions and the tables' own checks:
+-- Who writes (ADR-0009). Callers write through `gnomon.write_summary`, a
+-- definer owned by `gnomon_writer`. What a row may hold is kept by the
+-- writer's policies and grants, the write function and the tables' own
+-- checks:
 --
 --   * foreign keys that carry the Scope, and insert grants on the columns a
 --     write may choose, so that the ID, the Recorded time and the
 --     transaction mark always take their defaults;
 --   * triggers that refuse a Summary of a Node the caller cannot see, a
 --     Summary whose Recorded time would overlap another of the same Node
---     and Scope, and a Citation or a member added to a row an earlier
---     transaction wrote;
---   * the write functions, which refuse a Summary with no Citation and a
---     Community with no Citation or no Node;
+--     and Scope, and a Citation added to a row an earlier transaction wrote;
+--   * the write function, which refuses a Summary with no Citation;
 --   * update policies that let a row's Recorded-time end change only by
 --     closing an open row at the start of the current transaction;
 --   * delete policies that let a row be deleted only by the transaction
@@ -348,34 +329,30 @@
 -- its Scope's lock in exclusive mode, so no write lands in a Scope while it
 -- is erased. A write function added later takes it too.
 --
--- Both write functions take the advisory lock of every Node they describe or
--- hold (`gnomon.lock_for_write`), in order of ID, as an Erasure does, so a
--- write and an Erasure of the same Node serialise. A Citation's foreign key
--- takes a share lock on its Episode's row, which Erase Episode locks FOR
--- UPDATE, so a write citing an Episode and its Erasure serialise too.
+-- The write function takes the advisory lock of the Node it describes
+-- (`gnomon.lock_for_write`), as an Erasure does, so a write and an Erasure of
+-- the same Node serialise. A Citation's foreign key takes a share lock on its
+-- Episode's row, which Erase Episode locks FOR UPDATE, so a write citing an
+-- Episode and its Erasure serialise too.
 --
--- Erasure (ADR-0003). Every Summary and Community that cites an erased
--- Episode goes, closed or open, with its Citations and members:
--- `gnomon.erase_episode_rows` deletes them before the Episode. An Erasure
--- also removes every Summary, whatever its Scope, of each Node it erases and
--- of the Nodes at both ends of each Edge it erases, and every Community that
--- holds one of them: `gnomon.erase_reached_texts` deletes them (ADR-0054).
--- Erasing a Scope removes every Summary and Community in it, because each
--- cites at least one of the Scope's Episodes. All go through
--- `gnomon.erase_summaries_and_communities`, which also deletes the rows
--- Search derives from a Summary's or Community's text. A Retraction changes
--- neither table: a Citation of a retracted Episode still counts.
+-- Erasure (ADR-0003). Every Summary that cites an erased Episode goes, closed
+-- or open, with its Citations: `gnomon.erase_episode_rows` deletes them before
+-- the Episode. An Erasure also removes every Summary, whatever its Scope, of
+-- each Node it erases and of the Nodes at both ends of each Edge it erases:
+-- `gnomon.erase_reached_texts` deletes them (ADR-0054). Erasing a Scope
+-- removes every Summary in it, because each cites at least one of the Scope's
+-- Episodes. All go through `gnomon.erase_summaries`, which also deletes the
+-- rows Search derives from a Summary's text. A Retraction changes neither
+-- table: a Citation of a retracted Episode still counts.
 --
 -- Summaries of other Scopes. A Summary of a Node in Scope B may describe a
 -- Node in Scope A. Erasing the Node, or Scope A, removes it, even when the
 -- caller cannot see Scope B, because Erasure runs as `gnomon_eraser`, whose
--- policies check the Tenant only (ADR-0009, see 0005). Communities hold
--- Nodes of their own Scope only.
+-- policies check the Tenant only (ADR-0009, see 0005).
 --
 -- A Node that an Erasure would leave bare and delete stays as a bare identity
--- while a Summary of it, or a Community holding it, still names it, as it
--- does while an Edge still joins it. Only a Summary that cites no erased
--- Episode can name it then.
+-- while a Summary of it still names it, as it does while an Edge still joins
+-- it. Only a Summary that cites no erased Episode can name it then.
 
 -- Whether the current user is the NOLOGIN eraser role, which is true only
 -- inside an Erasure function, which that role owns. The triggers that check
@@ -842,11 +819,11 @@ create function gnomon.erasure_count_lock_key(p_tenant_id uuid, p_scope text)
   language sql immutable parallel safe security invoker set search_path = pg_catalog, pg_temp
   as $$ select pg_catalog.hashtextextended(p_tenant_id::text || '/' || p_scope, 3) $$;
 
--- The check a call that writes generated text makes (`gnomon.store_sentence`,
--- `gnomon.write_summary` and `gnomon.write_community`): no Erasure has
--- reached Scope `p_scope` since its writer read the count
--- `p_erasure_count` (`gnomon.read_erasure_count`). Its caller has checked
--- that `p_tenant_id` is the caller's Tenant.
+-- The check a call that writes generated text makes (`gnomon.store_sentence`
+-- and `gnomon.write_summary`): no Erasure has reached Scope `p_scope` since
+-- its writer read the count `p_erasure_count`
+-- (`gnomon.read_erasure_count`). Its caller has checked that `p_tenant_id` is
+-- the caller's Tenant.
 --
 -- The Scope locks do not order a write and an Erasure, since both take them
 -- in shared mode, and Erase Episode locks no Edge of a neighbour. So the
@@ -3360,7 +3337,7 @@ create trigger episode_retraction_check_insert before insert on gnomon.episode_r
 
 -- Nothing is derived from an Episode that is not evidence, such as an agent's
 -- reply: no Contribution, statement, bound statement or Citation, of a
--- Version, a Summary or a Community, names one (ADR-0034). The mark never
+-- Version or a Summary, names one (ADR-0034). The mark never
 -- changes, so the row's insert is the time to judge it, under the claims that
 -- insert it, and not at commit. Erasure's replay is let past, as it is past
 -- the other checks of a write (ADR-0009).
@@ -3400,14 +3377,10 @@ create trigger summary_citation_of_non_evidence before insert on gnomon.summary_
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_non_evidence_check();
 
-create trigger community_citation_of_non_evidence before insert on gnomon.community_citation
-  for each row when (not gnomon.running_as_eraser())
-  execute function gnomon.write_of_non_evidence_check();
-
 -- A retracted Episode takes no new rows (ADR-0028, #258). At commit, a
 -- transaction is refused if it inserted a Contribution, statement, bound
--- statement or Citation, of a Version, a Summary or a Community, that names
--- an Episode retracted by then: by another transaction that committed while it ran,
+-- statement or Citation, of a Version or a Summary, that names an Episode
+-- retracted by then: by another transaction that committed while it ran,
 -- such as a Retract Episode during the Pipeline's graph stage, or by this
 -- transaction itself, before or after the row. Run at commit and at READ
 -- COMMITTED (ADR-0026), its look-up reads the `episode_retraction` row of
@@ -3464,12 +3437,6 @@ create constraint trigger summary_citation_of_retracted_episode
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.write_of_retracted_episode_check();
 
-create constraint trigger community_citation_of_retracted_episode
-  after insert on gnomon.community_citation
-  deferrable initially deferred
-  for each row when (not gnomon.running_as_eraser())
-  execute function gnomon.write_of_retracted_episode_check();
-
 -- The other half of the check above, from the Episode Retraction's side
 -- (ADR-0028, #695): a transaction is refused if it retracts an Episode and
 -- holds a row it wrote that names it. `set constraints` can bring the check
@@ -3507,11 +3474,6 @@ create function gnomon.retraction_of_written_episode_check() returns trigger
       join gnomon.summary s on s.tenant_id = x.tenant_id and s.id = x.summary_id
       where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
         and x.written_in = me and s.recorded_from = t
-    ) or exists (
-      select from gnomon.community_citation x
-      join gnomon.community c on c.tenant_id = x.tenant_id and c.id = x.community_id
-      where x.tenant_id = new.tenant_id and x.episode_id = new.episode_id
-        and x.written_in = me and c.recorded_from = t
     ) then
       raise exception using errcode = '9GW01',
         message = format('Episode %s is retracted, and a retracted Episode takes no new '
@@ -5086,35 +5048,27 @@ create trigger summary_check_insert before insert on gnomon.summary
   for each row when (not gnomon.running_as_eraser())
   execute function gnomon.summary_check_insert();
 
--- A Citation or a member is added only to a Summary or Community the current
--- transaction wrote, so what a row cites and holds is fixed when it commits.
--- The parent is the transaction's own only when its mark is the transaction's
--- id and its `recorded_from` is the transaction's start: after a restore with
--- pg_dump a later transaction's id can equal an old row's mark (ADR-0009).
--- `tg_argv[0]` names the parent table and `tg_argv[1]` the column naming it.
-create function gnomon.derived_check_insert() returns trigger
+-- A Citation is added only to a Summary the current transaction wrote, so what
+-- a Summary cites is fixed when it commits. The parent is the transaction's
+-- own only when its mark is the transaction's id and its `recorded_from` is
+-- the transaction's start: after a restore with pg_dump a later transaction's
+-- id can equal an old row's mark (ADR-0009).
+create function gnomon.summary_citation_check_insert() returns trigger
   language plpgsql security invoker set search_path = pg_catalog, pg_temp
   as $$
   declare
-    v_parent uuid := (pg_catalog.to_jsonb(new) ->> tg_argv[1])::uuid;
     v_written_in xid8;
     v_recorded_from timestamptz;
   begin
-    if tg_argv[0] = 'summary' then
-      select s.written_in, s.recorded_from into v_written_in, v_recorded_from
-        from gnomon.summary s
-        where s.tenant_id = new.tenant_id and s.scope = new.scope and s.id = v_parent;
-    else
-      select c.written_in, c.recorded_from into v_written_in, v_recorded_from
-        from gnomon.community c
-        where c.tenant_id = new.tenant_id and c.scope = new.scope and c.id = v_parent;
-    end if;
+    select s.written_in, s.recorded_from into v_written_in, v_recorded_from
+      from gnomon.summary s
+      where s.tenant_id = new.tenant_id and s.scope = new.scope and s.id = new.summary_id;
     if v_written_in is distinct from pg_current_xact_id()
        or v_recorded_from is distinct from transaction_timestamp() then
       raise exception using errcode = '9GW01',
         message = pg_catalog.format(
-          'a %s''s Citations and Nodes are written with it, and %s was written earlier',
-          case when tg_argv[0] = 'summary' then 'Summary' else 'Community' end, v_parent);
+          'a Summary''s Citations are written with it, and %s was written earlier',
+          new.summary_id);
     end if;
     return new;
   end
@@ -5122,61 +5076,7 @@ create function gnomon.derived_check_insert() returns trigger
 
 create trigger summary_citation_check_insert before insert on gnomon.summary_citation
   for each row when (not gnomon.running_as_eraser())
-  execute function gnomon.derived_check_insert('summary', 'summary_id');
-
-create trigger community_member_check_insert before insert on gnomon.community_member
-  for each row when (not gnomon.running_as_eraser())
-  execute function gnomon.derived_check_insert('community', 'community_id');
-
-create trigger community_citation_check_insert before insert on gnomon.community_citation
-  for each row when (not gnomon.running_as_eraser())
-  execute function gnomon.derived_check_insert('community', 'community_id');
-
--- A Community's lasting ID is its own row's ID unless the write passed one
--- on.
-create function gnomon.community_set_lasting_id() returns trigger
-  language plpgsql security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    new.lasting_id := coalesce(new.lasting_id, new.id);
-    return new;
-  end
-  $$;
-
-create trigger community_set_lasting_id before insert on gnomon.community
-  for each row execute function gnomon.community_set_lasting_id();
-
--- A Node is in at most one current Community of its Scope (ADR-0022, ADR-0025).
--- It is checked when the transaction commits, so the order of the writes in a
--- transaction does not matter, and it sees the Communities other
--- transactions committed. The write functions lock each Node they hold until
--- the transaction ends, so two transactions that hold one Node run one after
--- the other.
-create function gnomon.community_member_exclusive() returns trigger
-  language plpgsql volatile security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    if exists (
-         select from gnomon.community c
-         where c.tenant_id = new.tenant_id and c.scope = new.scope
-           and c.id = new.community_id and c.recorded_to = 'infinity')
-       and exists (
-         select from gnomon.community_member m
-         join gnomon.community k
-           on k.tenant_id = m.tenant_id and k.scope = m.scope and k.id = m.community_id
-         where m.tenant_id = new.tenant_id and m.scope = new.scope and m.node_id = new.node_id
-           and m.community_id <> new.community_id and k.recorded_to = 'infinity') then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format(
-          'Node %s is in two current Communities of Scope %s', new.node_id, new.scope);
-    end if;
-    return null;
-  end
-  $$;
-
-create constraint trigger community_member_exclusive after insert on gnomon.community_member
-  deferrable initially deferred
-  for each row execute function gnomon.community_member_exclusive();
+  execute function gnomon.summary_citation_check_insert();
 
 -- The Citations a write names, checked: at least one, each of an Episode the
 -- caller sees in `p_scope`, with that Episode's Reference time and Recorded
@@ -5205,7 +5105,7 @@ create function gnomon.derived_citations(
   begin
     if n = 0 then
       raise exception using errcode = '9GW01',
-        message = 'a Summary or Community cites at least one Episode';
+        message = 'a Summary cites at least one Episode';
     end if;
     if pg_catalog.cardinality(p_properties) is distinct from n and p_properties is not null
        or pg_catalog.cardinality(p_places) is distinct from n and p_places is not null then
@@ -5226,7 +5126,7 @@ create function gnomon.derived_citations(
       if e.scope <> p_scope then
         raise exception using errcode = '9GW01',
           message = pg_catalog.format(
-            'Episode %s is in Scope %s, and a Summary or Community in Scope %s cites only '
+            'Episode %s is in Scope %s, and a Summary in Scope %s cites only '
             'Episodes of its own Scope', p_episodes[i], e.scope, p_scope);
       end if;
       episode_id := p_episodes[i];
@@ -5348,180 +5248,6 @@ create function gnomon.write_summary(
   end
   $$;
 
--- Writes a Community of Nodes in a writable Scope of the caller's, with its
--- Summary, and returns its row's ID. Every Node is in that Scope (ADR-0014). The current
--- Communities `p_replaces` names, all of that Scope, are closed, or deleted
--- when the current transaction wrote them. `p_inherits`, one of them or null,
--- passes its lasting ID on to the new row. A null `p_inherits` gives the new
--- row a lasting ID of its own (ADR-0022). `p_erasure_count` is the erasure
--- count of `p_scope` as the writer read it before its inputs (ADR-0054). It
--- is the only count a Community has: each of its Nodes is in `p_scope`, so an
--- Erasure that reaches one reaches that Scope.
-create function gnomon.write_community(
-  p_tenant_id uuid,
-  p_scope text,
-  p_replaces uuid[],
-  p_inherits uuid,
-  p_members uuid[],
-  p_content text,
-  p_as_of_valid timestamptz,
-  p_episodes uuid[],
-  p_properties text[],
-  p_places text[],
-  p_erasure_count bigint
-) returns uuid
-  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
-  as $$
-  declare
-    t constant timestamptz := transaction_timestamp();
-    v_members uuid[] := array(select distinct m from pg_catalog.unnest(p_members) m order by m);
-    v_member uuid;
-    v_member_scope text;
-    v_old record;
-    v_id uuid;
-    v_lasting uuid;
-  begin
-    perform gnomon.require_read_committed();
-    perform gnomon.check_write_scope(p_tenant_id, p_scope);
-    if pg_catalog.cardinality(v_members) = 0
-       or pg_catalog.array_position(v_members, null) is not null then
-      raise exception using errcode = '9GW01',
-        message = 'a Community holds at least one Node, and names each';
-    end if;
-    if p_inherits is not null and not (p_inherits = any(coalesce(p_replaces, '{}'))) then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format(
-          'Community %s passes its lasting ID on, so the write must replace it', p_inherits);
-    end if;
-    -- A Node of another Scope is refused below, and its Scope's lock must
-    -- not come after a Node's lock.
-    perform gnomon.lock_scopes(p_tenant_id, p_scope || array(
-      select n.scope from gnomon.node n
-      where n.tenant_id = p_tenant_id and n.id = any(v_members)));
-    -- Before any member's lock, as in `write_summary`. A linked group holds
-    -- the count from its first write.
-    perform gnomon.require_erasure_count(p_tenant_id, p_scope, p_erasure_count);
-    foreach v_member in array v_members loop
-      select l.scope into v_member_scope
-        from gnomon.lock_for_write(p_tenant_id, v_member, false) l;
-      if v_member_scope <> p_scope then
-        raise exception using errcode = '9GW01',
-          message = pg_catalog.format(
-            'Node %s is in Scope %s, and a Community in Scope %s holds only Nodes of its own '
-            'Scope', v_member, v_member_scope, p_scope);
-      end if;
-    end loop;
-    for v_old in
-      select r.id, c.recorded_from, c.recorded_to, c.written_in, c.lasting_id
-      from (select distinct x as id from pg_catalog.unnest(p_replaces) x where x is not null) r
-      left join gnomon.community c
-        on c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = r.id
-      order by r.id
-    loop
-      if v_old.recorded_to is distinct from 'infinity' then
-        raise exception using errcode = '9GW01',
-          message = pg_catalog.format(
-            'Community %s is not a current Community of Scope %s the caller sees',
-            v_old.id, p_scope);
-      end if;
-      if v_old.id = p_inherits then
-        v_lasting := v_old.lasting_id;
-      end if;
-      -- Its own only by mark and start time, as in `write_summary`.
-      if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
-        delete from gnomon.community_citation c
-          where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = v_old.id;
-        delete from gnomon.community_member m
-          where m.tenant_id = p_tenant_id and m.scope = p_scope and m.community_id = v_old.id;
-        delete from gnomon.community c where c.tenant_id = p_tenant_id and c.id = v_old.id;
-      elsif v_old.recorded_from >= t then
-        raise exception using errcode = 'serialization_failure',
-          message = pg_catalog.format(
-            'a later transaction wrote Community %s first; retry the write', v_old.id);
-      else
-        update gnomon.community c set recorded_to = t
-          where c.tenant_id = p_tenant_id and c.id = v_old.id and c.recorded_to = 'infinity';
-        if not found then
-          raise exception using errcode = 'serialization_failure',
-            message = pg_catalog.format(
-              'another transaction replaced Community %s first; retry the write', v_old.id);
-        end if;
-      end if;
-    end loop;
-    insert into gnomon.community (tenant_id, scope, lasting_id, content, as_of_valid)
-      values (p_tenant_id, p_scope, v_lasting, p_content, p_as_of_valid)
-      returning id into v_id;
-    insert into gnomon.community_member (tenant_id, scope, community_id, node_id)
-      select p_tenant_id, p_scope, v_id, m from pg_catalog.unnest(v_members) m;
-    insert into gnomon.community_citation
-        (tenant_id, scope, community_id, episode_id, property, place,
-         episode_reference_time, episode_recorded_at)
-      select distinct p_tenant_id, p_scope, v_id, c.episode_id, c.property, c.place,
-             c.episode_reference_time, c.episode_recorded_at
-      from gnomon.derived_citations(p_tenant_id, p_scope, p_episodes, p_properties, p_places) c;
-    return v_id;
-  end
-  $$;
-
--- Ends a current Community of a writable Scope of the caller's with no row
--- to replace it, and records that it ended on purpose (ADR-0022). The gap
--- listing skips such a Community. A Community the current transaction wrote
--- is deleted instead, as a write that replaces it would delete it. It takes
--- the lock of each Node the Community holds, as a write does.
-create function gnomon.end_community(
-  p_tenant_id uuid,
-  p_scope text,
-  p_community_id uuid
-) returns void
-  language plpgsql volatile security definer set search_path = pg_catalog, pg_temp
-  as $$
-  declare
-    t constant timestamptz := transaction_timestamp();
-    v_old record;
-    v_member uuid;
-  begin
-    perform gnomon.require_read_committed();
-    perform gnomon.check_write_scope(p_tenant_id, p_scope);
-    perform gnomon.lock_scopes(p_tenant_id, array[p_scope]);
-    select c.recorded_from, c.recorded_to, c.written_in into v_old
-      from gnomon.community c
-      where c.tenant_id = p_tenant_id and c.scope = p_scope and c.id = p_community_id;
-    if not found or v_old.recorded_to <> 'infinity' then
-      raise exception using errcode = '9GW01',
-        message = pg_catalog.format(
-          'Community %s is not a current Community of Scope %s the caller sees',
-          p_community_id, p_scope);
-    end if;
-    for v_member in
-      select m.node_id from gnomon.community_member m
-      where m.tenant_id = p_tenant_id and m.scope = p_scope and m.community_id = p_community_id
-      order by m.node_id
-    loop
-      perform from gnomon.lock_for_write(p_tenant_id, v_member, false);
-    end loop;
-    -- Its own only by mark and start time, as in `write_summary`.
-    if v_old.written_in = pg_current_xact_id() and v_old.recorded_from = t then
-      delete from gnomon.community_citation c
-        where c.tenant_id = p_tenant_id and c.scope = p_scope and c.community_id = p_community_id;
-      delete from gnomon.community_member m
-        where m.tenant_id = p_tenant_id and m.scope = p_scope and m.community_id = p_community_id;
-      delete from gnomon.community c where c.tenant_id = p_tenant_id and c.id = p_community_id;
-    elsif v_old.recorded_from >= t then
-      raise exception using errcode = 'serialization_failure',
-        message = pg_catalog.format(
-          'a later transaction wrote Community %s first; retry the write', p_community_id);
-    else
-      update gnomon.community c set recorded_to = t, ended_on_purpose = true
-        where c.tenant_id = p_tenant_id and c.id = p_community_id and c.recorded_to = 'infinity';
-      if not found then
-        raise exception using errcode = 'serialization_failure',
-          message = pg_catalog.format(
-            'another transaction replaced Community %s first; retry the write', p_community_id);
-      end if;
-    end if;
-  end
-  $$;
-
 -- The Summaries of a Node As-of `p_valid_at` and `p_known_at`, one in each
 -- of the caller's Scopes that has one, with their Citations. A null
 -- `p_known_at` reads the current Summaries. A Summary is found only at a
@@ -5574,102 +5300,6 @@ create function gnomon.read_summaries(
             end
       order by s.scope;
   end
-  $$;
-
--- The Communities that hold a Node As-of `p_valid_at` and `p_known_at`, with
--- their Nodes and Citations, as `gnomon.read_summaries` reads Summaries, and
--- with the same refusal of an infinite valid-at.
-create function gnomon.read_communities(
-  p_tenant_id uuid,
-  p_node_id uuid,
-  p_valid_at timestamptz,
-  p_known_at timestamptz
-) returns table (
-    id uuid,
-    lasting_id uuid,
-    scope text,
-    members uuid[],
-    content text,
-    as_of_valid timestamptz,
-    recorded_from timestamptz,
-    recorded_to timestamptz,
-    cited_episodes uuid[],
-    cited_properties text[],
-    cited_places text[]
-  )
-  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    if not pg_catalog.isfinite(p_valid_at) then
-      raise exception using errcode = 'invalid_parameter_value',
-        message = pg_catalog.format('a read of Communities needs a finite valid-at instant, not %s',
-                                    p_valid_at);
-    end if;
-    return query
-      select k.id, k.lasting_id, k.scope,
-             array(select m.node_id from gnomon.community_member m
-                   where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
-                   order by m.node_id),
-             k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
-             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
-      from gnomon.community_member h
-      join gnomon.community k
-        on k.tenant_id = h.tenant_id and k.scope = h.scope and k.id = h.community_id
-      cross join lateral (
-        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
-               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
-               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
-        from gnomon.community_citation x
-        where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
-      ) c
-      where h.tenant_id = p_tenant_id and h.node_id = p_node_id
-        and k.as_of_valid <= p_valid_at
-        and case
-              when p_known_at is null then k.recorded_to = 'infinity'
-              else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
-            end
-      order by k.scope, k.id;
-  end
-  $$;
-
--- The current Communities of a Scope, with their Nodes and Citations, as
--- `gnomon.read_communities` returns them, in order of ID. The Pipeline matches a
--- new partition to them (ADR-0022). A Scope the caller cannot see has none.
-create function gnomon.read_scope_communities(
-  p_tenant_id uuid,
-  p_scope text
-) returns table (
-    id uuid,
-    lasting_id uuid,
-    scope text,
-    members uuid[],
-    content text,
-    as_of_valid timestamptz,
-    recorded_from timestamptz,
-    recorded_to timestamptz,
-    cited_episodes uuid[],
-    cited_properties text[],
-    cited_places text[]
-  )
-  language sql stable security invoker set search_path = pg_catalog, pg_temp
-  as $$
-    select k.id, k.lasting_id, k.scope,
-           array(select m.node_id from gnomon.community_member m
-                 where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
-                 order by m.node_id),
-           k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
-           coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
-    from gnomon.community k
-    cross join lateral (
-      select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
-             pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
-             pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
-      from gnomon.community_citation x
-      where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
-      offset 0
-    ) c
-    where k.tenant_id = p_tenant_id and k.scope = p_scope and k.recorded_to = 'infinity'
-    order by k.id
   $$;
 
 -- The Summaries of the Nodes of a Scope in that Scope As-of `p_valid_at` and
@@ -5727,8 +5357,7 @@ create function gnomon.read_scope_summaries(
 -- The Edge Versions of a Scope As-of `p_valid_at` and `p_known_at`: those of
 -- the Scope's Edges whose two Nodes are both in the Scope, that are current
 -- in Recorded time (or were at `p_known_at`) and hold at `p_valid_at`, with
--- their Sentences. An Edge from a Node to itself is left out. The Pipeline
--- builds the graph its Community detector reads from them (ADR-0022). It
+-- their Sentences. An Edge from a Node to itself is left out. It
 -- joins each Edge to its Versions and Sentences by a keyed lookup in a lateral
 -- subquery with `offset 0`, as CODING_STANDARDS.md asks. It refuses an
 -- infinite valid-at as `gnomon.read_summaries` does.
@@ -5778,60 +5407,6 @@ create function gnomon.read_scope_edges(
         and exists (select from gnomon.node n
                     where n.tenant_id = e.tenant_id and n.id = e.target_id and n.scope = p_scope)
       order by e.id, v.id;
-  end
-  $$;
-
--- One Community by ID, As-of `p_valid_at` and `p_known_at`, with the columns
--- of `gnomon.read_communities`: no row when the caller cannot see it or it
--- was not held then. It lets a caller read the Community a Search found.
-create function gnomon.read_community(
-  p_tenant_id uuid,
-  p_community_id uuid,
-  p_valid_at timestamptz,
-  p_known_at timestamptz
-) returns table (
-    id uuid,
-    lasting_id uuid,
-    scope text,
-    members uuid[],
-    content text,
-    as_of_valid timestamptz,
-    recorded_from timestamptz,
-    recorded_to timestamptz,
-    cited_episodes uuid[],
-    cited_properties text[],
-    cited_places text[]
-  )
-  language plpgsql stable security invoker set search_path = pg_catalog, pg_temp
-  as $$
-  begin
-    if not pg_catalog.isfinite(p_valid_at) then
-      raise exception using errcode = 'invalid_parameter_value',
-        message = pg_catalog.format('a read of a Community needs a finite valid-at instant, not %s',
-                                    p_valid_at);
-    end if;
-    return query
-      select k.id, k.lasting_id, k.scope,
-             array(select m.node_id from gnomon.community_member m
-                   where m.tenant_id = k.tenant_id and m.scope = k.scope and m.community_id = k.id
-                   order by m.node_id),
-             k.content, k.as_of_valid, k.recorded_from, nullif(k.recorded_to, 'infinity'),
-             coalesce(c.episodes, '{}'), coalesce(c.properties, '{}'), coalesce(c.places, '{}')
-      from gnomon.community k
-      cross join lateral (
-        select pg_catalog.array_agg(x.episode_id order by x.episode_id, x.property, x.place) as episodes,
-               pg_catalog.array_agg(x.property order by x.episode_id, x.property, x.place) as properties,
-               pg_catalog.array_agg(x.place order by x.episode_id, x.property, x.place) as places
-        from gnomon.community_citation x
-        where x.tenant_id = k.tenant_id and x.scope = k.scope and x.community_id = k.id
-        offset 0
-      ) c
-      where k.tenant_id = p_tenant_id and k.id = p_community_id
-        and k.as_of_valid <= p_valid_at
-        and case
-              when p_known_at is null then k.recorded_to = 'infinity'
-              else k.recorded_from <= p_known_at and k.recorded_to > p_known_at
-            end;
   end
   $$;
 

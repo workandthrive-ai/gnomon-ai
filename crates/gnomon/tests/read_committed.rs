@@ -289,7 +289,6 @@ async fn every_writing_function_and_erasure_refuses_a_higher_level_before_it_cha
         "gnomon.write_node(",
         "gnomon.store_embedding(",
         "gnomon.store_sentence(",
-        "gnomon.write_community(",
         "gnomon.register_kind(",
         "gnomon.set_merge_rule(",
         "gnomon.erase_episode(",

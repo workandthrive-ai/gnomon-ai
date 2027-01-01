@@ -17,8 +17,8 @@ use gnomon::pipeline::{
 };
 use gnomon::rerank::{Ranked, RerankError, RerankFuture, Reranker};
 use gnomon::{
-    AsOf, Bound, DerivedCitation, EdgeId, EpisodeId, NewCommunity, NewSummary, NodeId, Precision,
-    Scope, SearchHit, SearchRequest, ValidTime, Versioned,
+    AsOf, Bound, DerivedCitation, EdgeId, EpisodeId, NewSummary, NodeId, Precision, Scope,
+    SearchHit, SearchRequest, ValidTime, Versioned,
 };
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at};
@@ -163,7 +163,6 @@ fn names(rows: &[ContextRow]) -> Vec<String> {
             ContextRow::Node(n) => n.name.clone().unwrap(),
             ContextRow::Edge(e) => e.sentence.clone().unwrap(),
             ContextRow::Summary(s) => s.content.clone(),
-            ContextRow::Community(c) => c.content.clone(),
             _ => panic!("a row type this test does not know: {r:?}"),
         })
         .collect()
@@ -475,7 +474,7 @@ async fn citations_appear_only_when_asked_and_name_episodes_without_their_text()
         e.0.to_string()
     );
 
-    // A Summary and a Community cite the Episodes they were derived from.
+    // A Summary cites the Episodes it was derived from.
     w.write_summary(
         &w.caller(),
         &NewSummary {
@@ -488,40 +487,24 @@ async fn citations_appear_only_when_asked_and_name_episodes_without_their_text()
     )
     .await
     .unwrap();
-    w.write_community(
-        &w.caller(),
-        &NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members: vec![a, c],
-            content: "Jo community prose".into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: vec![DerivedCitation::of(e)],
-        },
-    )
-    .await
-    .unwrap();
     for include_citations in [true, false] {
         let mut r = request(&w, "prose", 10_000);
         r.include_citations = include_citations;
         let derived = pipeline().context(&w.caller(), r).await.unwrap();
         let value = serde_json::to_value(&derived.rows).unwrap();
         let rows = value.as_array().unwrap();
-        for kind in ["summary", "community"] {
-            let row = rows
-                .iter()
-                .find(|r| r["type"] == kind)
-                .unwrap_or_else(|| panic!("a {kind} row: {value}"));
-            if include_citations {
-                assert_eq!(
-                    row["citations"],
-                    json!([{ "episode": e.0.to_string(), "property": null, "place": null }]),
-                    "{row}"
-                );
-            } else {
-                assert!(row.get("citations").is_none(), "{row}");
-            }
+        let row = rows
+            .iter()
+            .find(|r| r["type"] == "summary")
+            .unwrap_or_else(|| panic!("a summary row: {value}"));
+        if include_citations {
+            assert_eq!(
+                row["citations"],
+                json!([{ "episode": e.0.to_string(), "property": null, "place": null }]),
+                "{row}"
+            );
+        } else {
+            assert!(row.get("citations").is_none(), "{row}");
         }
     }
 }
@@ -543,20 +526,6 @@ async fn the_reranker_reads_a_name_with_the_opening_of_its_summary_and_a_summary
     )
     .await
     .unwrap();
-    w.write_community(
-        &w.caller(),
-        &NewCommunity {
-            scope: Scope::new(SCOPE),
-            replaces: vec![],
-            inherits: None,
-            members: vec![a],
-            content: "Quasar community prose".into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: vec![DerivedCitation::of(e)],
-        },
-    )
-    .await
-    .unwrap();
     let reranker = scored(Some(|_| 1.0));
 
     let context = pipeline()
@@ -566,9 +535,8 @@ async fn the_reranker_reads_a_name_with_the_opening_of_its_summary_and_a_summary
         .unwrap();
 
     let docs = reranker.calls.lock().unwrap()[0].1.clone();
-    assert_eq!(docs.len(), 3, "{docs:?}");
+    assert_eq!(docs.len(), 2, "{docs:?}");
     assert!(docs.contains(&long));
-    assert!(docs.contains(&"Quasar community prose".to_owned()));
     let node_doc = docs.iter().find(|d| d.starts_with("Quasar:")).unwrap();
     assert!(
         node_doc.len() < 400 && node_doc.len() > 100,
@@ -582,7 +550,7 @@ async fn the_reranker_reads_a_name_with_the_opening_of_its_summary_and_a_summary
         .iter()
         .map(|r| r["type"].as_str().unwrap().to_owned())
         .collect();
-    for k in ["node", "summary", "community"] {
+    for k in ["node", "summary"] {
         assert!(kinds.contains(&k.to_owned()), "{kinds:?}");
     }
 }

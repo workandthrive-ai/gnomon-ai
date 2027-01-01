@@ -14,8 +14,8 @@ mod support;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, DerivedCitation, EdgeId, EndOfValidity, EpisodeId,
-    Error, NewCommunity, NewEdge, NewEpisode, NewNode, NewSummary, NodeId, Patch, Retraction,
-    Scope, StageOutcome, StageUsage, StageWrite, ValidTime, VersionId,
+    Error, NewEdge, NewEpisode, NewNode, NewSummary, NodeId, Patch, Retraction, Scope,
+    StageOutcome, StageUsage, StageWrite, ValidTime, VersionId,
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at, values};
@@ -67,7 +67,6 @@ struct ReadOnly {
     company: NodeId,
     edge: EdgeId,
     edge_version: VersionId,
-    community: gnomon::CommunityId,
     /// An Episode and a company of `SCOPE`, which the restricted caller may
     /// write.
     writable_episode: EpisodeId,
@@ -121,21 +120,6 @@ async fn read_only() -> ReadOnly {
     )
     .await
     .unwrap();
-    let community = w
-        .write_community(
-            &worker,
-            &NewCommunity {
-                scope: Scope::new(READ_ONLY),
-                replaces: vec![],
-                inherits: None,
-                members: vec![account, company],
-                content: "Acme and its account.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(episode)],
-            },
-        )
-        .await
-        .unwrap();
     worker
         .write_stages(w.tenant, &[StageWrite::pending(episode, "graph")])
         .await
@@ -158,7 +142,6 @@ async fn read_only() -> ReadOnly {
         company,
         edge,
         edge_version,
-        community,
         writable_episode,
         writable_company,
         w,
@@ -431,27 +414,7 @@ async fn every_write_function_refuses_a_scope_the_caller_may_only_read() {
         .await,
         "writing a Summary",
     );
-    assert_read_only(
-        w.write_community(
-            &caller,
-            &NewCommunity {
-                scope: Scope::new(READ_ONLY),
-                replaces: vec![r.community],
-                inherits: None,
-                members: vec![r.account],
-                content: "A regenerated Community.".into(),
-                as_of_valid: at(2024, 6, 1),
-                citations: vec![DerivedCitation::of(r.episode)],
-            },
-        )
-        .await,
-        "writing a Community",
-    );
-    for text in [
-        "Acme",
-        "An account on the gold plan.",
-        "Acme and its account.",
-    ] {
+    for text in ["Acme", "An account on the gold plan."] {
         let hash = support::vectors::text_hash(&r.w, text).await;
         assert_read_only(
             caller

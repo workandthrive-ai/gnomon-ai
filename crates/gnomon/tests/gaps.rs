@@ -1,7 +1,7 @@
 //! Seam 1 for the gap listing (`0004_search.sql`): for one Scope, what
 //! `maintain` repairs. That is the Edge Versions without a Sentence, the
 //! texts without an embedding, each listed once with its hash and itself, and
-//! the Nodes and Communities without a current Summary, through the Rust
+//! the Nodes without a current Summary, through the Rust
 //! core's Store API against real Postgres. The listing is paged by key, in
 //! one order on every call. The adversarial cases live in
 //! sql_boundary/sentences_and_gaps.rs.
@@ -13,9 +13,9 @@ mod support;
 use std::collections::HashSet;
 
 use gnomon::{
-    AsOf, Bound, BoundSide, BoundStatement, Caller, CommunityId, DerivedCitation, Direction,
-    EdgeId, EpisodeId, Gap, GapPage, NewCommunity, NewEdge, NewSummary, NodeId, Patch, Precision,
-    Scope, Traversal, ValidTime, VersionId,
+    AsOf, Bound, BoundSide, BoundStatement, Caller, DerivedCitation, Direction, EdgeId, EpisodeId,
+    Gap, GapPage, NewEdge, NewSummary, NodeId, Patch, Precision, Scope, Traversal, ValidTime,
+    VersionId,
 };
 use serde_json::json;
 use support::erasure::{SCOPE, World, at};
@@ -60,7 +60,6 @@ fn kind_rank(g: &Gap) -> usize {
         Gap::Sentence { .. } => 0,
         Gap::Embedding { .. } => 1,
         Gap::Summary { .. } => 2,
-        Gap::Community { .. } => 3,
         _ => panic!("a gap variant this test does not know: {g:?}"),
     }
 }
@@ -70,7 +69,6 @@ fn key(g: &Gap) -> (usize, Uuid, String) {
         Gap::Sentence { version, .. } => (version.0, String::new()),
         Gap::Embedding { text_hash, .. } => (Uuid::nil(), text_hash.clone()),
         Gap::Summary { node } => (node.0, String::new()),
-        Gap::Community { community } => (community.0, String::new()),
         _ => panic!("a gap variant this test does not know: {g:?}"),
     };
     (kind_rank(g), id, hash)
@@ -104,40 +102,6 @@ async fn summary(w: &World, node: NodeId, content: &str, episode: EpisodeId) -> 
             scope: Scope::new(SCOPE),
             node,
             content: content.into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: vec![DerivedCitation::of(episode)],
-        },
-    )
-    .await
-    .unwrap()
-}
-
-async fn community(
-    w: &World,
-    replaces: Vec<CommunityId>,
-    members: Vec<NodeId>,
-    episode: EpisodeId,
-) -> CommunityId {
-    community_in(&w.caller(), w, SCOPE, replaces, members, episode).await
-}
-
-/// As [`community`], in `scope`, written by `caller`.
-async fn community_in(
-    caller: &Caller<'_>,
-    w: &World,
-    scope: &str,
-    replaces: Vec<CommunityId>,
-    members: Vec<NodeId>,
-    episode: EpisodeId,
-) -> CommunityId {
-    w.write_community(
-        caller,
-        &NewCommunity {
-            scope: Scope::new(scope),
-            replaces,
-            inherits: None,
-            members,
-            content: "A group.".into(),
             as_of_valid: at(2024, 6, 1),
             citations: vec![DerivedCitation::of(episode)],
         },
@@ -240,12 +204,6 @@ async fn each_kind_of_gap_is_listed_until_it_is_repaired() {
         .await
         .unwrap();
 
-    // A Community, then its embedding.
-    community(&w, vec![], vec![ada, acme], f).await;
-    assert_eq!(gaps(&w).await, vec![embedding(&w, "A group.").await]);
-    embed_text(&w, SCOPE, "A group.", &rng.unit())
-        .await
-        .unwrap();
     assert_eq!(gaps(&w).await, vec![]);
 
     // A regenerated Summary closes the old one, which keeps its embedding.
@@ -348,76 +306,6 @@ async fn a_node_with_no_current_version_needs_no_summary() {
         .await
         .unwrap();
     assert_eq!(summaries(gaps(&w).await), vec![]);
-}
-
-fn communities(gaps: Vec<Gap>) -> Vec<Gap> {
-    gaps.into_iter()
-        .filter(|g| matches!(g, Gap::Community { .. }))
-        .collect()
-}
-
-#[tokio::test]
-async fn a_community_whose_replacement_an_erasure_removed_is_listed_until_its_nodes_have_one_again()
-{
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let e = w.episode(at(2024, 2, 1), None).await;
-    let ada = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
-        .await;
-    let acme = w
-        .node("company", f, ValidTime::UNKNOWN, json!({ "name": "Acme" }))
-        .await;
-    let bob = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Bob" }))
-        .await;
-    // Three generations, the last drawn on E. Each closes the one before,
-    // and the members drift, so the first shares no Node with the last.
-    let c1 = community(&w, vec![], vec![ada, acme], f).await;
-    let c2 = community(&w, vec![c1], vec![acme, bob], f).await;
-    let c3 = community(&w, vec![c2], vec![bob], e).await;
-    // And a current Community of another Node, which replaces none of them.
-    let dan = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Dan" }))
-        .await;
-    community(&w, vec![], vec![dan], f).await;
-    assert_eq!(communities(gaps(&w).await), vec![]);
-
-    w.erase(e).await;
-
-    // The current Community is gone. The one it replaced is closed and has
-    // no successor, so its group has no current Summary. The first still has
-    // its successor, which is closed but stands.
-    assert!(!w.exists("community", c3.0).await);
-    assert_eq!(
-        communities(gaps(&w).await),
-        vec![Gap::Community { community: c2 }]
-    );
-
-    // Written again, its Nodes have a current Community.
-    community(&w, vec![], vec![acme, bob], f).await;
-    assert_eq!(communities(gaps(&w).await), vec![]);
-
-    // A write that regroups Nodes leaves no gap, though the Nodes it drops
-    // are in no current Community: the Community it closed has a
-    // replacement.
-    let regrouped = community(&w, vec![], vec![ada], f).await;
-    let current = w
-        .caller()
-        .read_communities(w.tenant, acme, AsOf::current(at(2024, 6, 1)))
-        .await
-        .unwrap();
-    let mut replaces: Vec<CommunityId> = current.iter().map(|c| c.id).collect();
-    replaces.push(regrouped);
-    community(&w, replaces, vec![bob], f).await;
-    assert!(
-        w.caller()
-            .read_communities(w.tenant, ada, AsOf::current(at(2024, 6, 1)))
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(communities(gaps(&w).await), vec![]);
 }
 
 #[tokio::test]
@@ -682,43 +570,6 @@ async fn the_listing_pages_by_key_in_one_order_on_every_call() {
 }
 
 #[tokio::test]
-async fn the_listing_pages_through_community_gaps_by_key() {
-    // Two Communities, each closed by a replacement an Erasure removes.
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let e = w.episode(at(2024, 2, 1), None).await;
-    let mut lost = Vec::new();
-    for node in named_nodes(&w, f, 0, 2).await {
-        let first = community(&w, vec![], vec![node], f).await;
-        community(&w, vec![first], vec![node], e).await;
-        lost.push(Gap::Community { community: first });
-    }
-    w.erase(e).await;
-    let full = gaps(&w).await;
-    let listed: Vec<Gap> = communities(full.clone());
-    assert_eq!(set(listed.clone()), set(lost));
-    assert_eq!(listed.len(), 2);
-
-    let mut paged = Vec::new();
-    let mut after = None;
-    loop {
-        let page = w
-            .caller()
-            .list_gaps(w.tenant, &Scope::new(SCOPE), after.as_ref(), 1)
-            .await
-            .unwrap();
-        paged.extend(page.gaps);
-        // A page of one names each gap once, so no more pages than gaps.
-        assert!(paged.len() <= full.len(), "{paged:?}");
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-    }
-    assert_eq!(paged, full);
-}
-
-#[tokio::test]
 async fn the_listing_reads_the_text_of_each_gap_on_the_page_by_key() {
     // 4,000 names, each also its Version's whole text, and 4,000 Summaries
     // have no embedding. The page itself reads each table at most once. Then
@@ -857,7 +708,6 @@ async fn repair(w: &World, g: &Gap, rng: &mut Rng, episode: EpisodeId) {
         Gap::Summary { node } => {
             summary(w, *node, &format!("Summary of {}", node.0), episode).await;
         }
-        Gap::Community { .. } => unreachable!("no Community gap here"),
         _ => panic!("a gap variant this test does not know: {g:?}"),
     }
 }
@@ -877,8 +727,8 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
     let globex = w
         .node_in("billing", "company", billing, json!({ "name": "Globex" }))
         .await;
-    // An Edge of billing from its Node to support's, so it has every kind of
-    // gap there, a Summary and a Community among them.
+    // An Edge of billing between two of its Nodes, and a Summary of one, so
+    // it has every kind of gap there.
     w.edge_in("billing", cy, globex, billing, json!({})).await;
     w.write_summary(
         &w.worker_in("billing"),
@@ -892,21 +742,6 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
     )
     .await
     .unwrap();
-    w.write_community(
-        &w.worker_in("billing"),
-        &NewCommunity {
-            scope: Scope::new("billing"),
-            replaces: vec![],
-            inherits: None,
-            members: vec![cy, globex],
-            content: "Cy and Globex.".into(),
-            as_of_valid: at(2024, 6, 1),
-            citations: vec![DerivedCitation::of(billing)],
-        },
-    )
-    .await
-    .unwrap();
-
     let both = w.seeing(&[SCOPE, "billing"]);
     let support_gaps = all_gaps(&both, &w, SCOPE).await;
     let billing_gaps = all_gaps(&both, &w, "billing").await;
@@ -921,8 +756,7 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
             .query_typed(
                 "select id from gnomon.version where scope = 'billing'
              union all select id from gnomon.node where scope = 'billing'
-             union all select id from gnomon.summary where scope = 'billing'
-             union all select id from gnomon.community where scope = 'billing'",
+             union all select id from gnomon.summary where scope = 'billing'",
                 &[],
             )
             .await
@@ -958,17 +792,13 @@ async fn a_scope_lists_only_its_own_gaps_even_for_a_caller_who_sees_others() {
         assert!(in_billing.contains(&id), "billing listed {id}");
     }
     // Cy has a Summary, so only Globex lacks one.
-    let mut expected = embeddings(&w, &["Cy", "Globex", "Cy.", "Cy and Globex."]).await;
+    let mut expected = embeddings(&w, &["Cy", "Globex", "Cy."]).await;
     expected.push(Gap::Summary { node: globex });
     for expected in &expected {
         assert!(billing_gaps.contains(expected), "{expected:?}");
     }
     let kinds: HashSet<usize> = billing_gaps.iter().map(kind_rank).collect();
-    assert_eq!(
-        kinds.len(),
-        3,
-        "billing has every kind but one: {billing_gaps:?}"
-    );
+    assert_eq!(kinds.len(), 3, "billing has every kind: {billing_gaps:?}");
     assert_eq!(billing_gaps.len(), expected.len() + 1);
 }
 
@@ -1006,75 +836,6 @@ async fn a_node_with_a_summary_in_another_scope_alone_still_needs_one_in_its_own
         all_gaps(&both, &w, SCOPE)
             .await
             .contains(&Gap::Summary { node: ada })
-    );
-}
-
-#[tokio::test]
-async fn a_community_gap_of_another_scope_is_listed_only_in_its_own() {
-    // A billing Community lost its replacement to an Erasure. This caller
-    // sees both Scopes.
-    let w = World::new().await;
-    let billing = w
-        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
-        .await;
-    let e = w.episode_in("billing", at(2024, 2, 1), "erased").await;
-    let cy = w
-        .node_in("billing", "account", billing, json!({ "name": "Cy" }))
-        .await;
-    let both = w.seeing(&[SCOPE, "billing"]);
-    let first = community_in(&both, &w, "billing", vec![], vec![cy], billing).await;
-    community_in(&both, &w, "billing", vec![first], vec![cy], e).await;
-    w.worker_in("billing")
-        .erase_episode(w.tenant, e)
-        .await
-        .unwrap();
-    let gap = Gap::Community { community: first };
-
-    assert!(all_gaps(&both, &w, "billing").await.contains(&gap));
-    assert!(!all_gaps(&both, &w, SCOPE).await.contains(&gap));
-}
-
-#[tokio::test]
-async fn a_community_written_in_another_scope_when_one_closed_is_not_its_replacement() {
-    // One transaction replaces a support Community and writes a billing one.
-    // An Erasure then removes the replacement, so the support Community is
-    // closed with no replacement in its own Scope.
-    let w = World::new().await;
-    let f = w.episode(at(2024, 1, 1), None).await;
-    let e = w.episode(at(2024, 2, 1), None).await;
-    let ada = w
-        .node("account", f, ValidTime::UNKNOWN, json!({ "name": "Ada" }))
-        .await;
-    let billing = w
-        .episode_in("billing", at(2024, 1, 1), "a billing Episode")
-        .await;
-    let cy = w
-        .node_in("billing", "account", billing, json!({ "name": "Cy" }))
-        .await;
-    let first = community(&w, vec![], vec![ada], f).await;
-    let new = |scope: &str, replaces, member, episode| NewCommunity {
-        scope: Scope::new(scope),
-        replaces,
-        inherits: None,
-        members: vec![member],
-        content: "A group.".into(),
-        as_of_valid: at(2024, 6, 1),
-        citations: vec![DerivedCitation::of(episode)],
-    };
-    let both = w.seeing(&[SCOPE, "billing"]);
-    let mut tx = both.transaction(w.tenant).await.unwrap();
-    w.write_community_in(&mut tx, &new(SCOPE, vec![first], ada, e))
-        .await
-        .unwrap();
-    w.write_community_in(&mut tx, &new("billing", vec![], cy, billing))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    w.erase(e).await;
-
-    assert_eq!(
-        communities(all_gaps(&both, &w, SCOPE).await),
-        vec![Gap::Community { community: first }]
     );
 }
 

@@ -29,7 +29,6 @@
 //! The queue: [`Pipeline::run_queue`] claims due stage records and runs them, and
 //! [`Pipeline::work`] loops around it (#43, `queue.rs`).
 
-mod communities;
 mod context;
 mod contradict;
 mod embeddings;
@@ -49,13 +48,9 @@ mod turns;
 mod usage;
 pub mod valid_time;
 
-pub use communities::{
-    CommunityDetector, CommunityGraph, CommunityOutcome, CommunityRefresh, CommunityReport,
-    DEFAULT_COMMUNITY_SIZE_CAP, GraphEdge, LeidenDetector,
-};
 pub use context::{
-    BoundPrecision, BoundRow, BytesCounter, CitationRow, CommunityRow, Context, ContextRequest,
-    ContextRow, EdgeRow, NodeRow, SummaryRow, TokenCounter,
+    BoundPrecision, BoundRow, BytesCounter, CitationRow, Context, ContextRequest, ContextRow,
+    EdgeRow, NodeRow, SummaryRow, TokenCounter,
 };
 pub use format::{
     Format, Formatter, JsonFormatter, MarkdownFormatter, ToonFormatter, UnknownFormat,
@@ -196,9 +191,9 @@ pub struct Timing {
     /// be used up in minutes.
     pub retry_for: Duration,
     /// How often a stage's Store transaction runs again after a conflict. The
-    /// Sentence stage, the Summary and Community refreshes and `maintain` read
-    /// and call the model again at most as often, after the Store refuses a
-    /// Sentence, a Summary or a Community because of an Erasure (ADR-0054).
+    /// Sentence stage, the Summary refresh and `maintain` read and call the model
+    /// again at most as often, after the Store refuses a Sentence or a Summary
+    /// because of an Erasure (ADR-0054).
     pub conflict_reruns: u32,
     /// The wait before the first rerun. Each later wait is twice the one
     /// before.
@@ -351,9 +346,6 @@ pub struct Pipeline {
     scope_lock_timeout: Duration,
     allow_source_retractions: bool,
     summary_min_changes: usize,
-    community_min_changes: usize,
-    community_size_cap: usize,
-    community_detector: Option<Arc<dyn CommunityDetector>>,
 }
 
 /// One Episode to add.
@@ -589,9 +581,6 @@ impl Pipeline {
             scope_lock_timeout: PipelineConfig::default().scope_lock_timeout(),
             allow_source_retractions: true,
             summary_min_changes: PipelineConfig::default().summary_min_changes,
-            community_min_changes: PipelineConfig::default().community_min_changes,
-            community_size_cap: PipelineConfig::default().community_size_cap,
-            community_detector: None,
         }
     }
 
@@ -603,32 +592,10 @@ impl Pipeline {
         self.max_background = config.max_background_episodes;
         self.allow_source_retractions = config.allow_source_retractions;
         self.summary_min_changes = config.summary_min_changes;
-        self.community_min_changes = config.community_min_changes;
-        self.community_size_cap = config.community_size_cap;
         self.timing.stage_deadline = config.stage_deadline();
         self.timing.lease_margin = config.lease_margin();
         self.queue.deadline_grace = config.queue_grace();
         self.scope_lock_timeout = config.scope_lock_timeout();
-        self
-    }
-
-    /// Sets how many changes a Community waits for before a refresh
-    /// regenerates its Summary (#38). A new Community is written at once.
-    pub fn with_community_min_changes(mut self, changes: usize) -> Pipeline {
-        self.community_min_changes = changes;
-        self
-    }
-
-    /// Sets the most Nodes in a Community the default detector builds (#38).
-    pub fn with_community_size_cap(mut self, cap: usize) -> Pipeline {
-        self.community_size_cap = cap;
-        self
-    }
-
-    /// Replaces the default detector, which warm-starts Leiden, with
-    /// `detector` (ADR-0022). The size cap applies only to the default.
-    pub fn with_community_detector(mut self, detector: Arc<dyn CommunityDetector>) -> Pipeline {
-        self.community_detector = Some(detector);
         self
     }
 

@@ -7,7 +7,7 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   pending record commit with a Node the transaction creates, and neither shows outside it before the
   commit. Every call that stores a stage's output commits it with the stage record in one
   transaction, and a rollback or a drop saves neither: recording an Episode with its first pending
-  record, a Node, an Edge, a Sentence, an embedding, a Summary and a Community, the embedding seen
+  record, a Node, an Edge, a Sentence, an embedding and a Summary, the embedding seen
   through the gap it repairs. A transaction whose output is refused commits nothing, the record and
   an earlier write in it included. A finish whose claim was lost, because the lease of zero expired
   and another claim took the record, fails with `Error::StageClaimLost`, and the output rolls back
@@ -36,34 +36,30 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   Scope, part of the foreign key to the Episode. The test adds a `text` column, an identifier column
   of up to 200 characters, a `jsonb` and a `varchar(200)` column in a rolled-back transaction and
   shows the check naming all four.
-- `crates/gnomon/tests/summaries.rs` is seam 1 for Summaries and Communities (ADR-0003, ADR-0014,
+- `crates/gnomon/tests/summaries.rs` is seam 1 for Summaries (ADR-0003, ADR-0014,
   ADR-0015). A Summary of a Node is read with its Citations, each with an optional property and
   place, from the valid-at instant it was written for and not before. Regenerating it closes the old
   row, which a read at an earlier known-at instant still finds, and deletes nothing. A Node that an
   Edge of another Scope joins has one Summary in each Scope, and each Scope's caller reads only its
   own. A Citation of an Episode of another Scope the caller sees, of an Episode it cannot see, or
-  none at all is refused, and so is a Summary in a Scope or of a Node the caller cannot see. A
-  Community is read with its Nodes and Citations, and its regeneration names the Community it
-  replaces and closes it. A Node of another Scope is refused as a Community's member even when the
-  caller sees it, and so is a Community of no Node. Another Tenant and another Scope read neither.
-  Retract Episode changes neither, and a Summary or Community that cites an Episode retracted by
+  none at all is refused, and so is a Summary in a Scope or of a Node the caller cannot see. Another Tenant and another Scope read none.
+  Retract Episode changes no Summary, and a Summary that cites an Episode retracted by
   then is refused at commit, even beside one that stands (#258). Erase Episode removes every
-  Summary and Community that cites the Episode, closed or open, and no other when it erases no Edge.
+  Summary that cites the Episode, closed or open, and no other when it erases no Edge.
   Erasing a Node removes its Summaries in every Scope, one in a Scope the worker cannot see among
-  them, and the Communities that hold it. Erasing a Scope removes its rows and the Summaries of its
+  them. Erasing a Scope removes its rows and the Summaries of its
   Nodes in other Scopes. Each Erasure also removes the Summaries of the Nodes at both ends of an Edge
-  it erases and the Communities that hold them, and leaves those of a Node no erased Edge joins.
+  it erases, and leaves those of a Node no erased Edge joins.
   Erase Episode removes more for a Node that loses a name (ADR-0054, [erasure.md](erasure.md)). A
   Node Erase Episode would leave bare, that loses no name and is no end of an Edge it erases, stays
   while a Summary that cites another Episode names it. A Summary commits
-  with the stage records its transaction writes. A Summary and a Community take the erasure count of
+  with the stage records its transaction writes. A Summary takes the erasure count of
   their writer's reading (ADR-0054, [erasure.md](erasure.md)). A count an Erasure moved refuses the
   write, which leaves no row, and a null count is refused. A first Summary of another Scope's Node is
   refused when the Erasure reached only the Node's Scope, and when it reached only the Summary's. A
   write beside a running Erase Episode, Erase Node or Erase Edge waits at the count and is refused,
   each of the three waits for a write that came first and removes what it stored, and a transaction
-  of several Communities neither deadlocks
-  with an Erasure of a later one's member nor keeps an earlier one when a later one is refused.
+  of several Summaries neither deadlocks with an Erasure of a later one's Node nor keeps an earlier one when a later one is refused.
 - `crates/gnomon/tests/sentences.rs` is seam 1 for storing a Sentence (ADR-0013). Storing one adds,
   removes and changes no Version row or Recorded time, and the next call finds the Edge Version by a
   word only the Sentence holds while no embedding exists. Inside the storing transaction its words
@@ -87,7 +83,7 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   whose Edge was erased during the call drops out. A `9GW01` for a Version
   that stays fails the stage for good after one call. A Version the model refused before an Erasure
   is put to it again. A conflict runs the transaction again with the same reply and no second call.
-- `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them
+- `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are three kinds, and one of them
   is a missing embedding, which has its text and the hash of that text and no ID. Each kind is
   listed until it is repaired. An Edge Version without a Sentence is listed for that alone, then the
   Sentence's missing embedding. A `different_from` Edge with no Sentence is listed for none by
@@ -95,12 +91,9 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   (ADR-0012). A Node Version's text and its names and Aliases are listed, as one
   gap where they are the same text. A rename lists the new text and not the name it replaced, whose
   embedding may still be stored. A Node with a current Version and no current Summary is listed,
-  then the Summary's missing embedding, and a Community's. A closed row keeps its embedding, and one
+  then the Summary's missing embedding. A closed row keeps its embedding, and one
   without stays a gap. Two Nodes with one name are one gap, which one embedding fills. A bare Node
-  and a retracted Node need no Summary. Of three generations of a Community with drifting members,
-  erasing the Episode the current one cites lists the one it replaced, not the first, until its
-  Nodes have a current Community again; a write that regroups Nodes, closing a Community and holding
-  none of its Nodes, leaves no gap. Erasing an Episode lists every Edge Version it reopened or
+  and a retracted Node need no Summary.  Erasing an Episode lists every Edge Version it reopened or
   replayed for a Sentence, then the one embedding of the Sentence they share, and nothing once it is
   stored. A Refinement Version is listed for a Sentence, and the same Sentence stored again needs no
   embedding. Every listing is checked to be in the promised order: by kind, then ID, or hash for the

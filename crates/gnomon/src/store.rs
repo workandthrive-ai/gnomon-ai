@@ -27,13 +27,13 @@ use crate::transaction::{
     default_tenant, due_pair, ledger_and_dimension,
 };
 use crate::{
-    AsOf, BoundOutcome, BoundStatement, Citation, Community, CommunityId, DueCount, DuePair,
-    EdgeId, EdgeVersion, EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction,
-    Error, Gap, GapCursor, GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim,
-    MaintainOutcome, Mention, MergeRule, NewCommunity, NewEdge, NewEpisode, NewKind, NewNode,
-    NewSummary, NodeEpisode, NodeId, NodeVersion, Patch, ResolutionCandidate, Retraction, Scope,
-    ScopeEdge, SearchRequest, SearchResults, StageRecord, StageWrite, Step, Summary, SummaryId,
-    TenantId, Traversal, UnavailableReason, UnembeddedPassage, VersionId, WriteOutcome,
+    AsOf, BoundOutcome, BoundStatement, Citation, DueCount, DuePair, EdgeId, EdgeVersion,
+    EndOfValidity, Episode, EpisodeErasure, EpisodeId, EpisodeRetraction, Error, Gap, GapCursor,
+    GapFailure, GapKey, GapPage, GraphErasure, Kind, MaintainClaim, MaintainOutcome, Mention,
+    MergeRule, NewEdge, NewEpisode, NewKind, NewNode, NewSummary, NodeEpisode, NodeId, NodeVersion,
+    Patch, ResolutionCandidate, Retraction, Scope, ScopeEdge, SearchRequest, SearchResults,
+    StageRecord, StageWrite, Step, Summary, SummaryId, TenantId, Traversal, UnavailableReason,
+    UnembeddedPassage, VersionId, WriteOutcome,
 };
 
 /// How many times a single call runs again after an [`Error::Conflict`],
@@ -751,7 +751,7 @@ impl Caller<'_> {
     ///
     /// The vector is stored once for each distinct text in the Scope, and
     /// attached to every row of the Scope with that text: the Versions,
-    /// Summaries and Communities it makes vector Search find, and the names
+    /// Summaries it makes vector Search find, and the names
     /// and Aliases it makes [`resolve`](Self::resolve) match. When the text
     /// has a vector already, that one stays and `embedding` is not used, and
     /// a row with the text that lacks it gets it. A text written later gets
@@ -988,7 +988,7 @@ impl Caller<'_> {
     /// Episode twice retracts nothing the second time.
     ///
     /// A later write that names the retracted Episode in a Contribution,
-    /// statement, bound statement or Citation, of a Version, a Summary or a Community, this
+    /// statement, bound statement or Citation, of a Version or a Summary, this
     /// caller's or any other's, fails at commit with [`Error::InvalidWrite`],
     /// so an `add_episode` whose graph stage was running ends with that stage
     /// failed (ADR-0028).
@@ -1015,12 +1015,11 @@ impl Caller<'_> {
     /// The result names only the Nodes and Edges the caller can read.
     ///
     /// The generated texts that drew on what it removes go too, current and
-    /// closed, in every Scope (ADR-0054): the Summaries and Communities that
-    /// cite the Episode, the Sentences of the Edge Versions it removes or
-    /// works out again, and the Summaries of the Nodes at both ends of an
-    /// Edge it erases, with the Communities that hold them. A Node left
-    /// without a name it had loses the Sentences of all its Edges, its own and
-    /// its neighbours' Summaries, and the Communities that hold any of them.
+    /// closed, in every Scope (ADR-0054): the Summaries that cite the Episode,
+    /// the Sentences of the Edge Versions it removes or works out again, and
+    /// the Summaries of the Nodes at both ends of an Edge it erases. A Node
+    /// left without a name it had loses the Sentences of all its Edges, and
+    /// its own and its neighbours' Summaries.
     ///
     /// Erasure is a definer function that the migrations grant to no caller
     /// role, so a call fails with [`Error::Forbidden`] until the deployment
@@ -1046,8 +1045,8 @@ impl Caller<'_> {
     /// Erases a Node (ADR-0003): its Versions, Contributions, statements and
     /// Citations, and every Edge that joins it, whatever the Edge's Scope,
     /// with that Edge's own rows. Every Summary of the Node and of the Node at
-    /// the other end of each such Edge goes, and every Community that holds
-    /// one of them, current and closed, in every Scope (ADR-0054). An
+    /// the other end of each such Edge goes, current and closed, in every Scope
+    /// (ADR-0054). An
     /// endpoint of such an Edge left with nothing is erased too, in whichever
     /// Scope it is, when no other Edge joins it. So the same request removes
     /// the same rows for every caller, and the result names only the Nodes and
@@ -1067,8 +1066,7 @@ impl Caller<'_> {
     }
 
     /// Erases an Edge (ADR-0003): its Versions, Contributions, statements,
-    /// Citations and Sentences. The Summaries of the Nodes at both ends go,
-    /// and the Communities that hold them, as
+    /// Citations and Sentences. The Summaries of the Nodes at both ends go, as
     /// [`erase_node`](Self::erase_node) removes them. Each endpoint left with
     /// nothing is erased too, and the Episodes stay.
     /// The Edge must be one the caller can read and write. It is granted as
@@ -1084,8 +1082,8 @@ impl Caller<'_> {
     /// Erases a Scope (ADR-0003): every row in it, its Episodes among them,
     /// and every Edge of another Scope that joins one of its Nodes, with that
     /// Edge's own rows. In every other Scope, the Summaries of its Nodes and
-    /// of the Nodes at both ends of each erased Edge go, and the Communities
-    /// that hold them. An endpoint outside the Scope left with nothing is
+    /// of the Nodes at both ends of each erased Edge go. An endpoint outside
+    /// the Scope left with nothing is
     /// erased too, as [`erase_node`](Self::erase_node) erases one. Nothing
     /// else outside the Scope changes. The caller must be able to read and
     /// write the Scope.
@@ -1131,8 +1129,7 @@ impl Caller<'_> {
     /// of ID: those that state a value, a statement or a bound of the Node or
     /// of an Edge that joins it, those that a current or closed Version of
     /// either cites, and those that a current or closed Summary of the Node
-    /// cites. Communities are left out, because they cite Episodes about
-    /// other Nodes too.
+    /// cites.
     ///
     /// Erase Node and Erase Edge keep these Episodes, so their text can still
     /// name what the Node was (ADR-0003). The README's data protection
@@ -1310,39 +1307,6 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.write_summary(summary, erasure_count, node_erasure_count))
     }
 
-    /// Writes a Community of Nodes with its Summary and returns its ID. The
-    /// current Communities it names in `replaces` are closed, as
-    /// [`write_summary`](Self::write_summary) closes a Summary. A stage
-    /// writes it with its stage records in one [`Transaction`], as it writes a
-    /// Summary.
-    ///
-    /// Every Node must be one the caller sees in the Community's own Scope,
-    /// and a Node of another Scope is refused even when the caller sees it
-    /// (ADR-0014). That, no Node, a Community in `replaces` that is not a
-    /// current one of the Scope, an `inherits` that is not in `replaces`, and
-    /// the refusals of `write_summary`, fail with [`Error::InvalidWrite`].
-    ///
-    /// `erasure_count` is the count of the Community's Scope that
-    /// [`erasure_count`](Self::erasure_count) returned before the writer read
-    /// its inputs. A moved count refuses the write as
-    /// [`write_summary`](Self::write_summary) does. Each Node of a Community
-    /// is in its Scope, so no other Scope's count is checked.
-    ///
-    /// The new row's lasting ID is the one `inherits` names, or else its own
-    /// row's ID (ADR-0022). A Node in two current Communities fails the
-    /// commit with [`Error::InvalidWrite`], so a transaction may write and end
-    /// Communities in any order. Write first where you can:
-    /// [`end_community`](Self::end_community) locks Nodes, and a write after it
-    /// can deadlock with an Erasure ([`Transaction`]).
-    pub async fn write_community(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        community: &NewCommunity,
-        erasure_count: i64,
-    ) -> Result<CommunityId, Error> {
-        single!(self, tenant.into(), tx => tx.write_community(community, erasure_count))
-    }
-
     /// Reads the Summaries of a Node As-of `as_of`: in each of the caller's
     /// Scopes, the one held at the known-at instant, if it was written for a
     /// valid-at instant on or before `as_of.valid_at` (ADR-0015). They come in
@@ -1354,28 +1318,6 @@ impl Caller<'_> {
         as_of: AsOf,
     ) -> Result<Vec<Summary>, Error> {
         single!(self, tenant.into(), tx => tx.read_summaries(node, as_of))
-    }
-
-    /// Ends a current Community of `scope` that no write replaces, and records
-    /// that it ended on purpose, so the gap listing skips it (ADR-0022). A
-    /// Community that is not current, or is not in a Scope the caller may
-    /// write, fails with [`Error::InvalidWrite`].
-    pub async fn end_community(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        scope: &Scope,
-        community: CommunityId,
-    ) -> Result<(), Error> {
-        single!(self, tenant.into(), tx => tx.end_community(scope, community))
-    }
-
-    /// Reads the current Communities of `scope`, in order of ID.
-    pub async fn read_scope_communities(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        scope: &Scope,
-    ) -> Result<Vec<Community>, Error> {
-        single!(self, tenant.into(), tx => tx.read_scope_communities(scope))
     }
 
     /// Reads the Summaries in `scope` of the Nodes of `scope` As-of `as_of`,
@@ -1391,8 +1333,7 @@ impl Caller<'_> {
     }
 
     /// Reads the Edge Versions of `scope` As-of `as_of` whose Edge joins two
-    /// different Nodes of `scope`, with their Sentences, in order of Edge. The
-    /// Pipeline builds the graph its Community detector reads from them.
+    /// different Nodes of `scope`, with their Sentences, in order of Edge.
     pub async fn read_scope_edges(
         &self,
         tenant: impl Into<Option<TenantId>>,
@@ -1402,33 +1343,8 @@ impl Caller<'_> {
         single!(self, tenant.into(), tx => tx.read_scope_edges(scope, as_of))
     }
 
-    /// Reads the Communities that hold a Node As-of `as_of`, as
-    /// [`read_summaries`](Self::read_summaries) reads Summaries, in order of
-    /// Scope and then of ID.
-    pub async fn read_communities(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        node: NodeId,
-        as_of: AsOf,
-    ) -> Result<Vec<Community>, Error> {
-        single!(self, tenant.into(), tx => tx.read_communities(node, as_of))
-    }
-
-    /// Reads one Community by its ID As-of `as_of`, as
-    /// [`read_communities`](Self::read_communities) reads them: the Community
-    /// the caller sees that was held then, or `None`. It reads what a Search
-    /// found.
-    pub async fn read_community(
-        &self,
-        tenant: impl Into<Option<TenantId>>,
-        community: CommunityId,
-        as_of: AsOf,
-    ) -> Result<Option<Community>, Error> {
-        single!(self, tenant.into(), tx => tx.read_community(community, as_of))
-    }
-
     /// Search: two ranked lists of what matches `request` As-of its instants,
-    /// best first. One fuses the Versions, Summaries and Communities, at most
+    /// best first. One fuses the Versions and Summaries, at most
     /// `limit` of them. The other holds the Episodes, at most the request's
     /// [`episode_limit`](SearchRequest::episode_limit) of them.
     ///
@@ -1442,7 +1358,7 @@ impl Caller<'_> {
     /// candidates: mentions, the Episodes citing a candidate, and
     /// connectedness, the Edges joining the Nodes it is about. Both are
     /// counted at search time over the rows the caller can see at the As-of
-    /// instants, and neither adds a candidate. A Summary or Community is
+    /// instants, and neither adds a candidate. A Summary is
     /// found only when its Recorded time contains the known-at instant and
     /// the valid-at instant is on or after the one it was written for
     /// (ADR-0015).
@@ -1528,12 +1444,11 @@ impl Caller<'_> {
     /// The erasure count of `scope`: how many Erasures have reached it. It
     /// says nothing of what they erased (ADR-0054).
     ///
-    /// A writer of a Sentence, a Summary or a Community reads it before it
-    /// reads the inputs it writes from, and passes it to
-    /// [`store_sentence`](Self::store_sentence),
-    /// [`write_summary`](Self::write_summary) or
-    /// [`write_community`](Self::write_community), which refuses the write if
-    /// the count has moved. Read in the other order, an
+    /// A writer of a Sentence or a Summary reads it before it reads the inputs
+    /// it writes from, and passes it to
+    /// [`store_sentence`](Self::store_sentence) or
+    /// [`write_summary`](Self::write_summary), which refuses the write if the
+    /// count has moved. Read in the other order, an
     /// Erasure between the two reads would go unnoticed. A Scope the caller
     /// cannot see is refused with [`Error::InvalidWrite`], as the other reads
     /// of a named Scope refuse it.
@@ -1609,8 +1524,8 @@ impl Caller<'_> {
     /// each kind. The Pipeline's Sentence and embeddings stages repair these,
     /// so a backlog elsewhere in the Scope costs an `add_episode` call
     /// nothing. An Edge stated with no property value cites its Episode under
-    /// `holds`, so it is among them. A Summary or a Community is never an
-    /// Episode's, so the listing holds none. The order and the names of the
+    /// `holds`, so it is among them. A Summary is never an Episode's, so the
+    /// listing holds none. The order and the names of the
     /// gaps are those of [`list_gaps`](Self::list_gaps).
     ///
     /// A Scope the caller cannot see fails with [`Error::InvalidWrite`], and

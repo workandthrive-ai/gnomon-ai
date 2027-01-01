@@ -52,11 +52,11 @@
   bound too, while one closed before it stays, and a Citation a Version took only because the
   Episode reopened it goes. The no-residue test also writes a
   Summary that cites the erased Episode and is then regenerated to cite another, so a closed row
-  cites it, and a Community that cites both. Every row that cites the erased Episode goes, closed or
-  open, with its Citations and members, and the rows that cite the other alone stand. Each of the
-  four is embedded for Search and has a search text and token rows, and those of the two that cite
+  cites it. Every row that cites the erased Episode goes, closed or
+  open, with its Citations, and the rows that cite the other alone stand. Each of the
+  three is embedded for Search and has a search text and token rows, and those of the two that cite
   the erased Episode go with them while the counts match the token rows. Last, the test looks up the
-  hash of each text E alone gave, an Alias, two Sentences, a Summary and a Community, and of the
+  hash of each text E alone gave, an Alias, two Sentences and two Summaries, and of the
   Sentence the Erasure deleted, and finds no full vector and no search text with it. The Edge
   Version E never touches has a Sentence holding the marker that was embedded and then replaced and
   embedded again, so the full-vector check fails if a replaced Sentence's embedding is left.
@@ -81,7 +81,7 @@
   Edge and Erase Scope on the same data, each in a transaction that rolls back, as a user of one
   Scope and as a user of all three, and finds the same rows left after each, with a bare Node of a
   Scope the first user cannot read erased and named only to the second (#83). The data holds a
-  Sentence, a Summary and a Community in each Scope and a name only the erased Episode states, and
+  Sentence and a Summary in each Scope and a name only the erased Episode states, and
   the test names the texts each Erasure removes, so none stays because the caller cannot read it.
   The other tests show a
   write to an endpoint of an Edge the Erasure erases and a new Edge to the erased Node waiting for
@@ -91,25 +91,22 @@
   erased waits and fails once the Episode is gone. Last, `Caller::list_node_episodes` lists each Episode once,
   with its Scope, that states a value, an End of validity or a bound of the Node, replaced one of
   its Versions, states an Edge that joins it or that Edge's End of validity or bound, or a current
-  or closed Summary of it cites. It leaves out an Episode that only a Community holding the Node
-  cites, one behind a neighbour's own values and an unrelated one. A worker of the Node's Scope
+  or closed Summary of it cites. It leaves out one behind a neighbour's own values and an unrelated one. A worker of the Node's Scope
   lists none of another Scope's, a worker of that Scope lists only its own though it cannot read the
   Node, and a user of both lists each once.
 - `crates/gnomon/tests/summaries.rs` is seam 1 for what drew on an erased Edge (ADR-0054). An Edge
   of one Scope joins two Nodes of another. Erase Node, Edge and Scope, each made by a caller that
-  cannot read all three Scopes, leave no Summary of either end and no Community that holds one,
-  current or closed, in any Scope, with no search text, token row or full vector of theirs.
-  Each end has a closed Summary and a Community of its own. Erase Scope also removes the Sentence
+  cannot read all three Scopes, leave no Summary of either end, current or closed, in any Scope, with no search text, token row or full vector of theirs.
+  Each end has a closed Summary. Erase Scope also removes the Sentence
   another Scope holds of an Edge to one of its Nodes.
   The texts of the far Node's other neighbour stay, and each Scope that lost a text is asked for one
-  run of `maintain`, one that lost only a Summary and one that lost only a Community among them.
+  run of `maintain`, one that lost only a Summary among them.
   Erase Episode does the same for an Edge only the erased Episode stated, and not for one it only
   recomputes, and a bare endpoint goes with the Summary that drew on the erased Edge.
 
   It is also seam 1 for a name Erase Episode leaves a Node without (#641). Only the erased Episode
   states a Node's name, and other Episodes state its Edges. The Sentences of those Edges, current
-  and closed, one in a Scope the caller cannot see among them, and the Summaries and Communities of
-  the Node and its neighbours go, past row-level security, and Search finds the name nowhere. The
+  and closed, one in a Scope the caller cannot see among them, and the Summaries of the Node and its neighbours go, past row-level security, and Search finds the name nowhere. The
   texts of a neighbour's other neighbour stay, and a Scope that lost only a Sentence is asked for
   `maintain`. The other tests show that a name another Episode also states removes nothing, that a
   Node that keeps one name and loses another is reached, that a name only a closed Version holds
@@ -118,22 +115,20 @@
   the texts that held the name. `sentences.rs` shows the gap listing naming such a Version again.
 - `crates/gnomon/tests/no_residue_pipeline.rs` is seam 2: the same four Erasures over what the
   Pipeline wrote (ADR-0054). Random Episodes go through `add_episode` with a scripted chat model and
-  embedder, `maintain` writes the Sentences, Summaries, Communities and embeddings, and random
+  embedder, `maintain` writes the Sentences, Summaries and embeddings, and random
   Erasures of Episodes, Nodes and Edges follow, then an Erasure of one more Node and Edge and of the
   Scope. In every case the first Episode calls its account by a name no other Episode states, and
   the second calls the same account by the name the other Episodes use, which the scripted model
-  judges the same Node. So the second Episode's Sentence, the Summaries around it and a Community
-  hold a name it never stated. The first Episode is always among those erased. Only an Episode that
+  judges the same Node. So the second Episode's Sentence, and the Summaries around it hold a name it never stated. The first Episode is always among those erased. Only an Episode that
   creates its Node states such a name, since a later Alias would rewrite the list of Aliases and
   keep it (#539). After each Erasure, and after `maintain` runs again, no row of any table holds a
   value or a name that only an erased Episode stated, and no full vector of a text that held one is
   left (`support::erasure::assert_no_residue`). No table but the Episodes' holds a value or a name
   the graph held before and no longer does, since Erase Node and Erase Edge keep the Episodes
-  (`assert_held_nowhere`). Every Sentence, Summary and Community that drew on something the Erasure
+  (`assert_held_nowhere`). Every Sentence and Summary that drew on something the Erasure
   removed is gone, and every other is left as it was, except a Sentence of a recomputed Edge, which
   may go or stay. `maintain` gives neither model anything that was erased. The suite fails unless
-  each of the four Erasures removed a text, some texts had to be left, a name travelled into a
-  Sentence, a Summary and a Community, and the loss of a name alone reached a Sentence and a Summary
+  each of the four Erasures removed a text, some texts had to be left, a name travelled into a Sentence and a Summary, and the loss of a name alone reached a Sentence and a Summary
   that held it. `PROPTEST_RNG_SEED` fixes the cases.
 
   One more test has the scripted model erase the Episode that alone states a name while it writes a
@@ -285,15 +280,14 @@ each Tenant and Scope. Each Erasure advances it, once, for every Scope whose loc
 Node the Episode touched to lose a name, so it refuses a write in flight in a Scope where it removes
 nothing. A writer reads the count first (`gnomon.read_erasure_count`), then its inputs, and passes
 the count to the call that writes the text. `gnomon.require_erasure_count` refuses a moved count
-with `9GE01`. `gnomon.store_sentence`, `gnomon.write_summary` and `gnomon.write_community` make this
+with `9GE01`. `gnomon.store_sentence` and `gnomon.write_summary` make this
 check.
 
 `write_summary` checks two counts: that of the Summary's Scope and that of the Node's Scope, which
 differ when the Node is of another Scope. An Erasure that takes a name from a Node reaches the
 Node's Scope, and reaches the Summary's Scope only through an Edge there or a Summary already stored
 there, so a first Summary in flight would pass on its own Scope's count alone. It takes the two
-counts' locks in the order an Erasure does, by the locks' keys. `write_community` checks its own
-Scope's count alone, because every Node of a Community is in its Scope.
+counts' locks in the order an Erasure does, by the locks' keys. 
 
 The Scope locks do not order the two: a write and every Erasure but the erased Scope's own take them
 in shared mode, and Erase Episode locks no Edge of a neighbour. So the count has its own advisory
@@ -332,26 +326,20 @@ Past that the stage's record is left to be retried with `store.erasure_count_mov
 reports the same code and leaves its gaps. `sentence_stage.rs` shows these, and
 `no_residue_pipeline.rs` shows the name an Erasure removed during a call staying out.
 
-The Pipeline's Summary and Community refreshes read the counts before the graph too. A refused
+The Pipeline's Summary refresh reads the counts before the graph too. A refused
 Summary is dropped and its Node read and decided again, at most `Timing::conflict_reruns` times for
-that Node. A refused linked group commits nothing, and the refresh reads the count and the graph
-again and decides again, at most that often in one refresh. A group already committed is found as it
+that Node. A write already committed is found as it
 was written. A write refused as invalid counts as a refusal of an Erasure when a count the writer
-read has moved since. Past the bound the Node or the group has the outcome `ErasureCountMoved`,
+read has moved since. Past the bound the Node has the outcome `ErasureCountMoved`,
 which the HTTP API reports as `store.erasure_count_moved`, and is left for the next run. A queued
 `maintain` run that leaves one is recorded as failed with that code and is due again after its
 backoff, because an Erasure that deletes nothing of the Scope asks for no run there. `queue.rs`
 shows this.
-A linked group writes before it ends: `gnomon.end_community` takes Node locks without the count, so
-an end before the first write would hold them while it waited for the count.
-
 `sentences.rs` shows the refusal, the two orders of a write beside an Erasure, a batch of Sentences
 beside an Erasure of a later one's Edge, and that the check needs the lock: with a plain read the
-concurrency tests fail. `summaries.rs` shows the same for a Summary and a Community, beside each of
-Erase Episode, Erase Node and Erase Edge,
-`communities.rs` a group that ends and writes beside an Erasure and a refused group generated again
-whole, and `no_residue_pipeline.rs` a name erased during a Summary's or a Community's call and a
-refresh that reads the count before its inputs. `erase_graph.rs` shows each of the four Erasures
+concurrency tests fail. `summaries.rs` shows the same for a Summary, beside each of
+Erase Episode, Erase Node and Erase Edge, and `no_residue_pipeline.rs` a name erased during a
+Summary's call and a refresh that reads the count before its inputs. `erase_graph.rs` shows each of the four Erasures
 advancing the Scopes it reaches and no other. `maintain.rs` shows the run each of the four queues
 writing the removed texts again from inputs that hold nothing erased. It does not cover a Summary of
 another Scope's Node, which no run writes again (#645).
@@ -367,7 +355,7 @@ key checks give the Scope and Erasure's own probes do not. `query_plans.rs` show
 The other reads of an Erase Episode that lacked an index read a whole table or the whole Tenant's
 part of one, and #377 changes them with no change of what Erasure deletes:
 
-- The `not exists` probes on `contribution`, `version` and `community_member`, in
+- The `not exists` probes on `contribution` and `version`, in
   `erase_empty_nodes` and in the Edge delete of `erase_episode`, and the history guards on
   `contribution` and `bound_statement`, named no Scope, so the indexes that lead with the Tenant and
   the Scope were read over the Tenant's whole range, or not used. They name it now. A row of a Node

@@ -1,17 +1,14 @@
 //! Search, Resolution and embeddings.
 
-use std::collections::HashMap;
-
 use tokio_postgres::types::{FromSql, Type};
 
 use super::Transaction;
 use super::columns::{ColumnSource, Columns};
 use crate::child_span;
 use crate::{
-    BranchRank, CommunityId, ConversationFilter, EdgeId, EpisodeHit, EpisodeId, Error,
-    FullTextNameMatch, LastingCommunityId, Mention, NodeId, Passage, ResolutionCandidate, Scope,
-    SearchHit, SearchRequest, SearchResult, SearchResults, SignalRank, SummaryId,
-    UnembeddedPassage, VectorNameMatch, VersionId, Versioned,
+    BranchRank, ConversationFilter, EdgeId, EpisodeHit, EpisodeId, Error, FullTextNameMatch,
+    Mention, NodeId, Passage, ResolutionCandidate, Scope, SearchHit, SearchRequest, SearchResult,
+    SearchResults, SignalRank, SummaryId, UnembeddedPassage, VectorNameMatch, VersionId, Versioned,
 };
 
 /// The columns of a row of `gnomon.passages_without_embedding`.
@@ -170,46 +167,10 @@ impl Transaction {
                 ],
             )
             .await?;
-        let mut results = rows
+        let results = rows
             .iter()
             .map(|r| search_result(&Columns::new(r, 0, &SEARCH_HIT, "gnomon.search")))
             .collect::<Result<Vec<_>, _>>()?;
-        // A Community's lasting ID is not in the Search result of the Store, so
-        // the ones the page holds are read in one more query, under the same
-        // policies.
-        let communities: Vec<uuid::Uuid> = results
-            .iter()
-            .filter_map(|r| match r.hit {
-                SearchHit::Community(c) => Some(c.0),
-                _ => None,
-            })
-            .collect();
-        if !communities.is_empty() {
-            let lasting = self
-                .query(
-                    &format!(
-                        "select {} from gnomon.community
-                         where tenant_id = $1 and id = any($2)",
-                        LASTING_COMMUNITY.join(", ")
-                    ),
-                    &[
-                        (&self.tenant.0, Type::UUID),
-                        (&communities, Type::UUID_ARRAY),
-                    ],
-                )
-                .await?;
-            let lasting = lasting
-                .iter()
-                .map(|r| {
-                    lasting_community(&Columns::new(r, 0, &LASTING_COMMUNITY, "gnomon.community"))
-                })
-                .collect::<Result<HashMap<_, _>, _>>()?;
-            for result in &mut results {
-                if let SearchHit::Community(c) = result.hit {
-                    result.lasting_community = lasting.get(&c).copied();
-                }
-            }
-        }
         let episodes = self.search_episodes(request, embedding.as_ref()).await?;
         self.done(call, SearchResults { results, episodes })
     }
@@ -314,10 +275,6 @@ const EPISODE_HIT: [&str; 14] = [
     "full_text_rank",
 ];
 
-/// The columns of `gnomon.community` that a Search reads for the Communities
-/// it found.
-const LASTING_COMMUNITY: [&str; 2] = ["id", "lasting_id"];
-
 /// A Resolution candidate from `columns`, a shape of [`CANDIDATE`].
 fn resolution_candidate<R: ColumnSource>(
     columns: &Columns<'_, R>,
@@ -354,8 +311,7 @@ fn resolution_candidate<R: ColumnSource>(
     })
 }
 
-/// A Search result from `columns`, a shape of [`SEARCH_HIT`], without the
-/// lasting ID of a Community, which the function does not return.
+/// A Search result from `columns`, a shape of [`SEARCH_HIT`].
 fn search_result<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<SearchResult, Error> {
     let id: uuid::Uuid = columns.get(1)?;
     let hit = match columns.get::<&str>(0)? {
@@ -363,7 +319,6 @@ fn search_result<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<SearchResu
             summary: SummaryId(id),
             node: NodeId(columns.get(2)?),
         },
-        "community" => SearchHit::Community(CommunityId(id)),
         "version" => SearchHit::Version {
             version: VersionId(id),
             of: match columns.get::<Option<uuid::Uuid>>(2)? {
@@ -377,7 +332,6 @@ fn search_result<R: ColumnSource>(columns: &Columns<'_, R>) -> Result<SearchResu
     };
     Ok(SearchResult {
         hit,
-        lasting_community: None,
         scope: Scope::new(columns.get::<String>(4)?),
         score: columns.get(5)?,
         rank: columns.get(6)?,
@@ -429,17 +383,6 @@ fn branch<'r, T: FromSql<'r>, R: ColumnSource>(
         }),
         None => None,
     })
-}
-
-/// A Community's ID and its lasting ID, from `columns`, a shape of
-/// [`LASTING_COMMUNITY`].
-fn lasting_community<R: ColumnSource>(
-    columns: &Columns<'_, R>,
-) -> Result<(CommunityId, LastingCommunityId), Error> {
-    Ok((
-        CommunityId(columns.get(0)?),
-        LastingCommunityId(columns.get(1)?),
-    ))
 }
 
 #[cfg(test)]
@@ -554,7 +497,6 @@ mod tests {
                     summary: SummaryId(id(1)),
                     node: NodeId(id(2)),
                 },
-                lasting_community: None,
                 scope: Scope::new("people"),
                 score: 0.5,
                 rank: 1,
@@ -597,12 +539,6 @@ mod tests {
                 },
                 &[8, 10, 12, 14, 16][..],
                 &[3][..],
-            ),
-            (
-                hit_row("community"),
-                SearchHit::Community(CommunityId(id(1))),
-                &[8, 10, 12, 14, 16][..],
-                &[2, 3][..],
             ),
             (
                 hit_row("version"),
@@ -711,34 +647,6 @@ mod tests {
             "gnomon.search_episodes",
             &EPISODE_HIT,
             &[2, 11, 13],
-            &[],
-            decode,
-        );
-    }
-
-    #[test]
-    fn a_lasting_id_decodes_and_refuses_a_row_that_does_not_match() {
-        let row = FakeRow::default()
-            .with(&id(1), Type::UUID)
-            .with(&id(2), Type::UUID);
-        let decode = |row: &FakeRow| {
-            lasting_community(&Columns::new(
-                row,
-                0,
-                &LASTING_COMMUNITY,
-                "gnomon.community",
-            ))
-        };
-
-        assert_eq!(
-            decode(&row).unwrap(),
-            (CommunityId(id(1)), LastingCommunityId(id(2)))
-        );
-        assert_refuses(
-            &row,
-            "gnomon.community",
-            &LASTING_COMMUNITY,
-            &[],
             &[],
             decode,
         );

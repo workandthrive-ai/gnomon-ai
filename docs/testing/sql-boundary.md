@@ -30,22 +30,22 @@
   fires the search index trigger, a Summary and an Erasure. With default privileges that grant
   callers everything on tables, sequences, functions and schemas, the last file's revoke block
   leaves the grants a chain without them has. Acting as `gnomon_writer`, a transaction can delete no
-  committed Version, Citation, Summary, Community, member or Citation of either, can reopen or move
+  committed Version, Citation, Summary or Citation of a Summary, can reopen or move
   no closed Recorded time, can close an open one only at its own start, and can change no value,
   Recorded-time start or closing mark, while it may delete the rows its own write made and reopen a
   Version it closed itself. A restore with pg_dump keeps old transaction marks that a later
   transaction's id can equal, so the tests give committed rows the writer's own id as their mark, as
   the superuser can with triggers off, and show the writer still deletes none of them, reopens no
-  closed Version among them, and closes and keeps the Version, Summary or Community its write
-  replaces or ends. They show that no Citation or member joins a Summary or Community so marked,
+  closed Version among them, and closes and keeps the Version or Summary its write replaces. They
+  show that no Citation joins a Summary so marked,
   that a Version recorded or closed after the transaction started still refuses the write, and, with
   no restored marks, that a transaction deletes and reopens the rows it wrote itself (#487, #488).
   The writer's inserts meet the checks the write functions make first: no Citation of a closed
   Version, no Sentence of a Node's Version, no statement's Contribution that differs from
   the statement, no bound statement naming another Node or Edge than its Contribution's, and no
   statement while another transaction holds its Node's lock. The checks it calls find nothing of
-  the caller's when they name another Tenant. No function commits a Summary or Community without a Citation, or a
-  Community without a Node, even when the claims change before the commit (#75), and the write,
+  the caller's when they name another Tenant. No function commits a Summary without a Citation, even when the
+  claims change before the commit (#75), and the write,
   patch, Retract Episode and Erasure paths commit only Versions that Episodes cite. For bound
   statements they show that a caller cannot state a bound across a Tenant or Scope or of closed
   history, that a Refinement rewrites no committed Version and adds no right to any caller, and that
@@ -106,8 +106,8 @@
   Every read that a caller role may execute and that takes a Tenant, taken from the catalog, returns
   rows to a direct call naming the caller's own Tenant and none to one naming another, or refuses
   it (42501 or 9GT02), under both caller roles, with the other Tenant's ids passed beside the
-  caller's. The data gives each read rows of its own: Nodes, Edges, a Correction, a Summary, a
-  Community, stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
+  caller's. The data gives each read rows of its own: Nodes, Edges, a Correction, a Summary,
+  stage records, embeddings, gaps and a gap failure. A read the catalog lists that has no
   call in the test fails it (#200).
   `gnomon.delete_unused_vector`, `gnomon.apply_search_count_delta`,
   `gnomon.record_search_count_delta`, `gnomon.index_changed_search_texts` and
@@ -123,8 +123,7 @@
   reads no table and that only `gnomon_definer` and `gnomon_eraser` execute (ADR-0056). A test lists
   the deferrable triggers from the catalog and fails for one that is neither of these nor named as
   following another rule (the vector cleanup, which refuses a change of either claim, and the
-  invoker checks: the two of a write that cites a retracted Episode, and the one that keeps a Node in
-  one Community). Another fires each trigger alone, with the other cleanup
+  invoker checks, the two of a write that cites a retracted Episode). Another fires each trigger alone, with the other cleanup
   triggers turned off in its own transaction. After the write it changes the claims to another
   Tenant's, with the Scope and with none, and to claims that bind no Tenant, and expects `42501` and
   the rows as they were. A superuser's delete by hand with no claims is refused the same way. A
@@ -132,7 +131,7 @@
   token rows and their full vectors
   (#86), a test reads each table directly as each caller role, under the claims of each
   Scope of two Tenants and of no Scope. It asks for the rows of one Tenant and Scope at a time, the
-  search texts of Versions, of Summaries, of Communities and those with bits each on their own. A
+  search texts of Versions, of Summaries and those with bits each on their own. A
   caller of another Tenant or another Scope sees no row, and one of that Tenant and Scope sees them
   all. Vector Search through `gnomon.search_vector` returns only the caller's own Tenant and Scope.
   Through `gnomon.store_embedding` no caller stores a vector in another Scope or Tenant, in none, or
@@ -152,7 +151,7 @@
   read functions; that no caller writes one through `gnomon.stage_pending`, `gnomon.add_stage_usage`
   or `gnomon.finish_stage` for another Tenant's or Scope's Episode; and that a claim, by a user or a
   worker, naming another Tenant or another Scope's Episode, or under claims that bind no Tenant or
-  Scope, claims nothing and leaves those records pending. For Summaries and Communities they show
+  Scope, claims nothing and leaves those records pending. For Summaries they show
   that each caller sees only its own Tenant's and Scopes' rows, and that no caller may run the
   Summary deletes, while an Erasure of a Node removes its Summary, and that of the Node at the other
   end of an Edge it erases, in a Scope the caller cannot see, and not the Summary of a Node no erased
@@ -165,12 +164,12 @@
   alone, the writer SELECT and UPDATE of the bits, the definer role SELECT, INSERT and DELETE, and
   the eraser SELECT and DELETE, with the eraser's policy the one that reaches every Scope of the
   Tenant. The pgvector-schema test also resolves a name, so the definer role reaches pgvector's
-  schema. For Search they show that a caller finds only its own Tenant's and Scopes' Versions,
-  Summaries and Communities through `gnomon.search`, and nothing when the call names another Tenant.
-  `gnomon.search`, `search_full_text`, `search_vector`, `read_summaries` and `read_communities`
+  schema. For Search they show that a caller finds only its own Tenant's and Scopes' Versions
+  and Summaries through `gnomon.search`, and nothing when the call names another Tenant.
+  `gnomon.search`, `search_full_text`, `search_vector` and `read_summaries`
   refuse a valid-at of `infinity` or `-infinity` with 22023 and a message naming the value, for a
-  user and a worker (#135). At the largest finite `timestamptz` each finds the Summary or Community
-  of the caller's Scope.
+  user and a worker (#135). At the largest finite `timestamptz` each finds the Summary of the
+  caller's Scope.
   No caller writes a Summary's search text, token row or vector, as its own statement or from a
   trigger of its own on a temporary table, or attaches the search index trigger to a table of its
   own. `gnomon.search_texts`, which gives a source's text and which callers run for the gap listing,
@@ -193,7 +192,7 @@
   DELETE or TRUNCATE on the embedding tables. On `gnomon.erasure_count` callers and the writer hold
   SELECT and the eraser SELECT, INSERT of the Tenant and Scope and UPDATE of the count, so only an
   Erasure changes a count. `gnomon.read_erasure_count` is among the reads that take a Tenant, and
-  `gnomon.store_sentence`, `gnomon.write_summary` and `gnomon.write_community` refuse a count that
+  `gnomon.store_sentence` and `gnomon.write_summary` refuse a count that
   has moved (ADR-0054). `gnomon.store_sentence` is a definer and
   `gnomon.list_gaps` an invoker, both with the search path `pg_catalog, pg_temp` and executable by
   the two caller roles alone.

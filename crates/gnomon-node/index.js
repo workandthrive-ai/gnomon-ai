@@ -12,8 +12,8 @@
 //
 // - addEpisode({ scope, content, reference_time }) stores an Episode and runs
 //   its stages. It waits for them unless the request says `wait: false`.
-// - maintain({ scope }) repairs a Scope: missing Sentences, embeddings,
-//   summaries and Communities.
+// - maintain({ scope }) repairs a Scope: missing Sentences, embeddings
+//   and summaries.
 // - context({ query }) gives the rows that answer a query, rendered for a
 //   model.
 //
@@ -169,7 +169,7 @@ class ModelRefused extends Error {
   }
 }
 
-// What a role's function threw, by the rules both bindings share (#59): a
+// What a role's function threw, by the rules of `gnomon::callback` (#59): a
 // refusal, an error with an HTTP status (as the OpenAI and Anthropic SDKs'
 // errors carry), or any other error by its class's name. Its message is left
 // out, because it could repeat what was sent.
@@ -273,7 +273,7 @@ class Client {
   }
 }
 
-// The release, which the npm packages, the wheel, the server and the Rust
+// The release, which the npm packages, the server and the Rust
 // crate share.
 const version = native.version()
 

@@ -10,8 +10,8 @@ mod support;
 
 use gnomon::{
     AsOf, Bound, BoundSide, BoundStatement, Caller, Conversation, DerivedCitation, EdgeId,
-    EndOfValidity, EpisodeId, Error, NewCommunity, NewEdge, NewEpisode, NewNode, NewSummary,
-    NodeId, Patch, Retraction, Scope, Store, TenantId, ValidTime,
+    EndOfValidity, EpisodeId, Error, NewEdge, NewEpisode, NewNode, NewSummary, NodeId, Patch,
+    Retraction, Scope, Store, TenantId, ValidTime,
 };
 use serde_json::{Value, json};
 use support::TestDb;
@@ -201,17 +201,16 @@ impl World {
         self.store.as_worker(self.tenant, Scope::new(SCOPE), None)
     }
 
-    /// A Summary of the person and a Community holding them, each citing
-    /// `episode`.
-    async fn write_derived(&self, episode: EpisodeId) -> [Result<(), Error>; 2] {
+    /// A Summary of the person, citing `episode`.
+    async fn write_derived(&self, episode: EpisodeId) -> Result<(), Error> {
         let caller = self.caller();
         let scope = Scope::new(SCOPE);
         let count = caller.erasure_count(self.tenant, &scope).await.unwrap();
-        let summary = caller
+        caller
             .write_summary(
                 self.tenant,
                 &NewSummary {
-                    scope: scope.clone(),
+                    scope,
                     node: self.person,
                     content: "Ada works at Acme.".into(),
                     as_of_valid: support::utc(2024, 6, 1),
@@ -221,24 +220,7 @@ impl World {
                 count,
             )
             .await
-            .map(drop);
-        let community = caller
-            .write_community(
-                self.tenant,
-                &NewCommunity {
-                    scope,
-                    replaces: vec![],
-                    inherits: None,
-                    members: vec![self.person],
-                    content: "The people of Acme.".into(),
-                    as_of_valid: support::utc(2024, 6, 1),
-                    citations: vec![DerivedCitation::of(episode)],
-                },
-                count,
-            )
-            .await
-            .map(drop);
-        [summary, community]
+            .map(drop)
     }
 
     /// The rows that name `episode` in each table that derives from one.
@@ -271,10 +253,9 @@ fn assert_not_evidence<T: std::fmt::Debug>(what: &str, written: Result<T, Error>
 
 /// The tables whose rows derive something from the Episode they name: a
 /// Contribution, a statement or a Citation.
-const DERIVING: [&str; 6] = [
+const DERIVING: [&str; 5] = [
     "bound_statement",
     "citation",
-    "community_citation",
     "contribution",
     "statement",
     "summary_citation",
@@ -363,10 +344,7 @@ async fn the_store_refuses_every_write_that_derives_from_an_episode_that_is_not_
             .state_edge_bound(t, w.edge, &bound(edge_version))
             .await,
     );
-    let [summary, community] = w.write_derived(reply).await;
-    assert_not_evidence("write_summary", summary);
-    assert_not_evidence("write_community", community);
-
+    assert_not_evidence("write_summary", w.write_derived(reply).await);
     assert_eq!(w.rows_naming(reply).await, 0);
 }
 
@@ -403,9 +381,7 @@ async fn a_direct_insert_that_derives_from_an_episode_that_is_not_evidence_is_re
         )
         .await
         .unwrap();
-    for written in w.write_derived(w.said).await {
-        written.unwrap();
-    }
+    w.write_derived(w.said).await.unwrap();
     let admin = w.db.admin().await;
 
     for table in DERIVING {
@@ -472,7 +448,6 @@ async fn a_direct_insert_that_derives_from_an_episode_that_is_not_evidence_is_re
 const EPISODE_TABLES: &[(&str, bool)] = &[
     ("bound_statement", true),
     ("citation", true),
-    ("community_citation", true),
     ("contribution", true),
     // A marker that the Episode never held, which any Episode can get.
     ("episode_retraction", false),

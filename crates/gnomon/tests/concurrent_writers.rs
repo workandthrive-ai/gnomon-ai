@@ -812,7 +812,6 @@ async fn context_returns_no_row_cited_only_by_retracted_episodes(
                 &e.citations
             }
             ContextRow::Summary(s) => &s.citations,
-            ContextRow::Community(c) => &c.citations,
             _ => panic!("a row type this test does not know: {row:?}"),
         };
         let episodes: HashSet<String> = citations

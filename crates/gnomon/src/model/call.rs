@@ -44,8 +44,6 @@ pub enum Call {
     Sentence,
     /// Writes a Node's Summary.
     NodeSummary,
-    /// Writes a Community's Summary.
-    CommunitySummary,
 }
 
 impl Call {
@@ -56,8 +54,7 @@ impl Call {
             | Call::ResolutionJudgement
             | Call::EdgeExtraction
             | Call::RepeatJudgement
-            | Call::ContradictionLabelling
-            | Call::CommunitySummary => ModelRole::Main,
+            | Call::ContradictionLabelling => ModelRole::Main,
             Call::NodePropertyExtraction | Call::Sentence | Call::NodeSummary => ModelRole::Small,
         }
     }

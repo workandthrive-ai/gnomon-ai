@@ -287,15 +287,15 @@ pub(crate) struct Tools {
 
 /// The descriptions say what each tool returns, in the glossary's terms,
 /// because a model picks a tool by them (ADR-0019).
-const CONTEXT_DESCRIPTION: &str = "Returns Context for a query, as text: the Nodes, Edges, \
-    Summaries and Communities the signed-in caller may read that best answer it, ranked and cut \
+const CONTEXT_DESCRIPTION: &str = "Returns Context for a query, as text: the Nodes, Edges and \
+    Summaries the signed-in caller may read that best answer it, ranked and cut \
     to a token budget. It reads as of `valid_at` (when in the world) and `known_at` (according \
     to what gnomon believed then), each now when left out. The text holds no Episode text; \
     `include_citations` adds the Episodes each row was derived from. This is the read to use \
     first.";
 
-const SEARCH_DESCRIPTION: &str = "Returns the Versions of Nodes and Edges, the Summaries and \
-    the Communities that match a text, best first, with each one's ID, Scope and score but not \
+const SEARCH_DESCRIPTION: &str = "Returns the Versions of Nodes and Edges and the Summaries \
+    that match a text, best first, with each one's ID, Scope and score but not \
     its properties: read a Version's properties with `get_as_of`. In a list of their own it \
     returns the Episodes that match, what was said, each with its Speaker, Reference time, \
     whether it is evidence and the passage of it that matched. With an embedder the text is \
@@ -337,7 +337,7 @@ const RETRACT_EPISODE_DESCRIPTION: &str = "Returns the Versions a Retraction of 
 const ERASE_EPISODE_DESCRIPTION: &str = "Returns what an Erasure of an Episode removed and \
     recomputed. Erasure deletes the Episode, every Version derived from it alone and every \
     value it alone supplied, leaving no trace, and recomputes the Versions it shared with \
-    other Episodes. It also deletes the Sentences, Summaries and Communities that drew on what \
+    other Episodes. It also deletes the Sentences and Summaries that drew on what \
     it removes, which are missing until they are generated again from what remains. It cannot be \
     undone; to record that an Episode was wrong and keep the history, use `retract_episode`.";
 

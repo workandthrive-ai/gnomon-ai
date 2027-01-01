@@ -12,7 +12,7 @@
 //!
 //! Each candidate becomes a typed [`ContextRow`]. A candidate's text for the
 //! reranker is its Sentence (an Edge), its name and the opening of its
-//! Summary (a Node), or its own text (a Summary or a Community), and holds no
+//! Summary (a Node), or its own text (a Summary), and holds no
 //! Valid or Recorded time. A row holds no Episode text. Its Citations are
 //! there only when the request asks.
 //!
@@ -40,9 +40,9 @@ use crate::child_span::{self, child_span};
 use crate::model::attempt::{Failed, Model, Task, attempt};
 use crate::model::for_tenant;
 use crate::{
-    AsOf, Bound, Community, DIFFERENT_FROM_KIND, Direction, EdgeVersion, Error, NodeId,
-    NodeVersion, Precision, SAME_AS_KIND, SearchHit, SearchRequest, Summary, TenantId, Transaction,
-    Traversal, Versioned,
+    AsOf, Bound, DIFFERENT_FROM_KIND, Direction, EdgeVersion, Error, NodeId, NodeVersion,
+    Precision, SAME_AS_KIND, SearchHit, SearchRequest, Summary, TenantId, Transaction, Traversal,
+    Versioned,
 };
 
 /// How a [`Context`] request sizes its rows.
@@ -284,21 +284,6 @@ pub struct SummaryRow {
     pub citations: Option<Vec<CitationRow>>,
 }
 
-/// A Community and its Summary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[non_exhaustive]
-pub struct CommunityRow {
-    /// The ID of the Community row.
-    pub community: String,
-    /// The names of the members that have one.
-    pub members: Vec<String>,
-    /// The Community's Summary.
-    pub content: String,
-    /// The Episodes the Community was derived from, when the request asks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub citations: Option<Vec<CitationRow>>,
-}
-
 /// One row of Context. Its type is fixed, and its properties are plain JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -310,8 +295,6 @@ pub enum ContextRow {
     Edge(EdgeRow),
     /// A Node's Summary.
     Summary(SummaryRow),
-    /// A Community and its Summary.
-    Community(CommunityRow),
 }
 
 /// A row with the text the reranker reads.
@@ -382,7 +365,6 @@ async fn gather(tx: &mut Transaction, g: &Gather<'_>) -> Result<Vec<Candidate>, 
         Node(NodeId),
         Edge(EdgeVersion),
         Summary(Summary),
-        Community(Community),
     }
     let mut found = Vec::new();
     let mut wanted: Vec<NodeId> = Vec::new();
@@ -412,12 +394,6 @@ async fn gather(tx: &mut Transaction, g: &Gather<'_>) -> Result<Vec<Candidate>, 
                 if let Some(s) = summaries.into_iter().find(|s| s.id == summary) {
                     wanted.push(node);
                     found.push(Found::Summary(s));
-                }
-            }
-            SearchHit::Community(id) => {
-                if let Some(c) = tx.read_community(id, g.as_of).await? {
-                    wanted.extend(c.members.iter().copied());
-                    found.push(Found::Community(c));
                 }
             }
         }
@@ -560,17 +536,6 @@ async fn gather(tx: &mut Transaction, g: &Gather<'_>) -> Result<Vec<Candidate>, 
                         node_name: name(s.node),
                         content: s.content,
                         citations: g.request.include_citations.then(|| derived(&s.citations)),
-                    }),
-                });
-            }
-            Found::Community(c) => {
-                out.push(Candidate {
-                    text: c.content.clone(),
-                    row: ContextRow::Community(CommunityRow {
-                        community: c.id.0.to_string(),
-                        members: c.members.iter().filter_map(|m| name(*m)).collect(),
-                        content: c.content,
-                        citations: g.request.include_citations.then(|| derived(&c.citations)),
                     }),
                 });
             }

@@ -1,8 +1,8 @@
 //! The Pipeline's `maintain` (#39, ADR-0025): one idempotent call per Scope
-//! that writes the Sentences, embeddings, Node Summaries, Communities and
-//! Community Summaries that are missing or stale, in that order, ignoring the
-//! minimum number of changes. The chat model and the embedder are scripted,
-//! so the suite needs no network and no key.
+//! that writes the Sentences, embeddings and Node Summaries that are missing
+//! or stale, in that order, ignoring the minimum number of changes. The chat
+//! model and the embedder are scripted, so the suite needs no network and no
+//! key.
 
 #![allow(clippy::unwrap_used)]
 
@@ -16,7 +16,7 @@ use gnomon::model::{
     AttemptBudget, ModelClient, ModelError, ModelFuture, ModelReply, ModelRequest, Models,
     ReplyUsage,
 };
-use gnomon::pipeline::{CommunityOutcome, MaintainReport, MaintainStep, Pipeline, SummaryOutcome};
+use gnomon::pipeline::{MaintainReport, MaintainStep, Pipeline, SummaryOutcome};
 use gnomon::{AsOf, EdgeId, EpisodeId, Gap, GapKey, NewEdge, NodeId, Patch, Scope, ValidTime};
 use serde_json::{Value, json};
 use support::erasure::{SCOPE, World, at, values};
@@ -25,10 +25,10 @@ const DIM: usize = support::DEFAULT_DIMENSION as usize;
 
 type Events = Arc<Mutex<Vec<&'static str>>>;
 
-/// A chat model that writes a Sentence, a Node Summary or a Community
-/// Summary from what it is given, refuses what mentions `REFUSE`, fails with
-/// a network error, which may pass, on what mentions `UNREACHABLE`, and logs
-/// each call in the order it was made.
+/// A chat model that writes a Sentence or a Node Summary from what it is
+/// given, refuses what mentions `REFUSE`, fails with a network error, which
+/// may pass, on what mentions `UNREACHABLE`, and logs each call in the order
+/// it was made. It panics on any other kind of call.
 struct Chat {
     events: Events,
     inputs: Mutex<Vec<String>>,
@@ -73,8 +73,7 @@ impl ModelClient for Chat {
                 events.lock().unwrap().push("summary");
                 json!({ "summary": format!("Profile {} {}", data["node"], data["sentences"]) })
             } else {
-                events.lock().unwrap().push("community");
-                json!({ "summary": format!("Group {} {}", data["summaries"], data["sentences"]) })
+                panic!("an unexpected kind of call: {data}")
             };
             Ok(ModelReply::new(reply.to_string()))
         })
@@ -300,19 +299,10 @@ async fn it_repairs_every_gap_in_order_and_a_second_run_changes_nothing() {
             Some(SummaryOutcome::Written(_))
         ));
     }
-    assert!(matches!(
-        report.communities.outcome_of(nodes[0]),
-        Some(CommunityOutcome::Written(_))
-    ));
     assert_eq!(gaps(&w).await, vec![], "nothing is left to repair");
-    assert_eq!(
-        w.caller()
-            .read_scope_communities(w.tenant, &Scope::new(SCOPE))
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    // One call writes the three Sentences and one writes each Summary. The
+    // three joined Nodes get no call of their own as a group.
+    assert_eq!(rig.model_calls(), 4, "{:?}", rig.events());
     // The two embedding steps each made one call, and the report adds them
     // up under the one model.
     let embedder: Vec<_> = report
@@ -333,8 +323,8 @@ async fn it_repairs_every_gap_in_order_and_a_second_run_changes_nothing() {
         (2, 3 * texts, 2, Some(0.5))
     );
 
-    // The order: Sentences, embeddings, Node Summaries, the Community, then
-    // the embeddings of what those wrote.
+    // The order: Sentences, embeddings, Node Summaries, then the embeddings of
+    // what those wrote.
     let events = rig.events();
     let embed_first = position(&events, "embed", false);
     assert!(
@@ -345,10 +335,9 @@ async fn it_repairs_every_gap_in_order_and_a_second_run_changes_nothing() {
         embed_first < position(&events, "summary", false),
         "{events:?}"
     );
-    assert!(position(&events, "summary", true) < position(&events, "community", false));
-    assert!(position(&events, "community", true) < position(&events, "embed", true));
+    assert!(position(&events, "summary", true) < position(&events, "embed", true));
 
-    // The Summary of a Node and the Community carry their own embeddings.
+    // The Summary of a Node carries its own embedding.
     assert_eq!(
         count(
             &w,
@@ -371,16 +360,8 @@ async fn it_ignores_the_minimum_number_of_changes() {
     let ep = w.episode(at(2024, 1, 1), None).await;
     let nodes = triangle(&w, ep, ["Ann", "Bob", "Cy"]).await;
     let rig = Rig::new();
-    let p = rig
-        .pipeline()
-        .with_summary_min_changes(100)
-        .with_community_min_changes(100);
+    let p = rig.pipeline().with_summary_min_changes(100);
     maintain(&p, &w).await;
-    let community_before = w
-        .caller()
-        .read_scope_communities(w.tenant, &Scope::new(SCOPE))
-        .await
-        .unwrap();
 
     // One change to a member: its name is stated again, which is one change
     // to the Node Version.
@@ -419,25 +400,6 @@ async fn it_ignores_the_minimum_number_of_changes() {
         report.summaries.outcome(nodes[1]),
         Some(&SummaryOutcome::Fresh)
     );
-    // The Community follows its member's new Summary, though one change is
-    // below the minimum.
-    assert!(
-        matches!(
-            report.communities.outcome_of(nodes[0]),
-            Some(CommunityOutcome::Written(_))
-        ),
-        "{:?}",
-        report.communities
-    );
-    let after = w
-        .caller()
-        .read_scope_communities(w.tenant, &Scope::new(SCOPE))
-        .await
-        .unwrap();
-    assert_eq!(after.len(), 1);
-    assert_ne!(after[0].id, community_before[0].id);
-    assert_eq!(after[0].lasting_id, community_before[0].lasting_id);
-    assert!(after[0].content.contains("free") || after[0].content != community_before[0].content);
     assert!(again_is_quiet(&p, &w).await);
 }
 
@@ -538,7 +500,6 @@ async fn after_an_erasure_it_rebuilds_only_from_the_remaining_episodes() {
     // call after the Erasure was given it.
     for sql in [
         "select count(*) from gnomon.summary where content like '%Quasimodo%'",
-        "select count(*) from gnomon.community where content like '%Quasimodo%'",
         "select count(*) from gnomon.sentence where sentence like '%Quasimodo%'",
     ] {
         assert_eq!(count(&w, sql).await, 0, "{sql}");
@@ -557,17 +518,9 @@ async fn after_an_erasure_it_rebuilds_only_from_the_remaining_episodes() {
         "the erased name was embedded again"
     );
     assert!(gaps(&w).await.is_empty());
-    // The rebuilt Community holds the three that remain.
-    let communities = w
-        .caller()
-        .read_scope_communities(w.tenant, &Scope::new(SCOPE))
-        .await
-        .unwrap();
-    assert_eq!(communities.len(), 1);
-    assert!(!communities[0].members.contains(&spy));
 }
 
-/// Every Sentence, Summary and Community of the Scope `support`, current and
+/// Every Sentence and Summary of the Scope `support`, current and
 /// closed, each after the name of its table, past RLS.
 async fn texts(w: &World) -> Vec<String> {
     w.db.admin()
@@ -576,8 +529,6 @@ async fn texts(w: &World) -> Vec<String> {
             "select 'sentence: ' || sentence from gnomon.sentence where scope = $1
              union all
              select 'summary: ' || content from gnomon.summary where scope = $1
-             union all
-             select 'community: ' || content from gnomon.community where scope = $1
              order by 1",
             &[&SCOPE],
         )
@@ -588,22 +539,21 @@ async fn texts(w: &World) -> Vec<String> {
         .collect()
 }
 
-/// How many Sentences, Summaries and Communities are among `texts`.
-fn kinds(texts: &[String]) -> [usize; 3] {
-    ["sentence: ", "summary: ", "community: "]
-        .map(|kind| texts.iter().filter(|t| t.starts_with(kind)).count())
+/// How many Sentences and Summaries are among `texts`.
+fn kinds(texts: &[String]) -> [usize; 2] {
+    ["sentence: ", "summary: "].map(|kind| texts.iter().filter(|t| t.starts_with(kind)).count())
 }
 
 /// Checks what follows an Erasure of what gave the texts `before` the words
 /// `erased`: no text holds them, the Scope is due for `maintain`, and the run
 /// the queue makes writes the removed texts again without them. `rebuilt` is
-/// how many Sentences, Summaries and Communities stand after it.
+/// how many Sentences and Summaries stand after it.
 async fn assert_the_queue_rebuilds(
     w: &World,
     rig: &Rig,
     before: &[String],
     erased: &str,
-    rebuilt: [usize; 3],
+    rebuilt: [usize; 2],
 ) {
     let held: Vec<String> = before
         .iter()
@@ -617,10 +567,7 @@ async fn assert_the_queue_rebuilds(
     let left = texts(w).await;
     assert!(left.iter().all(|t| !t.contains(erased)), "{left:?}");
     let missing = kinds(&left);
-    assert!(
-        missing[1] < rebuilt[1] && missing[2] < rebuilt[2],
-        "a Summary and a Community went: {left:?}"
-    );
+    assert!(missing[1] < rebuilt[1], "a Summary went: {left:?}");
     let inputs = rig.model_calls();
     let caller = w.caller();
     assert_eq!(caller.count_due(w.tenant).await.unwrap().maintains, 1);
@@ -658,13 +605,13 @@ async fn the_run_an_erase_episode_queues_writes_the_texts_that_held_a_lost_name_
     let rig = Rig::new();
     maintain(&rig.pipeline(), &w).await;
     let before = texts(&w).await;
-    assert_eq!(kinds(&before), [3, 3, 1]);
+    assert_eq!(kinds(&before), [3, 3]);
 
     w.erase(naming).await;
 
     // Only the Edge between Bob and Cy keeps its Sentence.
-    assert_eq!(kinds(&texts(&w).await), [1, 0, 0]);
-    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3, 1]).await;
+    assert_eq!(kinds(&texts(&w).await), [1, 0]);
+    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3]).await;
     let after = texts(&w).await;
     assert!(after.contains(&"sentence: Ann same_as Bob".to_owned()));
 }
@@ -683,7 +630,7 @@ async fn the_run_an_erase_node_queues_writes_its_neighbours_texts_without_it() {
 
     w.erase_node(spy).await;
 
-    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3, 1]).await;
+    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3]).await;
 }
 
 #[tokio::test]
@@ -708,7 +655,7 @@ async fn the_run_an_erase_edge_queues_writes_its_ends_texts_without_it() {
     w.erase_edge(edge).await;
 
     // Ann and Bob are still joined through Cy.
-    assert_the_queue_rebuilds(&w, &rig, &before, "Ann same_as Bob", [2, 3, 1]).await;
+    assert_the_queue_rebuilds(&w, &rig, &before, "Ann same_as Bob", [2, 3]).await;
 }
 
 #[tokio::test]
@@ -740,7 +687,7 @@ async fn the_run_an_erase_scope_queues_in_another_scope_writes_its_texts_without
 
     w.erase_scope("billing").await;
 
-    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3, 1]).await;
+    assert_the_queue_rebuilds(&w, &rig, &before, "Quasimodo", [3, 3]).await;
 }
 
 #[tokio::test]

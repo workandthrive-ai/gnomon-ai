@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/gnomon", "crates/gnomon-conformance", "crates/gnomon-model", "crates/gnomon-node", "crates/gnomon-python", "crates/gnomon-server"]
+members = ["crates/gnomon", "crates/gnomon-conformance", "crates/gnomon-model", "crates/gnomon-node", "crates/gnomon-server"]
 
 [workspace.package]
-# One version for every crate, the wheel, the npm packages, the HTTP clients
-# and the server binary (#69). scripts/set-version.sh changes it everywhere,
+# One version for every crate, the npm packages, the HTTP client and the server
+# binary (#69). scripts/set-version.sh changes it everywhere,
 # and a release tag must name it.
 version = "0.0.0"
 edition = "2024"
@@ -13,7 +13,7 @@ license = "Apache-2.0"
 repository = "https://github.com/workandthrive-ai/gnomon-ai"
 
 # Every crate inherits this table. A bare `assert!(x.is_err())` passes on any
-# error, so a test asserts the variant or code it expects (ADR-0027). Outside
+# error, so a test asserts the variant or code it expects (CODING_STANDARDS.md). Outside
 # tests, a panic states its invariant with `expect`, or the call returns an
 # error; `clippy.toml` lets tests `unwrap`.
 [workspace.lints.clippy]

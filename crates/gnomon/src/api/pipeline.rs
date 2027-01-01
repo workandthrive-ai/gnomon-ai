@@ -20,8 +20,8 @@ use uuid::Uuid;
 use super::span::{at_most, operation_span, traced};
 use super::{ApiError, parse_time};
 use crate::pipeline::{
-    CommunityOutcome, DueReport, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop,
-    SummaryOutcome, Turns, erasure_count_moved_error, model_stage_error,
+    DueReport, MaintainReport, MaintainStep, Pipeline, QueueReport, QueueStop, SummaryOutcome,
+    Turns, erasure_count_moved_error, model_stage_error,
 };
 use crate::{Caller, DueCount, GapKey, Scope, StageError, StageUsage, Store, TenantId};
 
@@ -57,7 +57,7 @@ pub const MAX_MAINTAIN_DEADLINE_MS: u64 = MAX_RUN_QUEUE_DEADLINE_MS;
 // maintain
 
 /// Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,
-/// missing embeddings, and missing or stale Node Summaries and Communities.
+/// missing embeddings, and missing or stale Node Summaries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -93,10 +93,6 @@ pub struct MaintainResponse {
     pub embeddings: Vec<String>,
     /// What the Node Summary step did for each Node it looked at.
     pub summaries: Vec<SummaryView>,
-    /// Each Community of the new partition, and what the run did for it.
-    pub communities: Vec<CommunityView>,
-    /// The stored Communities the run closed.
-    pub ended_communities: Vec<Uuid>,
     /// The gaps that got a failure record in this run. Later runs skip them
     /// until the record is reset.
     pub failed_permanently: Vec<GapFailureView>,
@@ -117,25 +113,14 @@ pub struct SummaryView {
     pub outcome: RefreshOutcome,
 }
 
-/// What the run did for one Community, by its members.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[non_exhaustive]
-pub struct CommunityView {
-    /// The member Nodes, in order of ID.
-    pub members: Vec<Uuid>,
-    /// What the run did for it.
-    #[serde(flatten)]
-    pub outcome: RefreshOutcome,
-}
-
-/// What a refresh did for one Summary or Community.
+/// What a refresh did for one Summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RefreshOutcome {
     /// A new one was written, with this ID.
     Written {
-        /// The ID of the new Summary or Community row.
+        /// The ID of the new Summary row.
         id: Uuid,
     },
     /// The stored one is up to date.
@@ -194,11 +179,6 @@ pub enum GapView {
     Summary {
         /// The Node's ID.
         node: Uuid,
-    },
-    /// The closed Community that lost its replacement.
-    Community {
-        /// The closed Community's ID.
-        community: Uuid,
     },
 }
 
@@ -274,26 +254,11 @@ fn summary_outcome(o: SummaryOutcome) -> RefreshOutcome {
     }
 }
 
-fn community_outcome(o: CommunityOutcome) -> RefreshOutcome {
-    match o {
-        CommunityOutcome::Written(id) => RefreshOutcome::Written { id: id.0 },
-        CommunityOutcome::Fresh => RefreshOutcome::Fresh,
-        CommunityOutcome::Deferred { changes, minimum } => {
-            RefreshOutcome::Deferred { changes, minimum }
-        }
-        CommunityOutcome::Missing => RefreshOutcome::Missing,
-        CommunityOutcome::SentencesPending => RefreshOutcome::SentencesPending,
-        CommunityOutcome::Failed(e) => failed(model_stage_error(&e)),
-        CommunityOutcome::ErasureCountMoved => failed(erasure_count_moved_error()),
-    }
-}
-
 fn gap_view(key: GapKey) -> GapView {
     match key {
         GapKey::Sentence(v) => GapView::Sentence { version: v.0 },
         GapKey::Embedding(hash) => GapView::Embedding { hash },
         GapKey::Summary(n) => GapView::Summary { node: n.0 },
-        GapKey::Community(c) => GapView::Community { community: c.0 },
     }
 }
 
@@ -310,16 +275,6 @@ fn maintain_view(r: MaintainReport) -> MaintainResponse {
                 outcome: summary_outcome(o),
             })
             .collect(),
-        communities: r
-            .communities
-            .communities
-            .into_iter()
-            .map(|c| CommunityView {
-                members: c.members.into_iter().map(|n| n.0).collect(),
-                outcome: community_outcome(c.outcome),
-            })
-            .collect(),
-        ended_communities: r.communities.ended.into_iter().map(|c| c.0).collect(),
         failed_permanently: r
             .failed_permanently
             .into_iter()

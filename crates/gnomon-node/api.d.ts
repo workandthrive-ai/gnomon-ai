@@ -269,65 +269,6 @@ export interface CitationsResponse {
 }
 
 /**
- * A Community and its Summary.
- */
-export interface CommunityRow {
-  /**
-   * The Episodes the Community was derived from, when the request asks.
-   */
-  citations?: CitationRow[] | null
-  /**
-   * The ID of the Community row.
-   */
-  community: string
-  /**
-   * The Community's Summary.
-   */
-  content: string
-  /**
-   * The names of the members that have one.
-   */
-  members: string[]
-}
-
-/**
- * What the run did for one Community, by its members.
- */
-export type CommunityView = {
-  /**
-   * The ID of the new Summary or Community row.
-   */
-  id: string
-  outcome: "written"
-} | {
-  outcome: "fresh"
-} | {
-  /**
-   * The changes since it was written.
-   */
-  changes: number
-  /**
-   * The changes a refresh waits for.
-   */
-  minimum: number
-  outcome: "deferred"
-} | {
-  outcome: "missing"
-} | {
-  outcome: "sentences_pending"
-} | {
-  /**
-   * The error code, such as `model.status`.
-   */
-  code: string
-  outcome: "failed"
-  /**
-   * The number the error carries, such as the provider's HTTP status.
-   */
-  status?: number | null
-}
-
-/**
  * A built-in format of Context's text.
  */
 export type ContextFormat = "toon" | "json_compact" | "markdown" | "json_pretty"
@@ -406,7 +347,7 @@ export interface ContextResponse {
 /**
  * One row of Context. Its type is fixed, and its properties are plain JSON.
  */
-export type ContextRow = NodeRow | EdgeRow | SummaryRow | CommunityRow
+export type ContextRow = NodeRow | EdgeRow | SummaryRow
 
 /**
  * Which Episodes of a Search to keep by their Conversation.
@@ -825,12 +766,6 @@ export type GapView = {
    */
   node: string
   type: "summary"
-} | {
-  /**
-   * The closed Community's ID.
-   */
-  community: string
-  type: "community"
 }
 
 /**
@@ -930,16 +865,6 @@ export type HitView = {
    */
   summary: string
   type: "summary"
-} | {
-  /**
-   * The Community row's ID.
-   */
-  community: string
-  /**
-   * The ID that lasts across the Community's rows.
-   */
-  lasting?: string | null
-  type: "community"
 }
 
 /**
@@ -1101,7 +1026,7 @@ export interface MaintainFailureView {
 
 /**
  * Finds and repairs the gaps of one Scope (ADR-0025): missing Sentences,
- * missing embeddings, and missing or stale Node Summaries and Communities.
+ * missing embeddings, and missing or stale Node Summaries.
  */
 export interface MaintainRequest {
   /**
@@ -1131,17 +1056,9 @@ export interface MaintainRequest {
  */
 export interface MaintainResponse {
   /**
-   * Each Community of the new partition, and what the run did for it.
-   */
-  communities: CommunityView[]
-  /**
    * The hash of each text that gained a vector.
    */
   embeddings: string[]
-  /**
-   * The stored Communities the run closed.
-   */
-  ended_communities: string[]
   /**
    * The gaps that got a failure record in this run. Later runs skip them
    * until the record is reset.
@@ -1612,7 +1529,7 @@ export interface SearchResponse {
    */
   episodes: EpisodeHitView[]
   /**
-   * The Versions, Summaries and Communities, best first.
+   * The Versions and Summaries, best first.
    */
   results: SearchResultView[]
 }
@@ -1637,7 +1554,7 @@ export interface SearchResultView {
   /**
    * The Episodes that cite what the result is about: a Version's Node or
    * Edge, through any of its Versions valid at the Search's valid-at
-   * instant, or the Summary or Community itself.
+   * instant, or the Summary itself.
    */
   mentions: SignalRankView
   /**
@@ -1775,7 +1692,7 @@ export interface SummaryRow {
  */
 export type SummaryView = {
   /**
-   * The ID of the new Summary or Community row.
+   * The ID of the new Summary row.
    */
   id: string
   outcome: "written"
