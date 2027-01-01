@@ -11,6 +11,15 @@ publish = false
 [lints]
 workspace = true
 
-# The model itself takes no dependency beyond the standard library.
+[features]
+# Builds the reference model of the new Store core (ADR-0066). `gnomon` is to
+# turn it off outside its tests, so that its merge function sees the shared types
+# of `src/statement` and never the model that checks it.
+default = ["model"]
+model = []
+
+# The model itself takes no dependency beyond the standard library. The tests
+# check the layout of dates against jiff's calendar.
 [dev-dependencies]
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 proptest = "1"

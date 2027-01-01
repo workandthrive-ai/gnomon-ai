@@ -5,6 +5,15 @@ oracle the property tests of `crates/gnomon/tests/erase_oracle.rs` compare the d
 Property tests of the model state its rules. ADR-0031 records the decision and what the model
 covers.
 
+## The model of the new Store core
+
+The new core (#757) gets a second model, which replaces this one at the switch (ADR-0066). Its rules
+are in `crates/gnomon-model/src/statement/RULES.md`. The data types that it shares with the merge
+function are beside them in `mod.rs`, which says where each side lives and how it uses them. A change
+to a merge rule changes `RULES.md` first, and then both sides, each written from that text.
+
+The rest of this page is about the model of the core on `main`.
+
 ## Running the model's tests
 
 ```sh

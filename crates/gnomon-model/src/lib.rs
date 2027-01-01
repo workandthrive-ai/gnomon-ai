@@ -34,6 +34,11 @@
 //! The database is compared with [`run`], its As-of reads, and with [`runs`],
 //! the Versions its merge computes. The rest is public for the property tests
 //! of the model, `tests/properties.rs`.
+//!
+//! [`statement`] is not part of it. That module holds the data of the new
+//! Store core, which the merge function and a second model share (ADR-0066).
+
+pub mod statement;
 
 use std::collections::BTreeSet;
 use std::ops::Range;

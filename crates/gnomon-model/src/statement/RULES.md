@@ -1,0 +1,308 @@
+# The statement rules
+
+How belief is computed from Statements, and what each call stores. Two implementations follow this
+file, the merge function and the reference model, and they share no logic (ADR-0066). The types are
+in `mod.rs`, in this folder, which also says where each side lives. The decisions behind the rules
+are in ADR-0062. Where this file and an ADR differ, the ADR is right.
+
+If a rule here can be read in two ways, change the text. Do not settle it in code.
+
+## Words used here
+
+- **Instant.** Valid time is a line of whole microseconds. An instant is one of them. "Just before
+  `t`" is the instant one microsecond earlier, `t.just_before()`.
+- **Date.** A year, a month or a day in UTC, or a single instant (ADR-0008). It has a start, its
+  first instant. One date is *inside* another when its start is in the other's period and its
+  precision is the same or finer. It is *finer* when its precision is strictly finer.
+- **Side.** The start (`from`) or the end (`to`) of a statement's time.
+- **Time of a statement.** It covers the instants from the start of its `from` up to, and not
+  including, the start of its `to`. So "until March" stops when March starts. A missing side is
+  open and has no limit. A start at or after the end leaves *no time*.
+- **Just inside** a `from` is its start. Just inside a `to` is just before its start.
+- **Value statement.** A Contribution of a property, or a Correction. An Alias is not one.
+- **Statements of a property.** The value statements and the Ends that hold it. A Replacement is a
+  statement of `Holds` of the older Edge.
+- **A reading** is what one property of one place reads at one instant: a value or nothing.
+- **A run** is the longest unbroken stretch of instants around an instant that all have the same
+  reading. A stretch that reads nothing is a run too.
+
+## What counts
+
+Belief is asked for at a known-at, or for now. A statement counts when all of these hold:
+
+- its Recorded time is at or before the known-at
+- its Episode is in the History
+- its Episode is not retracted, or was retracted after the known-at
+
+With no known-at, every stored statement whose Episode is in the History and not retracted counts.
+
+Nothing else has any effect. A Correction, a Retraction or a Bound that names a statement that does
+not count, or that is gone, is computed as if it did not name it. From here on, "statement" means
+one that counts.
+
+## Orders
+
+There are two, and they can differ, because a statement from an Episode that waited to be processed
+has the Recorded time of the Episode's arrival (ADR-0062).
+
+- **Rank** chooses between statements: the Episode's Authority, then its Reference time, then the
+  statement's Recorded time, then its number, then its position. The higher wins.
+- **Stored order** is the number, then the position. "Earlier" and "later" statements are earlier
+  and later in this order. A call only ever names statements that were stored earlier.
+
+## The order of work
+
+1. Take the dates each statement holds.
+2. Bound statements move them.
+3. A vaguer date reads as a finer one that agrees.
+4. Dates nobody stated are worked out, one statement at a time in stored order.
+5. For each place, property and instant, the highest-ranked statement gives the value.
+
+**Stated date**, in a later rule, means the date on a side after steps 2 and 3, before step 4 fills
+anything. It includes a date taken from the Reference time. The mark `from_reference` matters in
+step 3 only.
+
+## Step 1: the dates a statement holds
+
+A value statement has the dates it holds. An End has its `at` as `from`, and no `to`. It gives its
+property nothing, and that hides lower-ranked statements as a value does. A Replacement gets its
+dates in step 4.
+
+## Step 2: Bound statements
+
+A Bound applies only if none of the statements it names has a higher Authority than its own.
+
+Take one named statement and the Bounds that apply to it, highest rank first. For the side that a
+Bound names, its *proposal* is:
+
+- the date the statement itself holds on that side, when that date is inside the Bound's date,
+  because a vaguer date never removes a finer one
+- the Bound's date in any other case
+
+The Bound sets the side to its proposal. It does nothing if a higher Bound has set that side, or if
+a higher Bound has set the other side and the two would leave no time. A Bound that did nothing does
+not stop a lower one from setting the side.
+
+After the last Bound, if only one side is set, and it and the date the statement itself holds on the
+other side leave no time, then the side goes back to the date the statement holds. No lower Bound is
+tried again.
+
+A Bound can move the `from` of an End. It never names an Alias, a Retraction, a Bound, a Replacement
+or the `to` of an End, and never both sides of one statement.
+
+## Step 3: a vaguer date reads as a finer one
+
+Take the date on side S of a value statement X, after step 2. Another value statement Y narrows it
+when all of these hold:
+
+- Y has the same place, property and value
+- X is not a Correction that names Y
+- X's time and Y's time have an instant in common
+- Y's date on side S is inside X's date and finer
+- Y's Authority is equal to X's or higher
+- Y's date on side S is not from the Reference time
+- Y is not rejected just inside its date on side S
+
+X then takes the finest such date. Of several that are equally fine, it takes the one whose Y ranks
+highest.
+
+Every condition uses the dates after step 2, and so do the rejections it asks about. A date that was
+itself narrowed narrows nothing further. The end is narrowed first, and then the start, each only if
+X still has time afterwards. When the finest date would leave X with no time, that side is not
+narrowed, and no other date is tried.
+
+A date from the Reference time can be narrowed. An End's date is not narrowed and narrows nothing.
+
+## Rejections
+
+- A Retraction rejects each statement it names, at every instant.
+- A Correction rejects each statement it names that has the Correction's own property, over the
+  Correction's stated time, an open side having no limit. It does not reject a statement of another
+  property.
+
+Either rejects only a statement that does not rank above it.
+
+A Correction's stated time uses its stated dates, after step 3, and never the dates step 4 gives it.
+Only step 3 itself uses the dates after step 2. A Correction or Retraction goes on rejecting when it
+is rejected, outranked or left with no time.
+
+A date of a statement is *rejected* when its statement is rejected just inside that date.
+
+## Readings
+
+Every reading is made from a set of statements with their dates. At the end of the work the set is
+all statements. In step 4 it is smaller, and is called a base. The rejections are always those of
+all statements, whatever the set.
+
+The reading of a property at an instant is that of the highest-ranked statement of the property that
+is in the set, covers the instant and is not rejected there. It is nothing when there is no such
+statement, or when the statement is an End or a Replacement. On an Edge, every other property reads
+nothing at an instant where `Holds` reads nothing.
+
+### The date where a reading changes
+
+A run ends where the reading changes, and its side there needs a date. Let `t` be the first instant
+after the change. Look among these dates for those that start at `t`:
+
+- the dates of the property's statements in the set, leaving out rejected dates
+- the stated `from` of every Correction of the property, counted as an end, and its stated `to`,
+  counted as a start. These mark where its rejection begins and ends. They are used even if the
+  Correction is not in the set or is itself rejected
+- on an Edge, for every property, also the same dates of `Holds`
+
+For the start of a run, take the finest of those that are starts, and if there are none, the finest
+of those that are ends. For the end of a run, take the finest of the ends, and otherwise the finest
+of the starts. There is always one. A side where the reading never changes is open.
+
+### Instants that matter
+
+Every date that any step gives a statement is one that some statement states, so a reading changes
+only where a stated date starts. For one place these are the dates held by its value statements,
+Ends and Bounds and, for an Edge with a Replacement, the dates of the same kinds of statement of
+`Holds` of the newer Edge. Between two neighbouring starts no reading changes. So it is exact to
+read at each start and once before the first.
+
+## Step 4: dates nobody stated
+
+Go through the statements in stored order. Each is worked out from its base: the earlier statements,
+with the dates they have after step 4. What a base reads at an instant, and the dates of its runs,
+are as in "Readings".
+
+**Contribution.** Its anchor is its Episode's Reference time, moved up to the start of its stated
+`from` if that is later, and then to just before the start of its stated `to` if it is not before
+that start. Its base leaves out each End and Replacement whose Authority is lower than the
+Contribution's. If the base reads the Contribution's value for its property at the anchor, each side
+the Contribution did not state takes the date on that side of the run around the anchor. If not,
+those sides stay open. This is how a repeat keeps the dates already held.
+
+**Correction.** It is never a repeat. It applies only where what it replaces applied. Take the
+statements it names that have its own property and some time. With none, it keeps its stated dates.
+Otherwise it is cut:
+
+- Its `from` becomes the earliest `from` of theirs, if that starts later than its own. If one of
+  theirs is open, nothing is cut on that side.
+- Its `to` becomes the latest `to` of theirs, if that starts earlier than its own. If one of theirs
+  is open, nothing is cut on that side.
+- Where several of theirs start at that same instant, it takes the finest date. Where its own date
+  starts there, it keeps its own.
+
+A Correction that this leaves with no time says nothing. It gives no value and has no dates, but it
+still rejects.
+
+**End.** Its `to` is the date of the end of the run around the start of its `at`, in its base. So it
+lasts until the reading would have changed anyway. Its base leaves nothing out.
+
+**Replacement.** It is a statement of `Holds` of the older Edge, and gives it nothing.
+
+- The older Edge has an anchor for each Contribution of its `Holds`, rejected or not, whenever it
+  was stored: the start of its stated `from`, or its Episode's Reference time when that side is
+  open.
+- The newer Edge has the stated `from` of each value statement of its `Holds`, whenever it was
+  stored, leaving out rejected dates.
+- The Replacement's `from` is the earliest date of the newer Edge that starts after the earliest
+  anchor of the older one. Of several at the same instant, it is the finest.
+- Its `to` is worked out from its base as that of an End is, from the start of its `from`.
+
+With no anchor, or no such date, it says nothing. The newer Edge's dates are after step 3, so they
+need none of its step 4.
+
+A statement that says nothing has no time and no dates, and is in no base.
+
+## Belief
+
+Belief about a place has the runs that read a value, for each property, from all statements with
+their dates after step 4. `Holds` of an Edge is among them.
+
+One property can be computed from its own statements and, on an Edge, those of `Holds`. A Replacement
+also needs the statements of `Holds` of the newer Edge.
+
+## Aliases
+
+Two names are the same Alias when they are equal without outer spaces and without case. That is
+Rust's `str::trim`, and then `str::to_lowercase`.
+
+- Each Alias statement is a Contribution of one name for a Node. It has no Valid time, so no
+  Correction, End or Bound reaches it. Nothing in steps 1 to 5 applies to it.
+- A Retraction rejects the Alias statements it names that do not rank above it.
+- Belief about a Node has one Alias for each name that some statement gives and that is not
+  rejected. It is spelled as the highest-ranked of those statements spells it, without outer spaces.
+- A name stated again after a Retraction is an Alias again, because the Retraction names only
+  statements stored before it.
+- A value of a property called `name` is not an Alias.
+
+An Alias therefore depends on the known-at and not on an instant of Valid time.
+
+## What a call stores
+
+A call is worked out from belief now, with no known-at, over the History before the call. It gives
+the statements it adds, in the order given here, or a refusal. Each call lists its checks in order,
+and the first that fails gives the refusal.
+
+Every call is first refused with `EpisodeGone` when its Episode is not in the History or is
+retracted, at whatever time. The Store makes its other checks, such as the Ontology's, itself.
+
+Values go in order of property name, and `Holds` is last.
+
+"The statements behind a reading" of a property at an instant are its value statements that state
+the value read, have an instant in common with the run around the instant, and are not rejected at
+the instant. Their dates are those after step 4. Nothing is behind a reading of nothing.
+
+A call is accepted even if it can change no reading, because what it names ranks higher or has a
+finer date.
+
+- **Contribute.** `NoTime` if its `from` starts at or after its `to` starts. `Nothing` if the place
+  is a Node and there are no values. It stores a Contribution for each value, and on an Edge one of
+  `Holds` with the value `Value::held()`, all with the dates given.
+- **AddAlias.** `Nothing` if the name is empty without its outer spaces. It stores one Alias
+  statement with the name as given.
+- **Correct.**
+  - `NoTime` as for Contribute.
+  - `Changed` if a property given does not read, at `at`, what the caller saw there, whether that
+    was a value or nothing. On an Edge, also if `Holds` reads nothing at `at`.
+  - `Nothing` if the place is a Node and no property given reads a value at `at`.
+  - It stores a Correction for each value given, and on an Edge one of `Holds`, all with the dates
+    given. Each one names the same statements: those behind the readings at `at` of every property
+    given and, on an Edge, of `Holds`.
+- **Retract.** `Nothing` if the caller names no property. `Changed` if a property named does not
+  read, at `at`, the value the caller saw. It stores one Retraction that names the statements behind
+  the readings of those properties at `at`.
+- **RetractAlias.** `Changed` if the Node has no such Alias now. It stores one Retraction that names
+  every Alias statement of that name that is not rejected.
+- **MoveDate.** Let the run be the one around `at`, and `old` the date the caller saw.
+  - `Changed` if the property reads nothing at `at`, or if the run's date on the side named is open
+    or is not `old`, its precision included.
+  - It names each side of each statement of the property, other than a Replacement, whose stated
+    date starts where `old` starts, rejected or not. It also names the side moved of each statement
+    behind the reading at `at` whose date on that side, after step 4, starts there. A statement that
+    says nothing is not named.
+  - `Nothing` if that names no side.
+  - `NoTime` if the new date, in place of `old`, would leave the run, or one of the statements named
+    with its dates after step 4, with no time. This check is not made when the new date starts where
+    `old` starts.
+  - It stores one Bound with the new date.
+- **End.** It stores one End for each property named that reads a value at the start of `at` and the
+  same value just before it. `Nothing` if there is none. To end an Edge, a caller names `Holds`.
+- **Replace.** `Nothing` in any of these cases: the two Edges are the same one, one of them never
+  holds, or no value statement of the newer Edge's `Holds` has a stated `from`. It stores one
+  Replacement about the older Edge.
+
+## Examples
+
+All are about one property of one Node, or about `Holds`, and every Episode has the same Authority
+unless one is given. Reference times are in the stored order. "March" is March 2024, and a day is a
+day of 2024.
+
+| Said, in stored order | Reads | Why |
+|---|---|---|
+| `a` from March. `a` from 15 March | `a` from 15 March | The vaguer date reads as the finer one |
+| The same, and the second Episode is erased | `a` from March | Statements keep only what was said |
+| `a` from March. `a` from 15 March, a date from the Reference time | `a` from March | Such a date narrows nothing |
+| `a` from March, Authority 1. `a` from 15 March, Authority 0 | `a` from March | A lower Authority narrows nothing |
+| `a` from 1 January until March. `a` from 11 until 14 March | `a` from 1 January until March, and `a` from 11 until 14 March | The times do not overlap, so the gap stays |
+| `a` from 10 January until 1 June. `a`, no dates, Reference time 1 May | `a` from 10 January until 1 June | A repeat takes the dates around it |
+| The same, but with Reference time 1 July | `a`, open on both sides | The value did not hold at its anchor |
+| `a` from 1 March. Correct it to `a` from March | `a` from March | The first statement's date is rejected, so it gives no precision |
+| `a` from 15 March. Correct it to `a` from March | `a` from 15 March | The Correction applies only where the first statement did |
+| `a` from 15 March. Correct it to `b`, no dates. Retract `b` | nothing | A rejected Correction still rejects |
+| Edge 1 from 2 January. Edge 2 from 14 March, and it replaced Edge 1. Then Edge 2 is also said to hold from 1 February | Edge 1 from 2 January until 1 February | The end moves with the newer Edge's earliest start |
+| Edge 1 from 2 January. Edge 2 from 14 March, and it replaced Edge 1. Retract that Edge 2 held | Edge 1 from 2 January, with an open end | A rejected start ends nothing |
