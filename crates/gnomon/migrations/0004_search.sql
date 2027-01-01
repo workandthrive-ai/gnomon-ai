@@ -87,7 +87,7 @@
 -- The As-of check reads the time columns of the search text row, and not
 -- those of its source (#86). It was measured on both images at 50,000
 -- visible rows and 200,608 search texts, for 10 results, against a lookup by
--- key in each of the three source tables, and against one of the search text
+-- key in each of the then three source tables, and against one of the search text
 -- and then of its source. With no text visible, so that every scored text is
 -- looked up, a common word took 217 to 219 ms at p50, against 322 to 324 ms
 -- and 429 to 439 ms. For results at the current belief a rare word took 0.9
@@ -1439,7 +1439,7 @@ create view gnomon.answerable_text with (security_invoker = true) as
 -- BM25 with k1 = 1.2 and b = 0.75. The number of search texts, their mean
 -- length and each word's frequency are the sums of the counts of the
 -- caller's allowed Scopes, which RLS selects, with the changes the caller's
--- own transaction has recorded. So one scale covers all three sources. The
+-- own transaction has recorded. So one scale covers both sources. The
 -- words are taken rarest first, the word breaking a tie, and a text's score
 -- adds its words' parts in that order, so every path below gives a text the
 -- same score to the last bit.
@@ -2093,7 +2093,7 @@ create function gnomon.store_embedding(
 -- nearest `p_query` by cosine distance at full precision, As-of the valid-at
 -- and known-at instants (a null known-at reads the current belief), nearest
 -- first, at most `p_limit`, each with its rank. A null `p_query` finds
--- nothing. Ties go to the lower ID. One pool of candidates covers all three
+-- nothing. Ties go to the lower ID. One pool of candidates covers both
 -- sources. See the header for the plan. It runs with sequential and bitmap
 -- scans off, so the bit scan reads the covering index and not the wider
 -- table, and with JIT off, because those settings reach the helper functions

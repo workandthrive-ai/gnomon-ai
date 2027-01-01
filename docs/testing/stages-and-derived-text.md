@@ -83,7 +83,7 @@ The plan tests in [Full-text Search](full-text-search.md) use `support::texts` t
   whose Edge was erased during the call drops out. A `9GW01` for a Version
   that stays fails the stage for good after one call. A Version the model refused before an Erasure
   is put to it again. A conflict runs the transaction again with the same reply and no second call.
-- `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are four kinds, and one of them
+- `crates/gnomon/tests/gaps.rs` is seam 1 for the gap listing. There are three kinds, and one of them
   is a missing embedding, which has its text and the hash of that text and no ID. Each kind is
   listed until it is repaired. An Edge Version without a Sentence is listed for that alone, then the
   Sentence's missing embedding. A `different_from` Edge with no Sentence is listed for none by
