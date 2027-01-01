@@ -6,21 +6,20 @@
 # build jobs made. The check needs `shell: bash`, whose pipefail stops it on a
 # directory, which npm would publish as a package. Then:
 #
-# - the wheels go to PyPI through trusted publishing (environment `pypi`);
 # - the npm packages go to npm through trusted publishing, which attaches
 #   provenance (environment `npm`), each platform package before the main
 #   package that names them;
-# - the two HTTP clients, gnomon-ai-client, go to PyPI (environment
-#   `pypi-client`) and npm (environment `npm`), each from a job of its own;
+# - the HTTP client, gnomon-ai-client, goes to npm (environment `npm`), from a
+#   job of its own;
 # - the container image goes to ghcr.io/<owner>/gnomon with the job's own
 #   GITHUB_TOKEN;
 # - a GitHub release carries the server binaries, their checksums, and notes
 #   that list the migration files the release adds (scripts/release-notes.py).
 #
-# No registry token is stored: PyPI and npm accept the job's OIDC token, which
-# each registry checks against this file's name, release.yml, and the job's
-# environment. The publishing jobs live in this file and not in a reusable
-# workflow because both registries check the calling workflow.
+# No registry token is stored: npm accepts the job's OIDC token, which it
+# checks against this file's name, release.yml, and the job's environment. The
+# publishing jobs live in this file and not in a reusable workflow because npm
+# checks the calling workflow.
 #
 # The tag must name the version in Cargo.toml (scripts/set-version.sh sets
 # it). A version with a pre-release part, such as 0.2.0-rc.1, is published to
@@ -71,62 +70,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/packages.yml
-
-  pypi:
-    needs: [tag, packages]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: pypi
-      url: https://pypi.org/project/gnomon-ai/${{ needs.tag.outputs.version }}/
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: wheel-*
-          merge-multiple: true
-          path: wheels
-      - name: Check that these are the files the build jobs made
-        shell: bash
-        run: |
-          shopt -s dotglob
-          grep '  wheels/' <<<"$SHA256SUMS" > built
-          sha256sum wheels/* | diff built -
-        env:
-          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: wheels
-
-  # An environment of its own: PyPI holds one pending publisher for a given
-  # repository, workflow and environment, and gnomon-ai's is `pypi`
-  # (docs/releasing.md).
-  pypi-client:
-    needs: [tag, packages]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: pypi-client
-      url: https://pypi.org/project/gnomon-ai-client/${{ needs.tag.outputs.version }}/
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: client-wheel
-          path: client-wheel
-      - name: Check that these are the files the build jobs made
-        shell: bash
-        run: |
-          shopt -s dotglob
-          grep '  client-wheel/' <<<"$SHA256SUMS" > built
-          sha256sum client-wheel/* | diff built -
-        env:
-          SHA256SUMS: ${{ needs.packages.outputs.sha256sums }}
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: client-wheel
 
   npm:
     needs: [tag, packages]
@@ -273,7 +216,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
 
   github-release:
-    needs: [tag, packages, pypi, pypi-client, npm, npm-client, image]
+    needs: [tag, packages, npm, npm-client, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

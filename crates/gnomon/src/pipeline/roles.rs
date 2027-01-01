@@ -1,6 +1,6 @@
 //! The chat models, the embedder and the reranker a Pipeline uses, built
 //! from the configuration with any role a binding replaces by a function
-//! (#59). The server and both bindings build their Pipeline here.
+//! (#59). The server and the Node binding build their Pipeline here.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;

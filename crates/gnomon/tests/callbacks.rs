@@ -2,8 +2,7 @@
 //! the embedder or the reranker with a function in its own language, and
 //! [`gnomon::callback`] turns that function into the role's trait.
 //!
-//! These tests put a Rust function where a binding would put a Python or JS
-//! one. The model callback replays the recorded client of #27, so the
+//! These tests put a Rust function where a binding would put a JS one. The model callback replays the recorded client of #27, so the
 //! substituted role meets the contract the built-in adapters meet. Nothing
 //! here needs a database, a key or a network.
 

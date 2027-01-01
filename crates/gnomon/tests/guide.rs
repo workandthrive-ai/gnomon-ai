@@ -8,11 +8,10 @@ use gnomon::api::{DEFAULT_RUN_QUEUE_DEADLINE_MS, MAX_RUN_QUEUE_DEADLINE_MS};
 use gnomon::config::{BINDING_MAX_CONNECTIONS, ModelsConfig, PipelineConfig, PoolConfig};
 
 const GUIDE: &str = "docs/consumer-guide.md";
-const PYTHON_README: &str = "crates/gnomon-python/README.md";
 const NODE_README: &str = "crates/gnomon-node/README.md";
 
-/// Where a package README's links to the repository start. PyPI and npm show
-/// the README away from the repository, so its links must be absolute.
+/// Where a package README's links to the repository start. npm shows the
+/// README away from the repository, so its links must be absolute.
 const REPOSITORY_FILES: &str = "https://github.com/workandthrive-ai/gnomon-ai/blob/main/";
 
 fn repo() -> PathBuf {
@@ -157,19 +156,6 @@ fn the_guide_states_the_pool_defaults_the_code_has() {
 }
 
 #[test]
-fn the_guide_and_the_python_readme_state_the_python_floor_the_wheel_has() {
-    let pyproject = read("crates/gnomon-python/pyproject.toml");
-    let floor = pyproject
-        .lines()
-        .find_map(|line| line.strip_prefix("requires-python = \">="))
-        .and_then(|rest| rest.strip_suffix('"'))
-        .expect("pyproject.toml states requires-python");
-    for path in [GUIDE, PYTHON_README] {
-        assert_states(path, &read(path), &format!("Python {floor} or later"));
-    }
-}
-
-#[test]
 fn the_guide_links_lead_to_files_in_the_repository() {
     let guide = read(GUIDE);
     let base = repo().join("docs");
@@ -186,39 +172,32 @@ fn the_guide_links_lead_to_files_in_the_repository() {
 }
 
 #[test]
-fn the_package_readmes_link_to_the_repository_with_absolute_urls() {
-    for path in [PYTHON_README, NODE_README] {
-        let text = read(path);
-        let targets = links(&text);
+fn the_package_readme_links_to_the_repository_with_absolute_urls() {
+    let text = read(NODE_README);
+    let targets = links(&text);
+    assert!(
+        targets
+            .iter()
+            .any(|t| t == &format!("{REPOSITORY_FILES}{GUIDE}")),
+        "{NODE_README} links to the consumer guide"
+    );
+    for target in targets {
         assert!(
-            targets
-                .iter()
-                .any(|t| t == &format!("{REPOSITORY_FILES}{GUIDE}")),
-            "{path} links to the consumer guide"
+            target.starts_with("https://"),
+            "{NODE_README} links to {target}, which npm cannot follow"
         );
-        for target in targets {
+        if let Some(file) = target.strip_prefix(REPOSITORY_FILES) {
+            let file = file.split('#').next().unwrap();
             assert!(
-                target.starts_with("https://"),
-                "{path} links to {target}, which PyPI and npm cannot follow"
+                repo().join(file).exists(),
+                "{NODE_README} links to {file}, which does not exist"
             );
-            if let Some(file) = target.strip_prefix(REPOSITORY_FILES) {
-                let file = file.split('#').next().unwrap();
-                assert!(
-                    repo().join(file).exists(),
-                    "{path} links to {file}, which does not exist"
-                );
-            }
         }
     }
 }
 
 #[test]
-fn the_packages_name_their_readme_so_pypi_and_npm_show_it() {
-    let pyproject = read("crates/gnomon-python/pyproject.toml");
-    assert!(
-        pyproject.contains("\nreadme = \"README.md\"\n"),
-        "pyproject.toml names README.md"
-    );
+fn the_package_names_its_readme_so_npm_shows_it() {
     let package: serde_json::Value =
         serde_json::from_str(&read("crates/gnomon-node/package.json")).unwrap();
     let files = package["files"]

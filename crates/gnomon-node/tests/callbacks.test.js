@@ -226,8 +226,7 @@ test('a model function that never returns fails the stage after its retries', as
 
 // A JS Promise cannot be cancelled, and the binding does not try (ADR-0016):
 // a call whose Promise nothing holds runs to its end, and goes on asking the
-// model once the held function returns. Python differs: cancelling the
-// awaiting task drops the Rust call (test_callbacks.py).
+// model once the held function returns.
 test('dropping a Promise does not stop the call or the function it waits on', async () => {
   needsDatabase()
   let calls = 0

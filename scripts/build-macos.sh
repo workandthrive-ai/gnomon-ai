@@ -2,8 +2,7 @@
 # Builds the Node addon for macOS on Apple silicon (ADR-0040), on the machine
 # itself, and puts it in dist/. CI runs it on an Apple silicon runner
 # (.github/workflows/packages.yml). Needs rustup and the Xcode command line
-# tools. The wheel is built by maturin, not here, and the server binary is
-# Linux only.
+# tools. The server binary is Linux only.
 #
 #   scripts/build-macos.sh
 set -euo pipefail

@@ -1,6 +1,6 @@
 # Formatter and TokenCounter callbacks in the bindings
 
-The Python and Node bindings will not let a consumer replace the `Formatter` or the `TokenCounter` with a function in their own language. A binding names one of the built-in formats, and `context` sizes rows with the conservative bytes-based estimate. A Rust consumer can still implement either trait (#23).
+The Node binding will not let a consumer replace the `Formatter` or the `TokenCounter` with a function in their own language. A binding names one of the built-in formats, and `context` sizes rows with the conservative bytes-based estimate. A Rust consumer can still implement either trait (#23).
 
 ## Why this is out of scope
 

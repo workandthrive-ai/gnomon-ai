@@ -16,7 +16,7 @@ import { promisify } from 'node:util'
 import { Client as EveClient } from 'eve/client'
 import { Client as GnomonClient } from 'gnomon-ai-client'
 
-// gnomon's stubbed chat endpoint is the one the bindings and clients test with.
+// gnomon's stubbed chat endpoint is the one the binding and client test with.
 const { FakeModel } = createRequire(import.meta.url)('../../../crates/gnomon-node/tests/fake-model.js')
 
 const tests = path.dirname(fileURLToPath(import.meta.url))

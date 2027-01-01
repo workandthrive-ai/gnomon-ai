@@ -1,6 +1,6 @@
 # What runs here and when is recorded in ADR-0020. The job names test-pg17,
-# test-supabase, lint, test-python and test-node are the required status checks
-# of the ruleset on main, so renaming one also means changing the ruleset. The
+# test-supabase, lint and test-node are the required status checks of the
+# ruleset on main, so renaming one also means changing the ruleset. The
 # advisories job is not required, because the RustSec database it reads changes
 # daily.
 #
@@ -79,36 +79,6 @@ jobs:
       TEST_IMAGE_REF: public.ecr.aws/supabase/postgres:17.12.0.000
       TEST_IMAGE_MIRROR_REF: ghcr.io/supabase/postgres@sha256:8630950b489ecc70563300180287a98c192a4a48f5ae00b4febdaeea1abe85de
 
-  # The Python binding: scripts/test-python.sh builds the abi3 wheel, installs
-  # it into a fresh environment on the oldest Python the wheel supports, and
-  # runs the conformance cases and the binding's pytest suite through it.
-  test-python:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      MISE_ENABLE_TOOLS: cargo-nextest,uv,python
-      GNOMON_TEST_IMAGE: pgvector
-      TEST_IMAGE_REF: pgvector/pgvector:pg17
-      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
-      UV_PYTHON: "3.12"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: rustup toolchain install
-
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-        with:
-          version: ${{ env.MISE_VERSION }}
-          cache: false
-
-      - name: Pull the test database image
-        run: scripts/pull-test-image.sh
-
-      - run: scripts/test-python.sh
-
   # The Node binding: scripts/test-node.sh builds the addon, packs it as npm
   # publishes it, installs the tarballs offline and runs the conformance cases
   # and the binding's node:test suite through them, on the oldest Node the
@@ -140,19 +110,17 @@ jobs:
       # The task runs on Node 24.0.0, the oldest the npm package supports.
       - run: mise run test:node
 
-  # The HTTP clients (ADR-0040). scripts/test-ts-client.sh and
-  # scripts/test-py-client.sh each fail when the checked-in client differs from
-  # what the OpenAPI document generates, then check it and run its tests against
-  # `gnomon serve` and the test database, on the oldest Node and Python the
-  # packages support.
+  # The HTTP client (ADR-0040). scripts/test-ts-client.sh fails when the
+  # checked-in client differs from what the OpenAPI document generates, then
+  # checks it and runs its tests against `gnomon serve` and the test database,
+  # on the oldest Node the package supports.
   test-clients:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      MISE_ENABLE_TOOLS: node,python,uv
+      MISE_ENABLE_TOOLS: node
       TEST_IMAGE_REF: pgvector/pgvector:pg17
       TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
-      UV_PYTHON: "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,10 +138,6 @@ jobs:
         run: scripts/pull-test-image.sh
 
       - run: mise run test:client-typescript
-
-      # Run even when the TypeScript client fails, so one run reports both.
-      - run: mise run test:client-python
-        if: ${{ !cancelled() }}
 
   # The eve adapter (ADR-0041). scripts/test-eve-adapter.sh builds it, gnomon's
   # TypeScript client and the gnomon binary from this commit, and runs eve's

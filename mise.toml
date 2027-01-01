@@ -26,7 +26,7 @@ lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
 # Node the package supports.
 node = "26.15.0"
 "npm:@napi-rs/cli" = "3.11.1"
-# The oldest Python the wheel supports.
+# For the scripts in scripts/ and their tests.
 python = "3.12.16"
 uv = "0.13.7"
 
@@ -39,8 +39,6 @@ gh = "2.107.0"
 ruff = "0.17.7"
 
 [env]
-# As CI sets it: build and test the wheel on the oldest Python it supports.
-UV_PYTHON = "3.12"
 # The test harness runs this CLI instead of fetching one with npx.
 GNOMON_TEST_SUPABASE_CLI = "supabase"
 # .env is left out on purpose: scripts/prompt-set.sh reads the model key
@@ -63,7 +61,6 @@ run = [
   "cargo fetch --locked",
   "npm ci --prefix crates/gnomon-node --ignore-scripts --no-audit --no-fund",
   "npm ci --prefix clients/typescript --ignore-scripts --no-audit --no-fund",
-  "uv sync --locked --project clients/python",
   "npm ci --prefix adapters/eve --ignore-scripts --no-audit --no-fund",
 ]
 
@@ -89,10 +86,6 @@ run = "cargo nextest run --workspace"
 description = "The Rust suite on both database images"
 run = "scripts/test.sh"
 
-[tasks."test:python"]
-description = "Build the Python wheel and test it"
-run = "scripts/test-python.sh"
-
 [tasks."test:node"]
 description = "Build the Node addon and test it"
 # The oldest Node the npm package supports (engines in
@@ -106,10 +99,6 @@ description = "Build the TypeScript HTTP client and test it against gnomon serve
 # clients/typescript/package.json), as in the test-clients job.
 tools = { node = "24.0.0" }
 run = "scripts/test-ts-client.sh"
-
-[tasks."test:client-python"]
-description = "Test the Python HTTP client against gnomon serve"
-run = "scripts/test-py-client.sh"
 
 [tasks."test:adapter-eve"]
 description = "Build the eve adapter and test it through eve's loop against gnomon serve"

@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Sets the one release version (#69) everywhere it is written: the workspace
-# in Cargo.toml (every crate takes it, and maturin gives it to the wheel), the
-# npm package's manifest (napi-rs copies it into each platform package), its
-# lockfile and its generated native.js, Cargo.lock, the OpenAPI document, and
-# both HTTP clients: their manifests, their lockfiles and the code generated
-# from that document (ADR-0041).
+# in Cargo.toml (every crate takes it), the npm package's manifest (napi-rs
+# copies it into each platform package), its lockfile and its generated
+# native.js, Cargo.lock, the OpenAPI document, and the HTTP client: its
+# manifest, its lockfile and the code generated from that document (ADR-0041).
 # crates/gnomon/tests/release.rs fails when they disagree.
 #
 #   scripts/set-version.sh 0.2.0
 #
-# Needs cargo, node, npm and uv at the versions mise.toml pins.
+# Needs cargo, node and npm at the versions mise.toml pins.
 #
 # Then commit, and tag the commit v0.2.0: the release workflow refuses a tag
 # that does not name this version.
@@ -36,12 +35,8 @@ cargo update --workspace --quiet
 sed -i.bak "/^  \"info\": {$/,/^  },$/ s/^    \"version\": \".*\"$/    \"version\": \"$version\"/" \
   crates/gnomon-server/openapi.json
 rm crates/gnomon-server/openapi.json.bak
-# Both clients, then their generated code, which takes the version from the
+# The client, then its generated code, which takes the version from the
 # document.
 (cd clients/typescript && npm version "$version" --no-git-tag-version --allow-same-version >/dev/null)
 node scripts/generate-ts-client.js
-sed -i.bak "s/^version = \".*\"$/version = \"$version\"/" clients/python/pyproject.toml
-rm clients/python/pyproject.toml.bak
-uv lock --quiet --project clients/python
-scripts/test-py-client.sh update >/dev/null
 git diff --stat

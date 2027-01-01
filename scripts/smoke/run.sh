@@ -6,16 +6,12 @@
 #
 #   scripts/smoke/run.sh <dist> <version> [<database url>]
 #
-# <dist> holds wheels/*.whl, npm/*.tgz and server/gnomon-*. The
-# wheel comes from <dist>/wheels only (pip picks the one whose tags fit this
-# platform), and the npm packages install from their tarballs with no network
-# and no build step. Without a database each artifact is loaded and its
-# version checked; with one, each calls run_queue. An empty URL is refused,
-# since it means that the database did not start. The wheel must hold the root
-# LICENSE and THIRD-PARTY-NOTICES.
+# <dist> holds npm/*.tgz and server/gnomon-*. The npm packages install from
+# their tarballs with no network and no build step. Without a database each
+# artifact is loaded and its version checked; with one, each calls run_queue.
+# An empty URL is refused, since it means that the database did not start.
 #
-#   SMOKE_PYTHON   the interpreter to install the wheel into (default python3)
-#   SMOKE_PARTS    which artifacts to test (default "python node server")
+#   SMOKE_PARTS    which artifacts to test (default "node server")
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dist=$(cd "${1:?the dist directory}" && pwd)
@@ -25,33 +21,13 @@ if [ $# -ge 3 ] && [ -z "$database_url" ]; then
   echo "the database URL is empty: leave it out to skip run_queue" >&2
   exit 2
 fi
-python=${SMOKE_PYTHON:-python3}
-parts=${SMOKE_PARTS:-python node server}
+parts=${SMOKE_PARTS:-node server}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 for part in $parts; do
   echo "== $part"
   case "$part" in
-    python)
-      "$python" -m venv "$work/venv"
-      venv_python="$work/venv/bin/python"
-      "$venv_python" -m pip install --quiet --no-index --find-links "$dist/wheels" "gnomon-ai==$version"
-      # Every artifact carries the root LICENSE and THIRD-PARTY-NOTICES
-      # (docs/releasing.md).
-      "$venv_python" - "$here/../.." <<'PY'
-import importlib.metadata, pathlib, sys
-files = importlib.metadata.distribution("gnomon-ai").files or []
-for name in ("LICENSE", "THIRD-PARTY-NOTICES"):
-    found = [f for f in files if f.name == name and ".dist-info" in str(f)]
-    expected = (pathlib.Path(sys.argv[1]) / name).read_text()
-    if not found or pathlib.Path(found[0].locate()).read_text() != expected:
-        sys.exit(f"the wheel does not hold the root {name}")
-print("the wheel holds LICENSE and THIRD-PARTY-NOTICES")
-PY
-      # Run from the work directory, so `import gnomon` finds the wheel.
-      (cd "$work" && "$venv_python" "$here/smoke.py" "$version" ${database_url:+"$database_url"})
-      ;;
     node)
       # This platform's package, in napi-rs's naming.
       # shellcheck disable=SC2016 # the JS template literal is not shell

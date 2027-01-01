@@ -1,7 +1,7 @@
 //! What every release artifact shares (#69): one version number across the
-//! crates, the wheel, the npm packages, the HTTP clients and the server
-//! binary, and the range of `gnomon.schema_version` the release accepts. No
-//! database is needed.
+//! crates, the npm packages, the HTTP client and the server binary, and the
+//! range of `gnomon.schema_version` the release accepts. No database is
+//! needed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -32,18 +32,6 @@ fn every_crate_takes_the_workspace_version() {
             manifest.display()
         );
     }
-}
-
-#[test]
-fn the_wheel_takes_the_crate_version() {
-    // maturin reads the version from Cargo.toml when pyproject.toml lists it
-    // as dynamic.
-    let pyproject = read("crates/gnomon-python/pyproject.toml");
-    assert!(pyproject.contains("dynamic = [\"version\"]"), "{pyproject}");
-    assert!(
-        !pyproject.lines().any(|l| l.starts_with("version")),
-        "pyproject.toml sets its own version"
-    );
 }
 
 /// The Node package writes the version in its manifest, its lockfile and
@@ -80,11 +68,11 @@ fn the_npm_package_has_the_crate_version() {
     assert!(checks > 0, "native.js checks no version");
 }
 
-/// The two HTTP clients release under gnomon's version number (ADR-0041). Each
+/// The HTTP client releases under gnomon's version number (ADR-0041). It
 /// writes it in its manifest, its lockfile and a generated constant, which is
 /// generated from the OpenAPI document. Mutation: change the version in any one.
 #[test]
-fn both_http_clients_have_the_crate_version() {
+fn the_http_client_has_the_crate_version() {
     let json = |file: &str| -> serde_json::Value { serde_json::from_str(&read(file)).unwrap() };
     let package = json("clients/typescript/package.json");
     assert_eq!(package["version"], gnomon::VERSION, "package.json");
@@ -98,50 +86,12 @@ fn both_http_clients_have_the_crate_version() {
     let document = json("crates/gnomon-server/openapi.json");
     assert_eq!(document["info"]["version"], gnomon::VERSION, "openapi.json");
 
-    let pyproject: toml::Table = read("clients/python/pyproject.toml").parse().unwrap();
-    assert_eq!(
-        pyproject["project"]["version"].as_str(),
-        Some(gnomon::VERSION),
-        "pyproject.toml"
+    let file = "clients/typescript/src/methods.ts";
+    let line = format!("export const version = '{}'", gnomon::VERSION);
+    assert!(
+        read(file).lines().any(|l| l == line),
+        "{file} lacks `{line}`"
     );
-    let lock: toml::Table = read("clients/python/uv.lock").parse().unwrap();
-    let locked = lock["package"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"].as_str() == Some("gnomon-ai-client"))
-        .expect("uv.lock lists the client");
-    assert_eq!(
-        locked["version"].as_str(),
-        Some(python_version(gnomon::VERSION).as_str()),
-        "uv.lock"
-    );
-
-    for (file, line) in [
-        (
-            "clients/typescript/src/methods.ts",
-            format!("export const version = '{}'", gnomon::VERSION),
-        ),
-        (
-            "clients/python/src/gnomon_client/methods.py",
-            format!("VERSION = \"{}\"", gnomon::VERSION),
-        ),
-    ] {
-        assert!(
-            read(file).lines().any(|l| l == line),
-            "{file} lacks `{line}`"
-        );
-    }
-}
-
-/// A version as Python writes it, and as uv.lock holds it: `0.2.0-rc.1` is
-/// `0.2.0rc1`, and so is `0.2.0-rc1`.
-fn python_version(version: &str) -> String {
-    let Some((release, pre)) = version.split_once('-') else {
-        return version.to_string();
-    };
-    let pre = pre.replace("alpha", "a").replace("beta", "b");
-    format!("{release}{}", pre.replace('.', ""))
 }
 
 #[test]
@@ -158,13 +108,10 @@ fn the_accepted_schema_versions_end_at_the_last_migration_file() {
 // Apache-2.0 asks that every copy carry the licence text, and the licences of
 // the crates compiled in ask for their notices, so each artifact ships the
 // root LICENSE, and THIRD-PARTY-NOTICES where it compiles crates in
-// (docs/releasing.md). The binding's wheel takes
-// them from copies beside pyproject.toml, since maturin includes only licence
-// files in the project's directory. scripts/notices/generate.sh --check, in
-// the lint job, keeps THIRD-PARTY-NOTICES in step with Cargo.lock.
-// scripts/pack-npm.sh, scripts/smoke/image.sh and scripts/smoke/run.sh check
-// the built npm tarballs, image and wheel, and scripts/smoke/clients.sh the
-// HTTP clients' packages.
+// (docs/releasing.md). scripts/notices/generate.sh --check, in the lint job,
+// keeps THIRD-PARTY-NOTICES in step with Cargo.lock. scripts/pack-npm.sh and
+// scripts/smoke/image.sh check the built npm tarballs and image, and
+// scripts/smoke/clients.sh the HTTP client's package.
 
 /// The files an artifact with compiled code ships beside it.
 const SHIPPED: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
@@ -182,34 +129,15 @@ fn the_root_licence_names_its_holder_and_is_the_apache_2_text() {
     }
 }
 
+/// The HTTP client compiles no Rust crate in and holds no Leiden code, so it
+/// ships LICENSE and no notices. It holds a copy beside its manifest, and npm
+/// adds that file to a package by itself. Mutation: change the copy.
 #[test]
-fn the_wheel_ships_the_root_licence_and_notices() {
-    for file in SHIPPED {
-        assert_eq!(
-            read(&format!("crates/gnomon-python/{file}")),
-            read(file),
-            "crates/gnomon-python/{file} differs from the root {file}"
-        );
-    }
-}
-
-/// The HTTP clients compile no Rust crate in and hold no Leiden code, so they
-/// ship LICENSE and no notices. Each holds a copy of it beside its manifest:
-/// npm adds that file to a package by itself, and the wheel takes the files
-/// pyproject.toml names. Mutations: change a copy, or drop `license-files`.
-#[test]
-fn both_http_clients_ship_the_root_licence() {
-    for client in ["clients/typescript", "clients/python"] {
-        assert_eq!(
-            read(&format!("{client}/LICENSE")),
-            read("LICENSE"),
-            "{client}/LICENSE differs from the root LICENSE"
-        );
-    }
-    let pyproject: toml::Table = read("clients/python/pyproject.toml").parse().unwrap();
+fn the_http_client_ships_the_root_licence() {
     assert_eq!(
-        pyproject["project"]["license-files"],
-        toml::Value::from(vec!["LICENSE"])
+        read("clients/typescript/LICENSE"),
+        read("LICENSE"),
+        "clients/typescript/LICENSE differs from the root LICENSE"
     );
 }
 
@@ -411,11 +339,11 @@ fn the_workflows_install_with_one_mise_version() {
     assert_eq!(version(".github/workflows/advisories.yml"), ci);
 }
 
-/// The oldest Python and Node the packages support are declared in their
-/// manifests, and the tests that run on them state them again. Mutations:
-/// change the floor in any one.
+/// The oldest Node the packages support is declared in their manifests, and
+/// the tests that run on it state it again. Mutations: change the floor in any
+/// one.
 #[test]
-fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
+fn the_tests_of_the_oldest_supported_node_name_the_manifests_floors() {
     let floor = |file: &str, prefix: &str| {
         read(file)
             .lines()
@@ -424,17 +352,9 @@ fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
             .unwrap_or_else(|| panic!("{file} declares no floor"))
             .to_string()
     };
-    let python = floor(
-        "crates/gnomon-python/pyproject.toml",
-        "requires-python = \">=",
-    );
     let node = floor("crates/gnomon-node/package.json", "\"node\": \">=");
     let node_major = node.split('.').next().unwrap();
-    // The HTTP clients support what the bindings do (ADR-0041).
-    assert_eq!(
-        floor("clients/python/pyproject.toml", "requires-python = \">="),
-        python
-    );
+    // The HTTP client supports what the binding does (ADR-0041).
     assert_eq!(
         floor("clients/typescript/package.json", "\"node\": \">="),
         node
@@ -444,16 +364,6 @@ fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
             ".github/workflows/packages.yml",
             format!("nodejs{node_major} nodejs{node_major}-npm "),
         ),
-        ("mise.toml", format!("UV_PYTHON = \"{python}\"")),
-        (
-            ".github/workflows/ci.yml",
-            format!("UV_PYTHON: \"{python}\""),
-        ),
-        (
-            ".github/workflows/packages.yml",
-            format!("SMOKE_PYTHON_VERSION: \"{python}\""),
-        ),
-        ("scripts/test-python.sh", format!("--python {python} ")),
         ("mise.toml", format!("tools = {{ node = \"{node}\" }}")),
         (
             ".github/workflows/packages.yml",
@@ -464,12 +374,12 @@ fn the_tests_of_the_oldest_supported_runtimes_name_the_manifests_floors() {
     }
 }
 
-/// The targets the two bindings are released for (ADR-0016, ADR-0040). Each is
-/// built as a wheel and as an npm platform package, and its crates' licences are
-/// in THIRD-PARTY-NOTICES. Mutations: drop a target from package.json, the
-/// wheels matrix or scripts/notices/about.toml.
+/// The targets the Node binding is released for (ADR-0016, ADR-0040). Each is
+/// built as an npm platform package, and its crates' licences are in
+/// THIRD-PARTY-NOTICES. Mutations: drop a target from package.json, the
+/// node-addons matrix or scripts/notices/about.toml.
 #[test]
-fn both_bindings_are_released_for_the_same_targets_apple_silicon_included() {
+fn the_binding_is_released_for_every_target_apple_silicon_included() {
     let targets = [
         ("x86_64-unknown-linux-gnu", "linux-x64-gnu"),
         ("aarch64-unknown-linux-gnu", "linux-arm64-gnu"),
@@ -502,9 +412,6 @@ fn both_bindings_are_released_for_the_same_targets_apple_silicon_included() {
     );
 
     let packages = read(".github/workflows/packages.yml");
-    let wheels = job(&packages, "wheels");
-    let wheels = matrix_values(&wheels, "target");
-    assert_eq!(wheels, expected, "the wheels matrix");
     let addons = job(&packages, "node-addons");
     let addons = matrix_values(&addons, "platform");
     let platforms = targets.iter().map(|(_, p)| *p).collect();
@@ -513,7 +420,7 @@ fn both_bindings_are_released_for_the_same_targets_apple_silicon_included() {
 
 /// Apple silicon runners cannot run Docker, so the macOS smoke job installs
 /// Postgres and pgvector with Homebrew, then runs the Linux jobs' smoke test on
-/// the wheel and the npm packages (ADR-0041). The server binary is Linux only
+/// the npm packages (ADR-0041). The server binary is Linux only
 /// (ADR-0016). Mutations: drop the job's install, database or smoke step, or
 /// its SMOKE_PARTS.
 #[test]
@@ -523,7 +430,7 @@ fn the_macos_smoke_job_runs_the_smoke_test_against_homebrews_postgres() {
     for line in [
         "runs-on: macos-26",
         "needs: [version, sums]",
-        "SMOKE_PARTS: python node",
+        "SMOKE_PARTS: node",
         "run: brew install --quiet postgresql@18 pgvector",
     ] {
         assert!(
@@ -593,25 +500,15 @@ fn the_smoke_test_refuses_an_empty_database_url() {
     assert!(stderr.contains("the database URL is empty"), "{stderr}");
 }
 
-/// release.yml names no platform: it publishes every wheel and every npm
-/// tarball that packages.yml uploads, once all of its jobs pass. Mutations:
-/// narrow the `wheel-*` pattern, the tarball glob or an artifact's name.
+/// release.yml names no platform: it publishes every npm tarball that
+/// packages.yml uploads, once all of its jobs pass. Mutations: narrow the
+/// tarball glob or an artifact's name.
 #[test]
-fn the_release_publishes_every_wheel_and_npm_package_that_was_built() {
+fn the_release_publishes_every_npm_package_that_was_built() {
     let packages = read(".github/workflows/packages.yml");
     let release = read(".github/workflows/release.yml");
     for (workflow, name, lines) in [
-        (
-            &packages,
-            "wheels",
-            ["name: wheel-${{ matrix.name }}", "path: dist/*.whl"],
-        ),
         (&packages, "npm", ["name: npm", "path: npm/*.tgz"]),
-        (
-            &release,
-            "pypi",
-            ["needs: [tag, packages]", "pattern: wheel-*"],
-        ),
         (
             &release,
             "npm",
@@ -628,14 +525,14 @@ fn the_release_publishes_every_wheel_and_npm_package_that_was_built() {
     }
 }
 
-/// packages.yml packs both HTTP clients, then a second job installs what was
-/// uploaded, on the oldest Node and Python they support, and a pull request
-/// that changes a client runs both (ADR-0041). The install takes the wheel's
-/// dependencies from PyPI and imports them, so it runs where it cannot change
-/// what the release publishes. Mutations: drop the pack or the smoke step, run
-/// the smoke test in the job that uploads, or drop `clients/**` from the paths.
+/// packages.yml packs the HTTP client, then a second job installs what was
+/// uploaded, on the oldest Node it supports, and a pull request that changes
+/// the client runs both (ADR-0041). The install runs what was built, so it
+/// runs where it cannot change what the release publishes. Mutations: drop the
+/// pack or the smoke step, run the smoke test in the job that uploads, or drop
+/// `clients/**` from the paths.
 #[test]
-fn packages_builds_and_installs_both_http_clients() {
+fn packages_builds_and_installs_the_http_client() {
     let packages = read(".github/workflows/packages.yml");
     let build = commands(&job(&packages, "clients"));
     assert!(
@@ -646,15 +543,13 @@ fn packages_builds_and_installs_both_http_clients() {
     );
     assert!(
         !build.iter().any(|c| c.contains("scripts/smoke/")),
-        "the job that uploads the clients also installs them: {build:?}"
+        "the job that uploads the client also installs it: {build:?}"
     );
     let smoke = commands(&job(&packages, "smoke-clients"));
     for line in [
         "needs: [version, sums]",
         "name: client-npm",
         "path: dist/npm",
-        "name: client-wheel",
-        "path: dist/wheels",
     ] {
         assert!(
             smoke.iter().any(|c| c == line),
@@ -663,8 +558,7 @@ fn packages_builds_and_installs_both_http_clients() {
     }
     assert!(
         smoke.iter().any(|c| {
-            c.starts_with("mise exec node@24.0.0 -- env SMOKE_PYTHON=")
-                && c.ends_with("scripts/smoke/clients.sh dist \"$VERSION\"")
+            c == "mise exec node@24.0.0 -- scripts/smoke/clients.sh dist \"$VERSION\""
         }),
         "{smoke:?}"
     );
@@ -674,15 +568,12 @@ fn packages_builds_and_installs_both_http_clients() {
     }
 }
 
-/// Each registry takes the clients from a job of its own, so a failure there is
-/// re-run without publishing the bindings again. PyPI holds one pending
-/// publisher for a given repository, workflow and environment, so
-/// gnomon-ai-client publishes from another environment than gnomon-ai. The
-/// clients' artifacts are named so that no job of the bindings takes them.
-/// Mutations: give pypi-client the `pypi` environment, name the client wheel
-/// `wheel-client`, or drop a client job from github-release's needs.
+/// The registry takes the client from a job of its own, so a failure there is
+/// re-run without publishing the binding again. The client's artifact is named
+/// so that no job of the binding takes it. Mutations: name the client tarball's
+/// artifact `npm`, or drop the client job from github-release's needs.
 #[test]
-fn the_release_publishes_both_http_clients() {
+fn the_release_publishes_the_http_client() {
     let packages = read(".github/workflows/packages.yml");
     let release = read(".github/workflows/release.yml");
     let has = |workflow: &str, name: &str, lines: &[&str]| {
@@ -697,23 +588,7 @@ fn the_release_publishes_both_http_clients() {
     has(
         &packages,
         "clients",
-        &[
-            "name: client-npm",
-            "path: dist/npm/*.tgz",
-            "name: client-wheel",
-            "path: dist/wheels/*.whl",
-        ],
-    );
-    has(
-        &release,
-        "pypi-client",
-        &[
-            "needs: [tag, packages]",
-            "name: pypi-client",
-            "id-token: write",
-            "name: client-wheel",
-            "packages-dir: client-wheel",
-        ],
+        &["name: client-npm", "path: dist/npm/*.tgz"],
     );
     has(
         &release,
@@ -726,11 +601,10 @@ fn the_release_publishes_both_http_clients() {
             "npm publish --provenance --access public --tag \"$tag\" \"./client-npm/gnomon-ai-client-$VERSION.tgz\"",
         ],
     );
-    has(&release, "pypi", &["name: pypi"]);
     has(
         &release,
         "github-release",
-        &["needs: [tag, packages, pypi, pypi-client, npm, npm-client, image]"],
+        &["needs: [tag, packages, npm, npm-client, image]"],
     );
 }
 
@@ -741,17 +615,7 @@ fn the_release_publishes_both_http_clients() {
 fn no_publishing_job_installs_from_a_registry() {
     let release = read(".github/workflows/release.yml");
     let publishing = publishing_jobs(&release);
-    assert_eq!(
-        publishing,
-        [
-            "pypi",
-            "pypi-client",
-            "npm",
-            "npm-client",
-            "image",
-            "github-release"
-        ]
-    );
+    assert_eq!(publishing, ["npm", "npm-client", "image", "github-release"]);
     for name in publishing {
         for command in commands(&job(&release, name)) {
             let words: Vec<&str> = command.split_whitespace().collect();
@@ -779,9 +643,9 @@ fn the_release_publishes_only_the_files_that_were_built() {
     let packages = read(".github/workflows/packages.yml");
     let sums = commands(&job(&packages, "sums"));
     for line in [
-        "needs: [wheels, npm, clients, server]",
+        "needs: [npm, clients, server]",
         "sha256sums: ${{ steps.sums.outputs.sha256sums }}",
-        "sha256sum wheels/* npm/* client-wheel/* client-npm/* server/* > sums",
+        "sha256sum npm/* client-npm/* server/* > sums",
     ] {
         assert!(sums.iter().any(|c| c == line), "sums lacks `{line}`");
     }
@@ -791,15 +655,7 @@ fn the_release_publishes_only_the_files_that_were_built() {
             .any(|c| c == "value: ${{ jobs.sums.outputs.sha256sums }}"),
         "packages.yml does not hand on the sums"
     );
-    let builds = [
-        "version",
-        "wheels",
-        "node-addons",
-        "npm",
-        "clients",
-        "server",
-        "sums",
-    ];
+    let builds = ["version", "node-addons", "npm", "clients", "server", "sums"];
     for name in jobs(&packages) {
         if !builds.contains(&name) {
             assert!(
@@ -813,12 +669,6 @@ fn the_release_publishes_only_the_files_that_were_built() {
 
     let release = read(".github/workflows/release.yml");
     for (name, dir, publish) in [
-        ("pypi", "wheels", "uses: pypa/gh-action-pypi-publish@"),
-        (
-            "pypi-client",
-            "client-wheel",
-            "uses: pypa/gh-action-pypi-publish@",
-        ),
         ("npm", "npm", "npm publish "),
         ("npm-client", "client-npm", "npm publish "),
         ("image", "server", "mkdir context"),

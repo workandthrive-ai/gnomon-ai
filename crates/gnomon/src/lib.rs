@@ -98,8 +98,8 @@ pub use summary::{
 };
 pub use transaction::Transaction;
 
-/// The release this build belongs to. The crate, the wheels, the npm
-/// packages and the server binary share it, because the workspace sets one
+/// The release this build belongs to. The crate, the npm packages and the
+/// server binary share it, because the workspace sets one
 /// version (#69).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

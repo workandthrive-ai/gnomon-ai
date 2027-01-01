@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 # OpenTelemetry export over OTLP/HTTP (ADR-0016). Off by default. The
 # release binary builds with it, and `server.otlp` turns export on at run
-# time. The wheels and npm packages do not depend on this crate, so they
+# time. The npm packages do not depend on this crate, so they
 # build without it.
 otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "uuid/v4"]
 

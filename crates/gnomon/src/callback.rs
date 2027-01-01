@@ -1,7 +1,7 @@
 //! Callback adapters: the chat model, the embedder and the reranker as
 //! functions a binding supplies (#59, ADR-0016).
 //!
-//! A binding wraps a Python or JS async function in a [`Callback`], which
+//! A binding wraps a JS async function in a [`Callback`], which
 //! takes the call's arguments as JSON and returns its result as JSON. The
 //! adapters here turn a callback into a [`ModelClient`], an [`Embedder`] or a
 //! [`Reranker`], so the language-specific half is only the call itself.
@@ -23,7 +23,7 @@
 //!
 //! Every call runs under a deadline ([`DEFAULT_DEADLINE`] unless the binding
 //! sets another). A callback that has not returned by then is cut off with a
-//! timeout, which is transient. Neither binding can stop the function itself: the
+//! timeout, which is transient. A binding cannot stop the function itself: the
 //! Pipeline drops the call and goes on, and the function runs to its end in
 //! its own language with its result unread.
 

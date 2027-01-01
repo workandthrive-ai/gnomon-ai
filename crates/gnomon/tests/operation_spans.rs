@@ -193,13 +193,7 @@ async fn a_call_the_database_did_not_run_has_the_tenant_of_its_claims() {
     let claimed = support::tenant().to_string();
     spans::take();
     for bound in [Some(claimed.as_str()), None] {
-        for surface in [
-            Surface::Rust,
-            Surface::Http,
-            Surface::Mcp,
-            Surface::Python,
-            Surface::Node,
-        ] {
+        for surface in [Surface::Rust, Surface::Http, Surface::Mcp, Surface::Node] {
             let caller = store.as_user(claims(bound)).on_surface(surface);
             for operation in api::OPERATIONS {
                 let mut request = request(operation);
@@ -388,7 +382,6 @@ async fn the_span_names_the_surface_the_caller_is_on() {
         (Surface::Rust, "rust"),
         (Surface::Http, "http"),
         (Surface::Mcp, "mcp"),
-        (Surface::Python, "python"),
         (Surface::Node, "node"),
     ] {
         let caller = store.as_user(claims(None)).on_surface(surface);

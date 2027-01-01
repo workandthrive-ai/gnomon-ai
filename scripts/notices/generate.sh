@@ -2,11 +2,10 @@
 # Writes THIRD-PARTY-NOTICES, the licences of the code that gnomon's artifacts
 # contain but did not write: every Rust crate compiled into them, which
 # cargo-about reads from Cargo.lock, and the Leiden code vendored in
-# crates/gnomon/src/leiden. The wheel ships a copy beside pyproject.toml, so
-# the script writes crates/gnomon-python/THIRD-PARTY-NOTICES too.
+# crates/gnomon/src/leiden.
 #
-#   scripts/notices/generate.sh          write both files
-#   scripts/notices/generate.sh --check  fail if either is out of date
+#   scripts/notices/generate.sh          write the file
+#   scripts/notices/generate.sh --check  fail if it is out of date
 #
 # Run it after any change to Cargo.lock and commit the result. The lint job
 # runs it with --check. Needs cargo-about at the version mise.toml pins.
@@ -30,12 +29,10 @@ cargo about generate --workspace --all-features --locked --fail \
   cat crates/gnomon/src/leiden/LICENSE-MIT
 } >"$work/notices"
 
-for file in THIRD-PARTY-NOTICES crates/gnomon-python/THIRD-PARTY-NOTICES; do
-  if [[ $mode == --check ]]; then
-    cmp -s "$work/notices" "$file" ||
-      { echo "$file is out of date: run scripts/notices/generate.sh and commit it" >&2; exit 1; }
-  else
-    cp "$work/notices" "$file"
-  fi
-done
+if [[ $mode == --check ]]; then
+  cmp -s "$work/notices" THIRD-PARTY-NOTICES ||
+    { echo "THIRD-PARTY-NOTICES is out of date: run scripts/notices/generate.sh and commit it" >&2; exit 1; }
+else
+  cp "$work/notices" THIRD-PARTY-NOTICES
+fi
 [[ $mode == --check ]] && echo "THIRD-PARTY-NOTICES is up to date" || echo "wrote THIRD-PARTY-NOTICES"

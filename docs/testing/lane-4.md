@@ -7,7 +7,7 @@ default settings (ADR-0001, ADR-0020, #63).
 crates/gnomon/tests/support/pooler/run-lane-4.sh [extra cargo nextest arguments]
 ```
 
-The script needs Docker, `npx` (which comes with the Node that mise installs), and what `scripts/test-node.sh` and `scripts/test-python.sh` need.
+The script needs Docker, `npx` (which comes with the Node that mise installs), and what `scripts/test-node.sh` needs.
 For each pooler in `LANE4_POOLERS` (default `pgbouncer supavisor`) it:
 
 1. starts the pooler. PgBouncer 1.26.1, pinned by digest, runs in front of a plain
@@ -29,9 +29,9 @@ For each pooler in `LANE4_POOLERS` (default `pgbouncer supavisor`) it:
 4. runs `cargo nextest run --workspace`: the Rust API, the HTTP API and MCP, with their conformance
    cases. Through Supavisor it runs 8 tests at a time (`LANE4_SUPAVISOR_TEST_THREADS`), because the
    CLI stack's Postgres allows 100 connections;
-5. runs the bindings in `LANE4_BINDINGS` (default `node python`; empty skips both) with
-   `scripts/test-node.sh` and `scripts/test-python.sh`, which build and install the package and
-   replay the conformance cases through it;
+5. runs the Node binding's tests, unless `LANE4_BINDINGS` is empty (default `node`), with
+   `scripts/test-node.sh`, which builds and installs the package and replays the conformance cases
+   through it;
 6. removes what it started, whether the run passed or not, and nothing else.
 
 To check that nothing is left: `docker ps -a --filter name=gnomon-t5`, or the prefix you set.
@@ -61,7 +61,7 @@ is the only statement mode gnomon has, and every surface goes through the Store.
 Each surface has an isolation run beside its cases, `tenants_stay_apart_under_concurrency_*`, with
 the steps in `crates/gnomon-conformance/src/isolation.rs`. 24 callers in 12 Tenants run at once on
 one database: two Stores for the Rust API, two servers for the HTTP API and MCP, and 12 Clients for
-each binding (`crates/gnomon-node/tests/isolation.js`, `crates/gnomon-python/tests/isolation.py`).
+the Node binding (`crates/gnomon-node/tests/isolation.js`).
 Each caller writes Episodes in its own Scope and reads them back with its own Tenant, Scope and
 `recorded_by`. It finds its sibling's Episode, in its Tenant but another Scope, and a stranger's,
 in another Tenant, invisible, and a read naming the stranger's Tenant fails with
