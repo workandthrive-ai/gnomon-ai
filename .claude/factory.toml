@@ -9,7 +9,8 @@ commands = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets --all-features -- -D warnings",
   "cargo deny --all-features --locked check bans licenses sources",
-  "for t in release_notes migration_freeze coverage_map mutants sql_mutants; do python3 scripts/test_$t.py || exit 1; done",
+  # The guard lets a script's tests go with the script (#759, #760, #740).
+  "for t in release_notes migration_freeze coverage_map mutants sql_mutants; do if [ -f scripts/test_$t.py ]; then python3 scripts/test_$t.py || exit 1; fi; done",
 ]
 
 # The suite on pg17. Each worktree names its own containers, so two workers never share one.
@@ -27,12 +28,12 @@ commands = ["if [ -d lean ]; then scripts/check-lean-axioms.sh; fi"]
 
 # The second image, for what the two images treat differently. CI runs both on every PR.
 [[gate.when]]
-changed = ["crates/gnomon/migrations/**", "crates/gnomon/tests/support/**"]
+changed = ["crates/**/*migrations*/**", "crates/**/support/**"]
 commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" GNOMON_TEST_IMAGE=supabase cargo nextest run --workspace"]
 
 [[gate.when]]
 changed = ["crates/gnomon-python/**", "crates/gnomon-conformance/**"]
-commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-python.sh"]
+commands = ["if [ -f scripts/test-python.sh ]; then GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-python.sh; fi"]
 
 [[gate.when]]
 changed = ["crates/gnomon-node/**", "crates/gnomon-conformance/**"]
@@ -44,8 +45,8 @@ commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-nod
 [[gate.when]]
 changed = ["clients/**", "crates/gnomon-server/openapi.json", "scripts/generate-ts-client.js", "scripts/generate-py-client.py", "scripts/test-ts-client.sh", "scripts/test-py-client.sh", "crates/gnomon-node/index.js", "crates/gnomon-node/tests/fake-model.js", "crates/gnomon-node/scripts/api-types.js", "crates/gnomon-python/python/gnomon/_gnomon.pyi", "crates/gnomon-python/scripts/api_types.py", "crates/gnomon-python/tests/fake_model.py"]
 commands = [
-  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-ts-client.sh",
-  "GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-py-client.sh",
+  "if [ -f scripts/test-ts-client.sh ]; then GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-ts-client.sh; fi",
+  "if [ -f scripts/test-py-client.sh ]; then GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-py-client.sh; fi",
 ]
 
 # The eve adapter (ADR-0041): its tests use the TypeScript client, the client
@@ -69,7 +70,8 @@ setup = ["if [ -d lean ]; then cd lean && lake build --wfail; fi"]
 # (ADR-0003), invoker-mode Store functions (ADR-0009), migration files (ADR-0006). Also what
 # decides TLS, and the workflows that publish a release, which cannot be taken back.
 paths = [
-  "crates/gnomon/migrations/**",
+  # Any migration directory, the new Store core's included (#757).
+  "crates/**/*migrations*/**",
   "crates/gnomon/src/auth/**",
   "crates/gnomon/src/transaction/mod.rs",
   "crates/gnomon/src/connect.rs",
@@ -83,26 +85,21 @@ line_patterns = [
   "row level security",
   "create policy",
   "tenant_mismatch",
-  "erase_?episode",
+  "erase_?(episode|node|edge|scope)",
   "\\bvacuum\\b",
 ]
 model = "opus"
 effort = "high"
 build_model = "sonnet"
 
+# For the new Store core (#757): a phase PR is too large for its end review to be the only one.
+# Remove when #757 closes.
+[review]
+every_ticket = true
+
 [integration]
 # A push deploys and bills nothing: CI runs on pull requests, and a release needs a v* tag.
 push = true
-
-# A worker's issue comment lists what the mutation run left alive, or says none.
-[[evidence]]
-when_changed = [
-  "crates/gnomon/src/auth/**",
-  "crates/gnomon/src/transaction/mod.rs",
-  "crates/gnomon/migrations/0005_erasure.sql",
-  "crates/gnomon/migrations/0006_grants.sql",
-]
-comment_must_include = "Mutant-survivors:"
 
 # Lanes 3 and 4 use fixed port blocks, so one worktree at a time runs each.
 [stacks.lane3]

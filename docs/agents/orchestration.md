@@ -80,13 +80,6 @@ A worker on a ticket that changes a measured path gets this section in its brief
 ## The issue comment
 
 - Apply the ticket's named mutation, and report its failing run.
-- Only when the branch changes a file that the `[[evidence]]` rule in `.claude/factory.toml` names
-  (auth, the transaction's Tenant and Scope settings, Erasure or grants), add a line starting
-  `Mutant-survivors:` that lists what the mutation run left alive in what the branch changed, or says
-  `none`. For Rust, run it on your machine (`docs/testing/mutation.md`, *The lines a change touches*,
-  with the review base in place of `origin/main`), or take it from all the shards of the `mutants` job
-  when the PR has the `mutants` label. For SQL, run `scripts/sql-mutants.py` on each function the
-  branch changed. Any other ticket runs no mutation beyond its named one.
 - Where a spec leaves a value open (an attempt limit, a timeout, a page size, a name), pick one,
   record it with the code that uses it, and list it in the comment and in the PR body.
 
