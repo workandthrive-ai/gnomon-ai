@@ -227,7 +227,10 @@ impl World {
     /// A Community of the person that cites `episode`, written through SQL,
     /// as no gnomon call writes a Community (#802). The function and the
     /// trigger on its Citations stay until #759.
-    async fn write_community_by_sql(&self, episode: EpisodeId) {
+    async fn write_community_by_sql(
+        &self,
+        episode: EpisodeId,
+    ) -> Result<(), tokio_postgres::Error> {
         let claims = json!({
             "role": "gnomon_worker",
             "app_metadata": { "tenant_id": self.tenant.0.to_string(), "scopes": [SCOPE] }
@@ -254,9 +257,8 @@ impl World {
                 (&episode.0, Type::UUID),
             ],
         )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
+        .await?;
+        tx.commit().await
     }
 
     /// The rows that name `episode` in each table that derives from one.
@@ -382,6 +384,13 @@ async fn the_store_refuses_every_write_that_derives_from_an_episode_that_is_not_
             .await,
     );
     assert_not_evidence("write_summary", w.write_derived(reply).await);
+    let refused = w.write_community_by_sql(reply).await.unwrap_err();
+    let refused = refused.as_db_error().unwrap();
+    assert_eq!(refused.code().code(), gnomon::INVALID_WRITE);
+    assert!(
+        refused.message().contains("is not evidence"),
+        "write_community: {refused:?}"
+    );
 
     assert_eq!(w.rows_naming(reply).await, 0);
 }
@@ -420,7 +429,7 @@ async fn a_direct_insert_that_derives_from_an_episode_that_is_not_evidence_is_re
         .await
         .unwrap();
     w.write_derived(w.said).await.unwrap();
-    w.write_community_by_sql(w.said).await;
+    w.write_community_by_sql(w.said).await.unwrap();
     let admin = w.db.admin().await;
 
     for table in DERIVING {
