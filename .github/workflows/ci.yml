@@ -2,8 +2,7 @@
 # test-supabase, lint and test-node are the required status checks of the
 # ruleset on main, so renaming one also means changing the ruleset. The
 # advisories job is not required, because the RustSec database it reads changes
-# daily. The mutants job is advisory, and runs only on a pull request that has
-# the `mutants` label (ADR-0027).
+# daily.
 #
 # The workflow does not run on pushes to main, because the ruleset merges through
 # a merge queue, and the merge_group run tests what lands there. It caches
@@ -170,90 +169,6 @@ jobs:
 
       - run: mise run test:adapter-eve
 
-  # Mutation testing of the lines the pull request changes (ADR-0027, #205).
-  # scripts/mutants.py takes the changed source files of gnomon, gnomon-server
-  # and gnomon-model, and their test files from the committed coverage map. The
-  # job is advisory: it reports its survivors in the job summaries, and it is
-  # not a required check, so the failure it shows when there are survivors or
-  # timeouts blocks no merge. A pull request that changes no such file ends
-  # after the first step.
-  #
-  # It runs only when the pull request has the `mutants` label. Adding the label
-  # starts no run: push, or close and reopen the pull request. Re-running an
-  # old run does not see the label.
-  #
-  # The matrix splits the diff's mutants into one shard for each leg, and each
-  # leg reports its own shard. The matrix lists shard numbers from 0, and
-  # strategy.job-total supplies the count. A failed shard does not cancel the
-  # others.
-  #
-  # The mutation step has 45 minutes inside the job's 55, so that a run stopped
-  # for time still reports what it found. More shards do not shorten the
-  # slowest one, which holds the source file that the most test files execute
-  # and runs them all once before its first mutant (docs/testing/ci.md). The
-  # step mutates the checkout and builds one mutant at a time (--in-place),
-  # since a copy of the tree for each parallel job would first build from
-  # nothing.
-  mutants:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mutants')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    env:
-      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-      MISE_ENABLE_TOOLS: cargo-nextest,github:sourcefrog/cargo-mutants,uv,supabase
-      GNOMON_TEST_IMAGE: pgvector
-      TEST_IMAGE_REF: pgvector/pgvector:pg17
-      TEST_IMAGE_MIRROR_REF: mirror.gcr.io/pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
-    steps:
-      # Two commits: the merge commit under test and, as its first parent, the
-      # base branch it merges into.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-
-      - name: Find the changed source files
-        id: diff
-        run: |
-          # core.quotePath=false: neither script nor cargo-mutants reads the
-          # escapes git otherwise writes for a non-ASCII path.
-          git -c core.quotePath=false diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
-          command=$(python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" --print)
-          if [ -n "$command" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No source file of gnomon, gnomon-server or gnomon-model changed, so no mutants ran." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Install the Rust toolchain
-        if: steps.diff.outputs.run
-        run: rustup toolchain install
-
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-        if: steps.diff.outputs.run
-        with:
-          version: ${{ env.MISE_VERSION }}
-          cache: false
-
-      - name: Pull the test database image
-        if: steps.diff.outputs.run
-        run: scripts/pull-test-image.sh
-
-      - name: Mutate the changed lines
-        if: steps.diff.outputs.run
-        timeout-minutes: 45
-        run: python3 scripts/mutants.py --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD" -- --in-place
-        env:
-          GNOMON_TEST_SUPABASE_CLI: supabase
-
-      - name: Write the survivors to the job summary
-        if: always() && steps.diff.outputs.run
-        run: python3 scripts/mutants.py --report --shard "$SHARD" >> "$GITHUB_STEP_SUMMARY"
-
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -284,8 +199,8 @@ jobs:
       - run: cargo fmt --all --check
 
       # Both check only that a test which expects a failure says which one
-      # (ADR-0027). ruff.toml and crates/gnomon-node/eslint.config.js hold the
-      # rules.
+      # (CODING_STANDARDS.md). ruff.toml and
+      # crates/gnomon-node/eslint.config.js hold the rules.
       - run: ruff check
 
       - name: Lint the Node package's tests
@@ -298,12 +213,6 @@ jobs:
 
       - name: Test the migration freeze check
         run: python3 scripts/test_migration_freeze.py
-
-      - name: Test the coverage map, mutation runner and SQL mutation scripts
-        run: |
-          python3 scripts/test_coverage_map.py
-          python3 scripts/test_mutants.py
-          python3 scripts/test_sql_mutants.py
 
       # deny.toml holds the rules. This runs before Clippy, which would rewrite an
       # out-of-date Cargo.lock, and --locked fails on one.

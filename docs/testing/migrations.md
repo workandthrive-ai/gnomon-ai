@@ -36,10 +36,8 @@
   before the file. The seventh file itself, which returns by the name `open_change()` recorded in
   `gnomon.change_migrator`, goes through and leaves no SET. It changes cluster-wide roles, so the step that lets the migrating role act as the three
   roles holds the server's lock, as does the test that no role may act as any of them.
-  Four more tests, which need no server, show that the harness reads the files from the directory
-  `GNOMON_TEST_MIGRATIONS_DIR` names, as the SQL mutation script's lanes use it, sets the dimension
-  in them as in the compiled files, and names a file the directory lacks, and that the third case's
-  splitter keeps a `;` inside a comment, a string, a quoted name or a `$$` body.
+  One more test, which needs no server, shows that the third case's splitter keeps a `;` inside a
+  comment, a string, a quoted name or a `$$` body.
 - `crates/gnomon/tests/upgrade.rs` applies a later migration file on top of the six (#273). The
   test-only seventh file, `crates/gnomon/tests/support/upgrade/0007_later_file.sql`, follows the
   layout the last file describes: `gnomon.open_change()`, each definer function created under its

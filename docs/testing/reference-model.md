@@ -319,9 +319,7 @@ and the model disagree.
   has the shape of the one in `erase_oracle.rs`.
 
 A change to what a property claims, as against how it is checked, is called out in the pull request
-body, because a wrong statement can still pass. The model is inside mutation testing: a mutant of it
-fails one of its own tests or disagrees with the database, or it is accepted with a reason
-([Mutation testing](mutation.md)).
+body, because a wrong statement can still pass.
 
 Precision, Correction and `holds: null` are not modelled yet, nor is a repeat of a Node, which
 borrows nothing. Of `holds`, the model has the Contribution that creates an Edge place,

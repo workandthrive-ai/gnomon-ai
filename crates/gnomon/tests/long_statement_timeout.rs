@@ -187,9 +187,9 @@ async fn an_erasure_has_no_statement_timeout_unless_the_long_one_is_set() {
     );
 }
 
-/// The suites' Store bounds an Erasure by the login role's limit, so a SQL
-/// mutant that makes an Erasure loop fails its test within that limit, as it
-/// does in every other call, and does not hang to nextest's.
+/// The suites' Store bounds an Erasure by the login role's limit, so an
+/// Erasure that loops fails its test within that limit, as every other call
+/// does, and does not hang to nextest's.
 #[tokio::test]
 async fn the_suites_store_bounds_an_erasure_as_the_login_role_bounds_a_statement() {
     let w = world(support::connect_options(), Duration::ZERO).await;

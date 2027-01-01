@@ -500,8 +500,8 @@ pub(super) mod testing {
     }
 }
 
-// Two attributes, because cargo-mutants skips `cfg(test)` code only when the
-// attribute names `test` alone.
+// Two attributes, because Clippy allows `unwrap` under `cfg(test)` only when
+// the attribute names `test` alone.
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {

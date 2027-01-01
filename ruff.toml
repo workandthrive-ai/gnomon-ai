@@ -1,5 +1,5 @@
 # Ruff checks one thing: a test that expects a failure says which one
-# (CODING_STANDARDS.md, ADR-0027). Ruff does not format, and no other rule is
+# (CODING_STANDARDS.md). Ruff does not format, and no other rule is
 # selected.
 [lint]
 # B017: pytest.raises or assertRaises of Exception or BaseException.

@@ -12,9 +12,8 @@ use std::process::{Command, Output};
 const MARKER: &str = "zq_marker_7f3a";
 
 /// Builds the example and returns its path. The test builds it itself
-/// because `cargo test --test panic_hook`, which the mutation runs use,
-/// builds no example, and an example built before a change would not have
-/// it.
+/// because `cargo test --test panic_hook` builds no example, and an example
+/// built before a change would not have it.
 fn example() -> PathBuf {
     let built = Command::new(env!("CARGO"))
         .args([
