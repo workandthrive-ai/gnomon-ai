@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0070
 ---
 
 # Mutation testing kills or accepts every survivor, and finds each mutant's tests from coverage

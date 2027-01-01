@@ -280,4 +280,4 @@ flags turn the HTTP API off and that SIGTERM stops it.
 (ADR-0030). It builds the example `panicking`, which installs the hook and panics with a marker, and
 runs it with the log started and without. Standard error holds the panic's file and line and none of
 the marker, and the process exits non-zero. The test builds the example with cargo itself, because a
-run of one test target, as the mutation runs make, builds no example. It needs no database.
+run of one test target builds no example. It needs no database.

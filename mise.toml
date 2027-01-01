@@ -33,10 +33,6 @@ uv = "0.13.7"
 cargo-nextest = "0.9.152"
 cargo-deny = "0.21.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
-# The release holds a binary for x64. arm64 builds from source.
-"github:sourcefrog/cargo-mutants" = { version = "27.1.0", os = ["linux/x64"] }
-"cargo:cargo-mutants" = { version = "27.1.0", os = ["linux/arm64"] }
-"github:taiki-e/cargo-llvm-cov" = "0.9.4"
 
 supabase = "3.2.0"
 gh = "2.107.0"
@@ -80,9 +76,6 @@ run = [
   "npm run lint --prefix crates/gnomon-node",
   "python3 scripts/test_release_notes.py",
   "python3 scripts/test_migration_freeze.py",
-  "python3 scripts/test_coverage_map.py",
-  "python3 scripts/test_mutants.py",
-  "python3 scripts/test_sql_mutants.py",
   "cargo deny --all-features --locked check bans licenses sources",
   "cargo clippy --workspace --all-targets --all-features -- -D warnings",
   "scripts/notices/generate.sh --check",

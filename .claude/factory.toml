@@ -10,7 +10,7 @@ commands = [
   "cargo clippy --workspace --all-targets --all-features -- -D warnings",
   "cargo deny --all-features --locked check bans licenses sources",
   # The guard lets a script's tests go with the script (#759, #760, #740).
-  "for t in release_notes migration_freeze coverage_map mutants sql_mutants; do if [ -f scripts/test_$t.py ]; then python3 scripts/test_$t.py || exit 1; fi; done",
+  "for t in release_notes migration_freeze; do if [ -f scripts/test_$t.py ]; then python3 scripts/test_$t.py || exit 1; fi; done",
 ]
 
 # The suite on pg17. Each worktree names its own containers, so two workers never share one.

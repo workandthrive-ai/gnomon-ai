@@ -368,12 +368,31 @@ fn every_copy_of_a_tool_version_matches_mise_toml() {
         .collect();
     let node = format!("\"{}\"", pin("node"));
     assert_eq!(nodes, [node.as_str(), node.as_str()], "release.yml's Node");
+}
 
-    // One tool through two backends, for the two architectures.
-    assert_eq!(
-        tool("github:sourcefrog/cargo-mutants")["version"],
-        tool("cargo:cargo-mutants")["version"]
-    );
+/// A script that is deleted leaves with every task and step that runs it. CI
+/// runs only some of the mise tasks, so nothing else fails on a stale one.
+/// Mutations: name a script that is not there in mise.toml or a workflow.
+#[test]
+fn the_tasks_and_workflows_name_only_scripts_that_exist() {
+    let mut files = vec![repo().join("mise.toml")];
+    for entry in std::fs::read_dir(repo().join(".github/workflows")).unwrap() {
+        files.push(entry.unwrap().path());
+    }
+    let mut missing = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let words = text.split(|c: char| c.is_whitespace() || "\"'`(),;".contains(c));
+        for script in words
+            .map(|w| w.trim_end_matches(['.', ':']))
+            .filter(|w| w.starts_with("scripts/") && !w.contains('*'))
+        {
+            if !repo().join(script).exists() {
+                missing.push(format!("{} names {script}", file.display()));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
 }
 
 /// Each workflow names the mise it installs with, which mise.toml cannot choose.

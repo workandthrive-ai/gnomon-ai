@@ -22,7 +22,7 @@ The property tests found each of T1b's hypotheses and gave a counter-example for
 
 - Keeping Lean, with reviewed theorem statements for every rule. The maintainer does not read Lean yet. The proofs are 4.1 times the size of the model. The toolchain is a 580 MiB download that needs a cache exception to ADR-0020.
 - Keeping Lean, with theorems only where a rule is subtle. That keeps the second language and the toolchain for fewer theorems.
-- A Rust oracle in `crates/gnomon/tests/support/`. It is simpler, but cargo-mutants does not mutate integration-test code, so the oracle would stay outside mutation testing, as the Lean model is.
+- A Rust oracle in `crates/gnomon/tests/support/`. It is simpler. We rejected it because mutation testing could not have reached it. Mutation testing is gone (ADR-0070), and the model stays in its own crate.
 
 What we give up: a proof covers every case, and a property test samples. A property that is false only on inputs the generator rarely makes can pass.
 
@@ -32,7 +32,6 @@ What we give up: a proof covers every case, and a property test samples. A prope
 - The model's own tests state T1 to T4 and T1b as property tests and need no database. Each runs 5,000 cases on a pull request, and an environment variable raises the count. Every spike seed found the subtle counter-example within 4,471 cases. If 5,000 cases is too slow in CI, the count drops before any scheduled run is added.
 - Each counter-example a property has shrunk stays as a named unit test that shows why a hypothesis exists, as the Lean `example`s did.
 - A change to what a property claims, as against how it is checked, is called out in the pull request body for a person to review, because a wrong statement can still pass (`CODING_STANDARDS.md`). A change to the merge or Erasure rules updates the model and its properties in the same pull request.
-- The model is inside mutation testing (ADR-0027). A mutant of it must fail one of its properties or disagree with the database in `erase_oracle.rs`, or it is accepted with a reason.
 - No run caches the build, with no exception for the model (ADR-0020), and elan is not a prerequisite of the test suite.
 - Precision (#343), and Correction and statement groups (#344), are not modelled yet. Precision of `month` and `year` bounds will use jiff.
 - `docs/research/lean-reference-model.md` stays as the record of the Lean spike.

@@ -69,8 +69,8 @@ const LONG_STATEMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 ///
 /// An Erasure runs under the long statement timeout, whose default of 0
 /// would lift the login role's [`STATEMENT_TIMEOUT`] off it. The suites set
-/// it to that limit, so an Erasure a SQL mutant makes loop fails its test
-/// within it, as every other call does (spec #282, story 45).
+/// it to that limit, so an Erasure that loops fails its test within it, as
+/// every other call does (spec #282, story 45).
 pub fn connect_options() -> gnomon::ConnectOptions {
     gnomon::ConnectOptions::default()
         .tls(gnomon::Tls::plaintext())
@@ -257,38 +257,21 @@ async fn connect(config: &Config) -> Client {
 
 /// The migration files, in the order a chain applies them, with the
 /// dimension line changed to `dimension`, as a consumer whose model has
-/// another width edits it.
-///
-/// `GNOMON_TEST_MIGRATIONS_DIR`, when set, names a directory to read each file
-/// from in place of the SQL compiled into the crate. The SQL mutation script
-/// sets it to a lane's copy of the files, so a mutant needs no rebuild and
-/// every lane runs the same test binaries (#226). Every test that reads the
-/// migration SQL reads it here.
+/// another width edits it. Every test that reads the migration SQL reads it
+/// here.
 pub fn migration_files(dimension: u32) -> Vec<(String, String)> {
-    let dir = server::env("GNOMON_TEST_MIGRATIONS_DIR").map(std::path::PathBuf::from);
-    migration_files_in(dir.as_deref(), dimension)
-}
-
-/// [`migration_files`], read from `dir` when given, else from the crate.
-pub fn migration_files_in(dir: Option<&Path>, dimension: u32) -> Vec<(String, String)> {
     // The line of `gnomon.embedding_dimension()` that states the dimension.
     let line = format!("as $$ select {DEFAULT_DIMENSION} $$");
     gnomon::migrations::MIGRATIONS
         .iter()
         .map(|m| {
             let file = format!("{}.sql", m.name);
-            let sql = match dir {
-                None => m.sql.to_owned(),
-                Some(dir) => {
-                    let path = dir.join(&file);
-                    std::fs::read_to_string(&path)
-                        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-                }
-            };
             if m.version == 1 {
-                assert!(sql.contains(&line), "0001 states no dimension");
+                assert!(m.sql.contains(&line), "0001 states no dimension");
             }
-            let sql = sql.replace(&line, &format!("as $$ select {dimension} $$"));
+            let sql = m
+                .sql
+                .replace(&line, &format!("as $$ select {dimension} $$"));
             (file, sql)
         })
         .collect()
@@ -500,9 +483,9 @@ impl TestDb {
             .await
             .expect("create the test database");
         // A statement a caller runs for longer than this fails its test, well
-        // inside nextest's time limit, so a SQL mutant that makes a function
-        // loop for ever fails the tests it hangs rather than timing them out
-        // (docs/testing/mutation.md). No test's statement comes near it.
+        // inside nextest's time limit, so a function that loops for ever
+        // fails the tests it hangs rather than timing them out. No test's
+        // statement comes near it.
         admin
             .batch_execute(&format!(
                 "alter role {LOGIN_ROLE} in database {name} set statement_timeout = '{STATEMENT_TIMEOUT}'"
