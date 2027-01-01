@@ -4,7 +4,7 @@ status: accepted
 
 # A Community's Summary is written from member Summaries and Sentences, and follows every change to them
 
-No longer in the code: Communities are removed (#759), and this ADR is deleted at the switch to the new Store core (#757).
+Communities are removed (#759), so what this ADR says of them is no longer in the code. Two rules for `maintain` still hold for Node Summaries: it ignores the minimum number of changes, and a second run with no new writes changes nothing. This ADR is deleted at the switch to the new Store core (#757).
 
 The Pipeline writes a Community's Summary with the main model from two inputs: the current Summary of each member Node in the Community's Scope, and the Sentences of the Edges between members whose Version is current in Recorded time and valid at the Community's `as_of_valid` instant. Its Citations are the union of the inputs' Citations. A member with no Summary adds none. A Community with no input that carries a Citation is not written, and the stored Community it would have replaced ends.
 

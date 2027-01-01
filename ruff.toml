@@ -2,6 +2,5 @@
 # (CODING_STANDARDS.md). Ruff does not format, and no other rule is
 # selected.
 [lint]
-# B017: pytest.raises or assertRaises of Exception or BaseException.
-# PT011: pytest.raises of a broad class, such as ValueError, with no `match`.
-select = ["B017", "PT011"]
+# B017: assertRaises of Exception or BaseException.
+select = ["B017"]

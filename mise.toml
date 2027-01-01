@@ -28,6 +28,7 @@ node = "26.15.0"
 "npm:@napi-rs/cli" = "3.11.1"
 # For the scripts in scripts/ and their tests.
 python = "3.12.16"
+# The Alembic test runs Alembic through uvx.
 uv = "0.13.7"
 
 cargo-nextest = "0.9.152"

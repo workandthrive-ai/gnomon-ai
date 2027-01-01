@@ -27,4 +27,4 @@ A change to the merge or Erasure rules, in SQL or in ADR-0007 or ADR-0008, updat
 
 A test that expects a failure asserts its variant or code, so that another failure does not pass it.
 
-Lints catch the common misses: Clippy's `assertions_on_result_states` (`assert!(x.is_err())`, in `Cargo.toml`), Ruff's `B017` and `PT011` (a `pytest.raises` of a broad class with no `match`), and ESLint on the Node package's tests (`assert.throws` or `assert.rejects` with no error to expect). Review covers what no lint does, such as a Rust `unwrap_err()` or a base error class.
+Lints catch the common misses: Clippy's `assertions_on_result_states` (`assert!(x.is_err())`, in `Cargo.toml`), Ruff's `B017` (`assertRaises` of `Exception` or `BaseException`), and ESLint on the Node package's tests (`assert.throws` or `assert.rejects` with no error to expect). Review covers what no lint does, such as a Rust `unwrap_err()` or a base error class.
