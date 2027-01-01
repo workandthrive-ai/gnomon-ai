@@ -32,21 +32,16 @@ changed = ["crates/**/*migrations*/**", "crates/**/support/**"]
 commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" GNOMON_TEST_IMAGE=supabase cargo nextest run --workspace"]
 
 [[gate.when]]
-changed = ["crates/gnomon-python/**", "crates/gnomon-conformance/**"]
-commands = ["if [ -f scripts/test-python.sh ]; then GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-python.sh; fi"]
-
-[[gate.when]]
 changed = ["crates/gnomon-node/**", "crates/gnomon-conformance/**"]
 commands = ["GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-node.sh"]
 
-# The HTTP clients (ADR-0040): their code is generated from the server's OpenAPI document by way of
-# the bindings' type generators, and their tests compare their methods with the
-# bindings' and use the bindings' fake models.
+# The HTTP client (ADR-0040): its code is generated from the server's OpenAPI document by way of
+# the Node binding's type generator, and its tests compare its methods with the
+# binding's and use the binding's fake model.
 [[gate.when]]
-changed = ["clients/**", "crates/gnomon-server/openapi.json", "scripts/generate-ts-client.js", "scripts/generate-py-client.py", "scripts/test-ts-client.sh", "scripts/test-py-client.sh", "crates/gnomon-node/index.js", "crates/gnomon-node/tests/fake-model.js", "crates/gnomon-node/scripts/api-types.js", "crates/gnomon-python/python/gnomon/_gnomon.pyi", "crates/gnomon-python/scripts/api_types.py", "crates/gnomon-python/tests/fake_model.py"]
+changed = ["clients/**", "crates/gnomon-server/openapi.json", "scripts/generate-ts-client.js", "scripts/test-ts-client.sh", "crates/gnomon-node/index.js", "crates/gnomon-node/tests/fake-model.js", "crates/gnomon-node/scripts/api-types.js"]
 commands = [
   "if [ -f scripts/test-ts-client.sh ]; then GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-ts-client.sh; fi",
-  "if [ -f scripts/test-py-client.sh ]; then GNOMON_TEST_CONTAINER_PREFIX=\"gnomon-${PWD##*/}\" scripts/test-py-client.sh; fi",
 ]
 
 # The eve adapter (ADR-0041): its tests use the TypeScript client, the client
