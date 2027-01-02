@@ -5,6 +5,134 @@ oracle the property tests of `crates/gnomon/tests/erase_oracle.rs` compare the d
 Property tests of the model state its rules. ADR-0031 records the decision and what the model
 covers.
 
+## The model of the new Store core
+
+The new core (#757) gets a second model, which replaces this one at the switch (ADR-0066). Its rules
+are in `crates/gnomon-model/src/statement/RULES.md`. The data types that it shares with the merge
+function are beside them in `mod.rs`, which says where each side lives and how it uses them. A change
+to a merge rule changes `RULES.md` first, and then both sides, each written from that text.
+
+- `crates/gnomon-model/src/statement_model.rs` is the model, behind the feature `model`, which is on
+  by default. `belief` computes what is believed about a Node or an Edge, and `call` what a call
+  stores, or why it is refused. They cover every kind of Statement and every call.
+- Five test files of `crates/gnomon-model/tests` check it on cases worked out by hand from
+  `RULES.md`. `statement_nodes.rs` has belief from Contributions, `statement_kinds.rs` belief from
+  Corrections, Retractions, Ends of validity and Bound statements, `statement_edges.rs` belief about
+  an Edge and from a Replacement, `statement_aliases.rs` the Aliases, and `statement_calls.rs` the
+  calls. They write a history with the helpers in `support/mod.rs`. The command under "Running the
+  model's tests" runs them too.
+- `statement_properties.rs`, beside them, holds the property tests, which "The promises of the new
+  model" describes.
+- `statement_dates.rs`, also there, checks the period that a date covers, which `mod.rs` lays out
+  for both sides. The comparison below cannot find a fault in it, because both sides would share the
+  fault. So its property test takes the calendar of the `jiff` crate as the independent source.
+- `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
+  histories, with no database.
+
+Each case is a list of calls, mostly about one of two Nodes or about two of three Edges, which can
+replace each other. Every kind of call is drawn. Each is made from what is believed when its turn
+comes, so the history holds only what calls can store. Some callers saw something other than what is
+believed, such as nothing where a value is read, so each refusal is reached too. Episodes can write
+more than once, wait to be processed, and be retracted or erased between two calls. At each call the
+test asks both sides for belief now, and for what the call stores or why it is refused. At the end it
+asks both for belief at every known-at where the answer can change. All of it is compared with `==`.
+
+One case in five is mostly about Aliases. Their names come from a short list with spellings that
+differ only in case or in outer spaces, letters outside ASCII among them, and with names that look
+alike and are two Aliases, such as `Straße` and `STRASSE`. Both sides compare names with the same two
+functions of Rust's standard library, as `RULES.md` says to. So the comparison checks where each side
+uses them, and not the functions.
+
+The test takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that number
+here too. 0 fails, because it would compare nothing. Run a long search with `cargo test`, because
+nextest ends a test after 180 s:
+
+```sh
+GNOMON_MODEL_CASES=100000 cargo test -p gnomon --lib merge::against_model
+```
+
+A failure prints the shrunk history in stored order, the call if the sides differ on one, and what
+each side gives. Work out the right answer from `RULES.md` alone, and then fix the side that is
+wrong. If the text allows both answers, change the text first. Keep the history as a named test of
+the side that was wrong, because proptest saves no failure to a file:
+
+| The history is about | The merge function, in `crates/gnomon/src/merge` | The model, in `crates/gnomon-model/tests` |
+|---|---|---|
+| belief from Contributions | `tests.rs` | `statement_nodes.rs` |
+| belief from a Correction, a Retraction, an End or a Bound statement | `tests/correction.rs`, `tests/retraction.rs`, `tests/end.rs` or `tests/bound.rs` | `statement_kinds.rs` |
+| belief about an Edge | `tests/edge.rs` | `statement_edges.rs` |
+| belief from a Replacement | `tests/replacement.rs` | `statement_edges.rs` |
+| belief about Aliases | `tests/alias.rs` | `statement_aliases.rs` |
+| what a call stores, or why it is refused | `tests/call.rs` | `statement_calls.rs` |
+
+`the_generator_reaches_each_rule_call_and_refusal` counts, on one fixed seed, the cases that reach
+each rule, and each call with each of its refusals. It fails when fewer than 100 reach one, or 20 for
+those listed in `RARE`. A rule goes in that list only once a small fault in it was seen to fail the
+comparison in every one of several runs, because a fault often shows in only some of the cases that
+reach its rule. For most rules it changes the data that the rule reads, such as the mark on a date
+from the Reference time, and counts the cases where that changes what the model believes. A rule
+about a property counts when it is reached on a Node or on an Edge. `reach/edges.rs` counts what only
+an Edge or a Replacement has, and `reach/aliases.rs` the Aliases. A new kind of Statement or call in
+the generator gets a line there, and a line in `against_model/text.rs`, which prints a failing case.
+
+`reach/repeats.rs` counts the repeats whose dates a later rejection would change, if a repeat used
+it. `RULES.md` works out a Contribution with only the rejections stored before it. Each count works
+out the dates that one repeat would have if it broke that rule in one way, and asks whether belief
+with those dates differs. The ways are to use a later Correction or a later Retraction of its
+source, to look at an End or a Replacement with its dates in belief, to look at when its Edge holds
+in belief, and to take a date that a later Correction marks. A case where the dates that the repeat
+has now, once stated, already change belief is not counted, because it cannot tell.
+
+Calls in any order rarely reach some rules. `aimed` in `against_model/generator.rs` has a list of
+calls for each of those. Half of the time a list about one property is about a property of an Edge
+that was first said to hold. A new rule that a small fault can break unseen gets a list there.
+
+### The promises of the new model
+
+`statement_properties.rs` states the promises of ADR-0066 about the model alone. Each property
+compares belief about every Node and Edge of a case. The first three do so at each known-at where an
+answer can change, the instant before it, and now. Each test named here passes one function to
+`holds`, and the doc comment on that function is the exact statement: `retract_reads_as_erase`,
+`erasures_commute`, `a_write_changes_no_earlier_read` and
+`belief_changes_only_when_something_is_recorded`, in the order below.
+
+- `retract_episode_reads_as_erase_episode_from_then_on`. From an Episode Retraction on, belief is
+  what an Erasure of the Episode leaves, whatever was written after the Retraction. Before it, a
+  Retraction changes no read and an Erasure can.
+- `erasures_give_the_same_reads_in_any_order`, of Episodes, Nodes and Edges.
+- `a_new_write_never_changes_an_earlier_known_at_read`. Earlier means before the write's Recorded
+  time, which is when its Episode arrived if that was still waiting to be processed.
+- `belief_changes_at_no_known_at_but_a_recorded_time_or_a_retraction`. At any other known-at, belief
+  is what it was at the latest of those instants. This is the part about belief of the fourth
+  promise, that the history read agrees with a read at each known-at. The model has no history read,
+  so the promise about the read itself belongs to #770.
+
+A case is up to 19 writes about three Edges and two Nodes, by up to five Episodes. Each write is a
+call that the model accepts on what is believed then, or an Episode Retraction. What an Erasure
+leaves is written in the test, from #757. Each property takes 5,000 cases, and `GNOMON_MODEL_CASES`
+sets that number:
+
+```sh
+GNOMON_MODEL_CASES=100000 cargo test -p gnomon-model --test statement_properties
+```
+
+`the_generator_reaches_what_the_properties_are_about` counts cases on one fixed seed, and fails when
+fewer than 100 of 2,000 reach one of these:
+
+- a Correction, a Retraction, an End of validity, a Bound statement or a Replacement changes belief
+- a Node has an Alias at the end
+- an Episode waited to be processed, so that a write has an earlier Recorded time than the one before
+  it
+- an Episode Retraction changes belief
+- an Erasure of an Episode changes belief
+- an Erasure of an Edge changes belief about another Node or Edge
+
+It does not count what a Contribution changes, nor an Erasure of a Node. Nor does it count a repeat
+whose dates a later rejection would change. Few cases have one that shows in belief: 9 of the 2,000,
+measured for #811.
+
+The rest of this page is about the model of the core on `main`.
+
 ## Running the model's tests
 
 ```sh

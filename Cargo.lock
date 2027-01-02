@@ -1060,6 +1060,7 @@ dependencies = [
 name = "gnomon-model"
 version = "0.0.0"
 dependencies = [
+ "jiff 1.0.3",
  "proptest",
 ]
 
