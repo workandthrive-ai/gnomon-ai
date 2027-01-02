@@ -106,10 +106,11 @@ pub(super) struct Timeline<'a> {
 }
 
 impl<'a> Timeline<'a> {
-    /// A property with no statement added yet, and the stated times of all its
-    /// Corrections, with those of `Holds` when it depends on that. Each marks
-    /// where a rejection begins and ends, whatever becomes of the Correction,
-    /// so its start can end a run and its end can start one.
+    /// A property with no statement added yet, and the stated times of its
+    /// Corrections, with those of `Holds` when it depends on that. They are the
+    /// ones whose rejections apply to what is read. Each marks where a
+    /// rejection begins and ends, whatever becomes of the Correction, so its
+    /// start can end a run and its end can start one.
     pub(super) fn new(depends_on_holds: bool, corrections: &[Time]) -> Self {
         let mut timeline = Timeline {
             property: Stretches::default(),

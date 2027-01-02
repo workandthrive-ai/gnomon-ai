@@ -1,3 +1,4 @@
+use super::call::{ask, correct, new, then};
 use super::*;
 
 #[test]
@@ -380,9 +381,9 @@ fn a_finer_end_where_the_rejection_goes_on_dates_no_repeat() {
     );
 }
 
-/// The known limit of #811.
 #[test]
-fn a_repeat_of_a_corrected_value_is_open() {
+fn a_repeat_keeps_its_dates_when_a_later_correction_rejects_their_source() {
+    // The Correction takes back 15 March from both.
     assert_eq!(
         reads([
             said("a")
@@ -392,8 +393,92 @@ fn a_repeat_of_a_corrected_value_is_open() {
             said("a").reference("2024-02-01"),
             corrects([1, 2], "a").to("2024-03"),
         ]),
-        [run("a", None, None)]
+        [run("a", Some("2024-01-10"), Some("2024-03"))]
     );
+}
+
+#[test]
+fn a_corrected_repeat_gives_its_correction_the_start_it_took() {
+    let before = history([
+        said("Acme").from("2024-01").reference("2024-01-15"),
+        said("Beta")
+            .from("2024-03-01")
+            .dated_by_reference()
+            .reference("2024-03-01"),
+        said("Beta").reference("2024-05-01"),
+    ]);
+    let call = correct("2024-06-01", [("p", Some("Beta"), "Gamma")], None, None);
+    assert_eq!(ask(&before, &call), new([corrects([2, 3], "Gamma")]));
+    assert_eq!(
+        runs(&then(&before, 0, call), None),
+        [
+            run("Acme", Some("2024-01"), Some("2024-03-01")),
+            run("Gamma", Some("2024-03-01"), None),
+        ]
+    );
+}
+
+#[test]
+fn a_repeat_takes_the_end_that_an_earlier_correction_gave() {
+    assert_eq!(
+        reads([
+            said("a").from("2024-01-10").to("2024-03-15"),
+            corrects([1], "a").to("2024-03"),
+            said("a").reference("2024-02-01"),
+            // A rejection after the repeat changes nothing for it.
+            said("z"),
+            retracts([4]),
+        ]),
+        [run("a", Some("2024-01-10"), Some("2024-03"))]
+    );
+}
+
+#[test]
+fn a_later_correction_dates_no_run_that_a_repeat_looks_at() {
+    // The repeat starts where `b` ends, which is the month. The later
+    // Correction marks the day as an end. Had the repeat taken that day, it
+    // would be a start, and so the start of the last run.
+    assert_eq!(
+        reads([
+            said("a"),
+            said("b").from("2024-01").to("2024-03"),
+            said("a").reference("2024-05-01"),
+            corrects([1], "c").from("2024-03-01"),
+            retracts([4]),
+        ]),
+        [
+            run("a", None, Some("2024-01")),
+            run("b", Some("2024-01"), Some("2024-03-01")),
+            run("a", Some("2024-03"), None),
+        ]
+    );
+}
+
+#[test]
+fn each_repeat_uses_the_rejections_made_before_it() {
+    // The first repeat was stored before the Retraction, and the second after.
+    // `b` shows where neither reads.
+    let story = |repeats: [Option<&str>; 2]| {
+        let [first, second] = repeats.map(|reference| match reference {
+            Some(reference) => said("a").reference(reference).authority(1),
+            None => said("z").property("q"),
+        });
+        reads([
+            said("b"),
+            said("a").from("2024-01-10").authority(1),
+            first,
+            retracts([2]).authority(1),
+            second,
+        ])
+    };
+    assert_eq!(
+        story([Some("2024-05-01"), None]),
+        [
+            run("b", None, Some("2024-01-10")),
+            run("a", Some("2024-01-10"), None),
+        ]
+    );
+    assert_eq!(story([None, Some("2024-05-01")]), [run("a", None, None)]);
 }
 
 #[test]
