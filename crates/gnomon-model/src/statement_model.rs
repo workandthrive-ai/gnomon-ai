@@ -310,6 +310,9 @@ struct Now<'a> {
 /// All that is said of one property, after step 4.
 struct About<'a> {
     account: Account<'a>,
+    /// The dates of its Contributions after step 4, which are the same in every
+    /// set.
+    filled: Filled,
     all: Set<'a>,
 }
 
@@ -468,8 +471,13 @@ impl<'a> Now<'a> {
 
 impl<'a> About<'a> {
     fn new(account: Account<'a>) -> About<'a> {
-        let all = account.dated();
-        About { account, all }
+        let filled = account.contributions();
+        let all = account.dated(Rejections::All, &filled);
+        About {
+            account,
+            filled,
+            all,
+        }
     }
 
     /// "Belief" about the property.
@@ -493,7 +501,7 @@ impl<'a> About<'a> {
             .filter(|x| {
                 x.stated.value() == Some(value)
                     && x.time.is_some_and(|time| time.meets(run))
-                    && !self.account.rejected(x, at)
+                    && !self.account.rejected(x, at, Rejections::All)
             })
             .collect()
     }
@@ -510,10 +518,10 @@ impl<'a> About<'a> {
             for side in [Side::From, Side::To] {
                 let has_the_date = starts(x.stated.time.on(side)) || starts(time.on(side));
                 if has_the_date
-                    && !self.account.retracted(x)
+                    && !self.account.retracted(x, Rejections::All)
                     && self
                         .account
-                        .correcting(x, just_inside(side, old))
+                        .correcting(x, just_inside(side, old), Rejections::All)
                         .all(|c| going.contains(&(c.id, side)))
                 {
                     going.insert((x.stated.id, side));
@@ -666,10 +674,32 @@ struct Dated<'a> {
     time: Option<Time>,
 }
 
+/// The dates of Contributions after step 4.
+type Filled = BTreeMap<StatementId, Time>;
+
+/// The rejections that a reading is made with.
+#[derive(Clone, Copy)]
+enum Rejections {
+    All,
+    /// Those that Statements before this place in the stored order make. They
+    /// apply while the Contribution there is worked out.
+    Before((u64, u32)),
+}
+
+impl Rejections {
+    /// Whether those that the Statement of this rank makes are among them.
+    fn of(self, rank: Rank) -> bool {
+        match self {
+            Rejections::All => true,
+            Rejections::Before(place) => rank.stored < place,
+        }
+    }
+}
+
 /// The Statements, with their dates, that a reading of one property is made
-/// from.
-#[derive(Clone, Default)]
+/// from, and the rejections that it is made with.
 struct Set<'a> {
+    rejections: Rejections,
     /// Those of the property.
     own: Vec<Dated<'a>>,
     /// Those of `Holds`, when this is another property of an Edge.
@@ -690,9 +720,16 @@ struct Bound<'a> {
 }
 
 impl<'a> Set<'a> {
+    /// The base of `x`: those stored before it. One that says nothing is in no
+    /// base.
+    fn base(&self, x: &Stated) -> Set<'a> {
+        self.only(|y| y.stated.rank.stored < x.rank.stored && y.time.is_some())
+    }
+
     fn only(&self, keep: impl Fn(&Dated<'a>) -> bool) -> Set<'a> {
         let kept = |of: &[Dated<'a>]| of.iter().filter(|x| keep(x)).copied().collect();
         Set {
+            rejections: self.rejections,
             own: kept(&self.own),
             holds: kept(&self.holds),
         }
@@ -726,8 +763,7 @@ fn moved(x: &Stated, bounds: &[Bound]) -> Time {
     if time.has_time() { time } else { held }
 }
 
-/// All that is said of one property. The rejections are always those of all of
-/// it, whatever set a reading is made from.
+/// All that is said of one property.
 #[derive(Default)]
 struct Account<'a> {
     /// In stored order.
@@ -819,24 +855,31 @@ impl<'a> Account<'a> {
                     time: Some(y.time),
                 },
                 just_inside(side, fine.period.start()),
+                Rejections::All,
             )
     }
 
-    /// "Rejections": whether `x` is rejected at an instant.
-    fn rejected(&self, x: &Dated<'a>, at: Instant) -> bool {
-        self.retracted(x) || self.correcting(x, at).next().is_some()
+    /// "Rejections": whether one of `by` rejects `x` at an instant.
+    fn rejected(&self, x: &Dated<'a>, at: Instant, by: Rejections) -> bool {
+        self.retracted(x, by) || self.correcting(x, at, by).next().is_some()
     }
 
-    fn retracted(&self, x: &Dated<'a>) -> bool {
+    fn retracted(&self, x: &Dated<'a>, by: Rejections) -> bool {
         self.retractions
             .iter()
-            .any(|r| r.targets.contains(&x.stated.id) && r.rank > x.stated.rank)
+            .any(|r| by.of(r.rank) && r.targets.contains(&x.stated.id) && r.rank > x.stated.rank)
     }
 
-    /// The Corrections that reject `x` at an instant.
-    fn correcting(&self, x: &Dated<'a>, at: Instant) -> impl Iterator<Item = &Stated<'a>> {
+    /// The Corrections among `by` that reject `x` at an instant.
+    fn correcting(
+        &self,
+        x: &Dated<'a>,
+        at: Instant,
+        by: Rejections,
+    ) -> impl Iterator<Item = &Stated<'a>> {
         self.stated.iter().filter(move |c| {
-            c.replaces(&x.stated)
+            by.of(c.rank)
+                && c.replaces(&x.stated)
                 && c.rank > x.stated.rank
                 && c.time.from.is_none_or(|from| from.period.start() <= at)
                 && self.stops(c, x).is_none_or(|stop| at < stop)
@@ -884,29 +927,44 @@ impl<'a> Account<'a> {
                 .any(|named| c.replaces(named) && c.time.meets(named.time))
     }
 
-    /// "Step 4", one Statement at a time in stored order, each from those before
-    /// it.
-    fn dated(&self) -> Set<'a> {
-        let mut dated = Set {
-            own: Vec::new(),
-            holds: self
-                .holds
-                .as_ref()
-                .map_or_else(Vec::new, |holds| holds.all.own.clone()),
-        };
+    /// "Step 4" for the Contributions, in stored order. Each is worked out from
+    /// those before it, with only the rejections that were stored before it.
+    fn contributions(&self) -> Filled {
+        let mut filled = Filled::new();
         for x in &self.stated {
-            // One that says nothing is in no base.
-            let base = dated.only(|y| y.stated.rank.stored < x.rank.stored && y.time.is_some());
+            if let Says::Value(value) = x.says {
+                let before = Rejections::Before(x.rank.stored);
+                let base = self.dated(before, &filled).base(x);
+                filled.insert(x.id, self.filled(x, value, &base));
+            }
+        }
+        filled
+    }
+
+    /// "Step 4", one Statement at a time in stored order, each from those before
+    /// it. With the rejections before a Contribution, it gives the Statements
+    /// before that one only, with the dates that Ends and Replacements had then.
+    /// `filled` has the dates of every Contribution among them.
+    fn dated(&self, rejections: Rejections, filled: &Filled) -> Set<'a> {
+        let holds = self.holds.as_ref().map_or_else(Vec::new, |holds| {
+            holds.account.dated(rejections, &holds.filled).own
+        });
+        let mut dated = Set {
+            rejections,
+            own: Vec::new(),
+            holds,
+        };
+        for x in self.stated.iter().filter(|x| rejections.of(x.rank)) {
             let time = match x.says {
-                Says::Value(value) => Some(self.filled(x, value, &base)),
-                Says::Instead(..) => cut(x, &base.own),
+                Says::Value(_) => Some(filled[&x.id]),
+                Says::Instead(..) => cut(x, &dated.base(x).own),
                 Says::Nothing => {
                     let at = x.time.from.expect("an End has a date");
-                    Some(self.ended(at, &base))
+                    Some(self.ended(at, &dated.base(x)))
                 }
                 Says::Replaced(newer) => self
-                    .replaced_at(&self.newer[&newer])
-                    .map(|at| self.ended(at, &base)),
+                    .replaced_at(&self.newer[&newer], rejections)
+                    .map(|at| self.ended(at, &dated.base(x))),
             };
             dated.own.push(Dated { stated: *x, time });
         }
@@ -947,8 +1005,9 @@ impl<'a> Account<'a> {
     }
 
     /// The `from` of a Replacement of this Edge: the first start of the newer
-    /// one that is after this one was there. Without one it says nothing.
-    fn replaced_at(&self, newer: &Account) -> Option<Date> {
+    /// one that is after this one was there and that none of `by` rejects.
+    /// Without one it says nothing.
+    fn replaced_at(&self, newer: &Account, by: Rejections) -> Option<Date> {
         let anchor = self
             .stated
             .iter()
@@ -970,7 +1029,7 @@ impl<'a> Account<'a> {
                     stated: **y,
                     time: Some(y.time),
                 };
-                from.period.start() > anchor && !newer.rejected(&y, from.period.start())
+                from.period.start() > anchor && !newer.rejected(&y, from.period.start(), by)
             })
             .map(|(_, from)| from)
             .min_by_key(|from| (from.period.start(), Reverse(from.period.precision())))
@@ -980,17 +1039,17 @@ impl<'a> Account<'a> {
     /// in `set`. On an Edge that is nothing where the Edge does not hold.
     fn reading(&self, set: &Set<'a>, at: Instant) -> Option<&'a Value> {
         if let Some(holds) = &self.holds {
-            holds.account.winner(&set.holds, at)?;
+            holds.account.winner(&set.holds, at, set.rejections)?;
         }
-        self.winner(&set.own, at)
+        self.winner(&set.own, at, set.rejections)
     }
 
     /// The value of the highest-ranked of these Statements of the property that
-    /// holds at an instant.
-    fn winner(&self, statements: &[Dated<'a>], at: Instant) -> Option<&'a Value> {
+    /// holds at an instant and that none of `by` rejects there.
+    fn winner(&self, statements: &[Dated<'a>], at: Instant, by: Rejections) -> Option<&'a Value> {
         statements
             .iter()
-            .filter(|x| x.time.is_some_and(|time| time.covers(at)) && !self.rejected(x, at))
+            .filter(|x| x.time.is_some_and(|time| time.covers(at)) && !self.rejected(x, at, by))
             .max_by_key(|x| x.stated.rank)?
             .stated
             .value()
@@ -1018,9 +1077,9 @@ impl<'a> Account<'a> {
     /// "The date where a reading changes", for the `side` of a run that meets
     /// the change at `t`.
     fn date_of_change(&self, set: &Set<'a>, side: Side, t: Instant) -> Date {
-        let mut dates = self.dates_of_change(&set.own, t);
+        let mut dates = self.dates_of_change(&set.own, t, set.rejections);
         if let Some(holds) = &self.holds {
-            dates.extend(holds.account.dates_of_change(&set.holds, t));
+            dates.extend(holds.account.dates_of_change(&set.holds, t, set.rejections));
         }
         dates
             .into_iter()
@@ -1030,20 +1089,26 @@ impl<'a> Account<'a> {
     }
 
     /// The dates that start at `t`, of these Statements of the property and of
-    /// its Corrections, each with the side it counts as.
-    fn dates_of_change(&self, statements: &[Dated<'a>], t: Instant) -> Vec<(Side, Date)> {
+    /// its Corrections among `by`, each with the side it counts as.
+    fn dates_of_change(
+        &self,
+        statements: &[Dated<'a>],
+        t: Instant,
+        by: Rejections,
+    ) -> Vec<(Side, Date)> {
+        let corrections = || self.stated.iter().filter(|c| by.of(c.rank));
         let mut dates: Vec<(Side, Date)> = Vec::new();
         for x in statements {
             for side in [Side::From, Side::To] {
                 if let Some(date) = x.time.and_then(|time| time.on(side))
-                    && !self.rejected(x, just_inside(side, date.period.start()))
+                    && !self.rejected(x, just_inside(side, date.period.start()), by)
                 {
                     dates.push((side, date));
                 }
             }
         }
         // Where the rejection of a Correction begins and ends.
-        for c in &self.stated {
+        for c in corrections() {
             if let Says::Instead(..) = c.says {
                 dates.extend(c.time.from.map(|from| (Side::To, from)));
                 dates.extend(c.time.to.map(|to| (Side::From, to)));
@@ -1051,7 +1116,7 @@ impl<'a> Account<'a> {
         }
         // The same, where it goes on to the date of an End.
         for x in statements {
-            for c in self.stated.iter().filter(|c| c.replaces(&x.stated)) {
+            for c in corrections().filter(|c| c.replaces(&x.stated)) {
                 if c.rank > x.stated.rank && self.stops(c, x) == Some(t) {
                     dates.extend(self.finer_ends(c, x).map(|end| (Side::From, end)));
                 }

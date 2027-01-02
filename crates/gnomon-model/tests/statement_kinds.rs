@@ -297,15 +297,116 @@ fn a_correction_that_meets_nothing_it_names_takes_back_no_end() {
 }
 
 #[test]
-fn a_repeat_loses_its_borrowed_dates_when_their_source_is_corrected() {
-    // The known limit of #811.
+fn a_repeat_keeps_its_borrowed_dates_when_their_source_is_corrected() {
+    let source = say("a").from(day(1, 10)).until(day(3, 15));
+    let repeat = say("a").reference(midnight(2, 1));
+    // The Correction takes back 15 March from both.
     reads(
         &[
-            say("a").from(day(1, 10)).until(day(3, 15)),
-            say("a").reference(midnight(2, 1)),
+            source.clone(),
+            repeat.clone(),
             correct([0, 1], "a").until(month(3)),
         ],
+        &[run("a", Some(day(1, 10)), Some(month(3)))],
+    );
+    reads(
+        &[source, repeat, correct([0, 1], "b")],
+        &[run("b", Some(day(1, 10)), Some(day(3, 15)))],
+    );
+    reads(
+        &[
+            say("a").from(month(1)).reference(midnight(1, 1)),
+            say("b").from(day(3, 1)).undated().reference(midnight(3, 1)),
+            say("b").reference(midnight(5, 1)),
+            correct([1, 2], "c"),
+        ],
+        &[
+            run("a", Some(month(1)), Some(day(3, 1))),
+            run("c", Some(day(3, 1)), None),
+        ],
+    );
+}
+
+#[test]
+fn a_repeat_keeps_its_borrowed_dates_when_their_source_is_retracted() {
+    let source = say("a").from(day(1, 10)).until(day(3, 15));
+    // The Retraction names both, and the repeat ranks above it.
+    let repeat = say("a").reference(midnight(2, 1)).authority(1);
+    reads(
+        &[source.clone(), repeat.clone(), retract([0, 1])],
+        &[run("a", Some(day(1, 10)), Some(day(3, 15)))],
+    );
+    // One stored before the repeat leaves it nothing to take.
+    reads(&[source, retract([0]), repeat], &[run("a", None, None)]);
+}
+
+#[test]
+fn a_repeat_takes_its_dates_from_an_end_as_it_was_then() {
+    let said = [
+        say("a").from(month(1)).reference(midnight(1, 1)),
+        say("b").from(month(5)).reference(midnight(2, 1)),
+        ended(day(3, 1)).reference(midnight(3, 1)),
+    ];
+    let [a, b, end] = said.clone();
+    let a_until_march = run("a", Some(month(1)), Some(day(3, 1)));
+    // The End lasted until May when `b` was repeated. In belief `b` is rejected,
+    // so the End has no end, and would hide `b` at the anchor.
+    reads(
+        &[
+            a.clone(),
+            b.clone(),
+            end.clone(),
+            say("b").reference(midnight(6, 1)),
+            correct([1, 3], "c"),
+        ],
+        &[a_until_march.clone(), run("c", Some(month(5)), None)],
+    );
+    // `b` was rejected after the End and before the repeat of `a`. So the End
+    // had no end by then, and `a` did not hold at the anchor.
+    reads(
+        &[
+            a,
+            b,
+            end,
+            retract([1]).reference(midnight(4, 1)),
+            say("a").reference(midnight(6, 1)),
+        ],
         &[run("a", None, None)],
+    );
+    // In belief an End uses every rejection, so no later value ends it.
+    let [a, b, end] = said;
+    reads(&[a, b, end, retract([1])], &[a_until_march]);
+}
+
+#[test]
+fn a_later_correction_marks_no_date_that_a_repeat_takes() {
+    // The repeat starts where `z` stops, which is the month. The day that the
+    // Correction states there came later. It still marks the end of `z`.
+    reads(
+        &[
+            say("a"),
+            say("z").until(month(3)),
+            say("a").reference(midnight(4, 1)),
+            correct([0], "b").from(day(3, 1)),
+            retract([3]),
+        ],
+        &[
+            run("z", None, Some(day(3, 1))),
+            run("a", Some(month(3)), None),
+        ],
+    );
+    // The repeat ends where `b` starts, on a day. Its base leaves the End out,
+    // and the Correction that rejects up to the instant of that End came later.
+    let instant = Period::containing(midnight(3, 15), Precision::Instant);
+    reads(
+        &[
+            say("a").from(day(1, 10)),
+            say("b").from(day(3, 15)),
+            ended(instant),
+            say("a").reference(midnight(2, 1)).authority(1),
+            correct([0], "z").until(month(3)),
+        ],
+        &[run("a", Some(day(1, 10)), Some(day(3, 15)))],
     );
 }
 

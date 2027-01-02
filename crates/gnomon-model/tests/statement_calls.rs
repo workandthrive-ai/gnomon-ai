@@ -258,6 +258,28 @@ fn a_correction_of_several_properties_names_what_is_behind_each_of_them() {
 }
 
 #[test]
+fn a_value_that_was_repeated_is_corrected_from_where_it_started() {
+    let said = [
+        say("Acme").from(month(1)).reference(midnight(1, 1)),
+        say("Beta")
+            .from(day(3, 1))
+            .undated()
+            .reference(midnight(3, 1)),
+        say("Beta").reference(midnight(5, 1)),
+    ];
+    let asked = correction(midnight(6, 1), [("p", Some("Beta"), "Gamma")], None, None);
+    stores(&said, &asked, &[correct([1, 2], "Gamma")]);
+    reads_after(
+        &said,
+        &asked,
+        &[
+            run("Acme", Some(month(1)), Some(day(3, 1))),
+            run("Gamma", Some(day(3, 1)), None),
+        ],
+    );
+}
+
+#[test]
 fn correct_is_refused_when_what_the_caller_saw_no_longer_holds() {
     let at = midnight(5, 1);
     for values in [
