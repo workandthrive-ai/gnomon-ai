@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use gnomon_model::statement::{
-    Belief, Body, Call, Date, Episode, EpisodeId, History, Instant, Period, Precision, Refusal,
-    Side, Statement, StatementId, Value,
+    Belief, Body, Call, Date, Episode, EpisodeId, History, Instant, Period, Precision, Property,
+    Refusal, Side, Statement, StatementId, Value,
 };
 use gnomon_model::statement_model;
 use proptest::prelude::*;
@@ -21,9 +21,25 @@ use super::{Stored, known_ats};
 /// The cases that the counts are taken over.
 const CASES: u32 = 5_000;
 
-/// The fewest of those cases that reach each thing. The rarest, a MoveDate
-/// that is refused with `Nothing`, had 26.
-const FLOOR: u32 = 20;
+/// The fewest of those cases that reach each thing, other than those in
+/// [`RARE`].
+const FLOOR: u32 = 100;
+
+/// The fewest that reach each of [`RARE`]. So few are enough because a small
+/// fault in each rule there failed the comparison in every run tried.
+const RARE_FLOOR: u32 = 20;
+
+/// What calls seldom reach.
+const RARE: [&str; 8] = [
+    "Correct: NoTime",
+    "Correct: a caller saw nothing",
+    "MoveDate names what a Correction that stays rejects there",
+    "MoveDate: Nothing",
+    "Retract: Changed",
+    "a date from the Reference time is moved to itself",
+    "an erased Statement is named",
+    "two moved dates would leave no time",
+];
 
 /// The history with the dates that its Statements state changed.
 fn redated(history: &History, change: impl Fn(&mut Date)) -> History {
@@ -106,6 +122,11 @@ fn believed(history: &History) -> Belief {
 
 fn order(statement: &Statement) -> (u64, u32) {
     (statement.number, statement.position)
+}
+
+fn rank(history: &History, s: &Statement) -> Option<(i32, Instant, Instant, (u64, u32))> {
+    let episode = history.episodes.get(&s.episode)?;
+    Some((episode.authority, episode.reference, s.recorded, order(s)))
 }
 
 /// What a history reaches, each by name, and whether it does.
@@ -197,7 +218,12 @@ fn rules(history: &History) -> Vec<(&'static str, bool)> {
             without(|body| matches!(body, Body::Bound { .. })),
         ),
     ];
+    rules.push((
+        "a Correction takes back a finer end",
+        takes_back_a_finer_end(history),
+    ));
     rules.extend(silent(history));
+    rules.extend(bounds(history));
     rules
 }
 
@@ -211,32 +237,64 @@ fn named(body: &Body) -> Vec<StatementId> {
     }
 }
 
-/// The history with `statement` alone in an Episode that outranks all others,
-/// so that nothing else decides whether it is read.
-fn outranking(history: &History, statement: StatementId) -> History {
+/// Whether the Correction `s` says nothing. One more Correction, above all
+/// others, names it and a Contribution far after every other date. That one is
+/// cut to what it names that has some time, so when `s` has none it starts where
+/// the Contribution does.
+fn says_nothing(history: &History, s: &Statement, property: &Property) -> bool {
     let alone = EpisodeId(u128::MAX);
+    let mark = Value("cut to what it names".into());
+    let far = |microsecond: i64| {
+        let at = Instant::from_microsecond(Instant::MAX.microsecond() - microsecond);
+        Some(Date {
+            period: Period::containing(at.expect("a year in range"), Precision::Instant),
+            from_reference: false,
+        })
+    };
+    let probe = |position, body| Statement {
+        id: StatementId(u128::MAX - u128::from(position)),
+        episode: alone,
+        number: u64::MAX,
+        position,
+        body,
+        ..s.clone()
+    };
+    let contribution = probe(
+        0,
+        Body::Contribution {
+            property: property.clone(),
+            value: Value("far after the others".into()),
+            from: far(2),
+            to: far(1),
+        },
+    );
+    let correction = probe(
+        1,
+        Body::Correction {
+            property: property.clone(),
+            value: mark.clone(),
+            from: None,
+            to: None,
+            replaces: [s.id, contribution.id].into(),
+        },
+    );
     let mut history = history.clone();
-    for s in &mut history.statements {
-        if s.id == statement {
-            let episode = Episode {
-                authority: i32::MAX,
-                ..history.episodes[&s.episode]
-            };
-            history.episodes.insert(alone, episode);
-            s.episode = alone;
-        }
-    }
-    history
+    let episode = Episode {
+        authority: i32::MAX,
+        ..history.episodes[&s.episode]
+    };
+    history.episodes.insert(alone, episode);
+    history.statements.extend([contribution, correction]);
+    let belief = statement_model::belief(&history, s.place, None);
+    let run = (belief.properties[property].iter()).find(|run| run.value == mark);
+    run.expect("nothing ranks above it").from == far(2).map(|date| date.period)
 }
 
 /// Whether a Correction about the first Node says nothing, and then whether an
 /// End or a Contribution of its property was stored after it, and whether a
 /// later Correction names it.
 fn silent(history: &History) -> [(&'static str, bool); 3] {
-    let counted = |s: &&Statement| {
-        let episode = history.episodes.get(&s.episode);
-        s.place == NODES[0] && episode.is_some_and(|episode| episode.retracted.is_none())
-    };
+    let counted = |s: &&Statement| s.place == NODES[0] && counts_now(history, s);
     let (mut any, mut followed, mut named) = (false, false, false);
     for s in history.statements.iter().filter(counted) {
         let Body::Correction {
@@ -246,13 +304,7 @@ fn silent(history: &History) -> [(&'static str, bool); 3] {
         else {
             continue;
         };
-        // Up to it, and the Bound statements, which move the dates of both.
-        let mut told = only(&outranking(history, s.id), |other| {
-            order(other) <= order(s) || matches!(other.body, Body::Bound { .. })
-        });
-        let mark = says_only(&mut told, s.id);
-        let runs = believed(&told).properties.remove(corrected);
-        if runs.is_some_and(|runs| runs.iter().any(|run| run.value == mark)) {
+        if !says_nothing(history, s, corrected) {
             continue;
         }
         any = true;
@@ -274,6 +326,79 @@ fn silent(history: &History) -> [(&'static str, bool); 3] {
             followed,
         ),
         ("a Correction names one that says nothing", named),
+    ]
+}
+
+fn counts_now(history: &History, statement: &Statement) -> bool {
+    let episode = history.episodes.get(&statement.episode);
+    episode.is_some_and(|episode| episode.retracted.is_none())
+}
+
+/// Where the first Node's readings change, and to what.
+fn changes(history: &History) -> Vec<(Value, Option<Instant>, Option<Instant>)> {
+    let runs = believed(history).properties.into_values().flatten();
+    runs.map(|run| {
+        let [from, to] = [run.from, run.to].map(|date| date.map(Period::start));
+        (run.value, from, to)
+    })
+    .collect()
+}
+
+/// Whether a Correction's rejection goes on to a finer end. An end that is an
+/// instant has none after it. Each Correction gets a value of its own, so that
+/// no other statement narrows its end.
+fn takes_back_a_finer_end(history: &History) -> bool {
+    let mut history = history.clone();
+    for s in &mut history.statements {
+        if let Body::Correction { value, .. } = &mut s.body {
+            *value = Value(format!("{:?}", s.id));
+        }
+    }
+    let before = changes(&history);
+    for s in &mut history.statements {
+        if let Body::Correction { to: Some(to), .. } = &mut s.body {
+            to.period = Period::containing(to.period.start(), Precision::Instant);
+        }
+    }
+    changes(&history) != before
+}
+
+/// What the Bound statements about the first Node that count do to one
+/// statement: whether the dates of two would leave it no time, and whether one
+/// names the date that it holds, which is from the Reference time.
+fn bounds(history: &History) -> [(&'static str, bool); 2] {
+    let counted = |s: &&Statement| s.place == NODES[0] && counts_now(history, s);
+    let moves: Vec<(StatementId, Side, Date)> = (history.statements.iter().filter(counted))
+        .filter_map(|s| match &s.body {
+            Body::Bound { targets, at } => Some(targets.iter().map(|(id, side)| (*id, *side, *at))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let no_time = moves.iter().any(|(id, side, from)| {
+        *side == Side::From
+            && (moves.iter()).any(|(other, side, to)| {
+                other == id && *side == Side::To && from.period.start() >= to.period.start()
+            })
+    });
+    let held = |id: StatementId, side: Side| {
+        let named = history.statements.iter().find(|s| s.id == id)?;
+        match (&named.body, side) {
+            (Body::Contribution { from, .. } | Body::Correction { from, .. }, Side::From) => *from,
+            (Body::Contribution { to, .. } | Body::Correction { to, .. }, Side::To) => *to,
+            _ => None,
+        }
+    };
+    let to_itself = moves.iter().any(|(id, side, at)| {
+        !at.from_reference
+            && held(*id, *side).is_some_and(|own| own.from_reference && own.period == at.period)
+    });
+    [
+        ("two moved dates would leave no time", no_time),
+        (
+            "a date from the Reference time is moved to itself",
+            to_itself,
+        ),
     ]
 }
 
@@ -314,6 +439,14 @@ fn outcome(call: &Call, answer: &Stored) -> String {
         Ok(_) => stored(call),
         Err(refusal) => refused(call, *refusal),
     }
+}
+
+/// Whether a caller that saw nothing is refused because a value is read.
+fn saw_nothing(call: &Call, answer: &Stored) -> bool {
+    let Call::Correct { values, .. } = call else {
+        return false;
+    };
+    *answer == Err(Refusal::Changed) && values.values().all(|value| value.saw.is_none())
 }
 
 /// What a stored MoveDate names, each by name, and whether it does.
@@ -358,6 +491,16 @@ fn stays(
             return false;
         };
         if !replaces.contains(&target) || targets.contains(&(correction.id, side)) {
+            return false;
+        }
+        // It rejects no statement of another property, and none above it.
+        let can_reject = history.statements.iter().any(|s| {
+            s.id == target
+                && matches!(&s.body, Body::Contribution { property: of, .. }
+                    | Body::Correction { property: of, .. } if of == property)
+                && rank(history, s) < rank(history, correction)
+        });
+        if !can_reject {
             return false;
         }
         // The two alone, with the other statements that the Correction names,
@@ -409,7 +552,8 @@ fn count(case: &Case, counts: &mut BTreeMap<String, u32>) {
     );
     for (history, call, stored) in calls {
         reached.insert(outcome(&call, &stored), true);
-        for (name, holds) in moves(&history, &call, &stored) {
+        let seen = ("Correct: a caller saw nothing", saw_nothing(&call, &stored));
+        for (name, holds) in moves(&history, &call, &stored).into_iter().chain([seen]) {
             *reached.entry(name.into()).or_default() |= holds;
         }
     }
@@ -434,10 +578,19 @@ fn the_generator_reaches_each_rule_call_and_refusal() {
         let drawn = case().new_tree(&mut runner).expect("nothing is rejected");
         count(&drawn.current(), &mut counts);
     }
-    let rare = counts.values().any(|count| *count < FLOOR);
+    for name in RARE {
+        assert!(counts.contains_key(name), "nothing is counted as {name}");
+    }
+    let floor = |name: &str| match RARE.contains(&name) {
+        true => RARE_FLOOR,
+        false => FLOOR,
+    };
+    let few: Vec<_> = (counts.iter())
+        .filter(|(name, count)| **count < floor(name))
+        .collect();
     assert!(
-        !rare,
-        "fewer than {FLOOR} cases reach something: {counts:#?}"
+        few.is_empty(),
+        "too few cases reach {few:#?}\nof {counts:#?}"
     );
     println!("{counts:#?}");
 }

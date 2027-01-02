@@ -26,11 +26,12 @@ to a merge rule changes `RULES.md` first, and then both sides, each written from
 
 Each case is a list of calls about two Nodes: Contribute, Correct, Retract, MoveDate and End. Each
 call is made from what is believed when its turn comes, so the history holds only what calls can
-store. Some callers saw something other than what is believed, so each refusal is reached too.
-Episodes can write more than once, wait to be processed, and be retracted or erased between two
-calls. At each call the test asks both sides for belief now, and for what the call stores or why it
-is refused. At the end it asks both for belief at every known-at where the answer can change. All of
-it is compared with `==`. Edges, Aliases and Replacements are not drawn yet (#809, #810).
+store. Some callers saw something other than what is believed, such as nothing where a value is read,
+so each refusal is reached too. Episodes can write more than once, wait to be processed, and be
+retracted or erased between two calls. At each call the test asks both sides for belief now, and for
+what the call stores or why it is refused. At the end it asks both for belief at every known-at where
+the answer can change. All of it is compared with `==`. Edges, Aliases and Replacements are not drawn
+yet (#809, #810).
 
 The test takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that number
 here too. 0 fails, because it would compare nothing. Run a long search with `cargo test`, because
@@ -52,10 +53,13 @@ the side that was wrong, because proptest saves no failure to a file:
 | what a call stores, or why it is refused | `tests/call.rs` | `statement_calls.rs` |
 
 `the_generator_reaches_each_rule_call_and_refusal` counts, on one fixed seed, the cases that reach
-each rule, and each call with each of its refusals. It fails when too few reach one. For most rules
-it changes the data that the rule reads, such as the mark on a date from the Reference time, and
-counts the cases where that changes what the model believes. A new kind of Statement or call in the
-generator gets a line there, and a line in `against_model/text.rs`, which prints a failing case.
+each rule, and each call with each of its refusals. It fails when fewer than 100 reach one, or 20 for
+those listed in `RARE`. A rule goes in that list only once a small fault in it was seen to fail the
+comparison in every one of several runs, because a fault often shows in only some of the cases that
+reach its rule. For most rules it changes the data that the rule reads, such as the mark on a date
+from the Reference time, and counts the cases where that changes what the model believes. A new kind
+of Statement or call in the generator gets a line there, and a line in `against_model/text.rs`, which
+prints a failing case.
 
 Calls in any order rarely reach some rules. `aimed` in `against_model/generator.rs` has a list of
 calls for each of those. A new rule that a small fault can break unseen gets a list there.
