@@ -189,6 +189,10 @@ stated one.
   If one of theirs is open, nothing is cut on that side.
 - Its `to` becomes the latest `to` of theirs, if its own is open or starts later than that. If one
   of theirs is open, nothing is cut on that side.
+- A date of theirs that is inside its own does not cut it, on either side. So a Correction to "from
+  March" takes back "from 15 March". The earliest or the latest of theirs is found first, among them
+  all. When that one is inside its own, no other date of theirs cuts that side. A `to`
+  that is inside its own never starts earlier, so in practice this changes a `from` only.
 - Where several of theirs start at that same instant, it takes the finest date. Where its own date
   starts there, it keeps its own.
 
@@ -315,7 +319,9 @@ day of 2024.
 | `a` from 10 January until 1 June. `a`, no dates, Reference time 1 May | `a` from 10 January until 1 June | A repeat takes the dates around it |
 | The same, but with Reference time 1 July | `a`, open on both sides | The value did not hold at its anchor |
 | `a` from 1 March. Correct it to `a` from March | `a` from March | The first statement's date is rejected, so it gives no precision |
-| `a` from 15 March. Correct it to `a` from March | `a` from 15 March | The Correction applies only where the first statement did |
+| `a` from 15 March. Correct it to `a` from March | `a` from March | The day is inside the Correction's own date, so it does not cut it, and it is rejected |
+| `a` from 15 April. Correct it to `a` from March | `a` from 15 April | The Correction applies only where the first statement did |
+| `a` until 15 March. Correct it to `a` until March | `a` until 15 March | The Correction rejects only up to where March starts, and the first statement holds after that |
 | `a` from 15 March. Correct it to `b`, no dates. Retract `b` | nothing | A rejected Correction still rejects |
 | Edge 1 from 2 January. Edge 2 from 14 March, and it replaced Edge 1. Then Edge 2 is also said to hold from 1 February | Edge 1 from 2 January until 1 February | The end moves with the newer Edge's earliest start |
 | Edge 1 from 2 January. Edge 2 from 14 March, and it replaced Edge 1. Retract that Edge 2 held | Edge 1 from 2 January, with an open end | A rejected start ends nothing |
