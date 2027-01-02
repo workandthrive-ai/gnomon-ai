@@ -713,10 +713,12 @@ impl<'a> Account<'a> {
     fn dated(&self) -> Vec<Dated<'a>> {
         let mut dated: Vec<Dated> = Vec::new();
         for x in &self.stated {
+            // One that says nothing is in no base.
+            let base: Vec<Dated> = dated.iter().filter(|y| y.time.is_some()).copied().collect();
             let time = match x.says {
-                Says::Value(value) => Some(self.filled(x, value, &dated)),
-                Says::Instead(..) => cut(x, &dated),
-                Says::Nothing => Some(self.ended(x, &dated)),
+                Says::Value(value) => Some(self.filled(x, value, &base)),
+                Says::Instead(..) => cut(x, &base),
+                Says::Nothing => Some(self.ended(x, &base)),
             };
             dated.push(Dated { stated: *x, time });
         }

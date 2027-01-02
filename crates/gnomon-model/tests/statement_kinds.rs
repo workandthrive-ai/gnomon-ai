@@ -9,6 +9,7 @@
 mod support;
 
 use gnomon_model::statement::Side::{From, To};
+use gnomon_model::statement::{Period, Precision};
 use support::*;
 
 #[test]
@@ -175,6 +176,30 @@ fn a_correction_that_is_left_with_no_time_gives_no_value_and_still_rejects() {
             run("c", None, Some(day(1, 20))),
             run("d", Some(day(3, 1)), Some(day(3, 5))),
             run("a", Some(day(5, 1)), Some(day(6, 1))),
+        ],
+    );
+}
+
+#[test]
+fn a_correction_that_says_nothing_gives_no_date_to_what_is_worked_out_after_it() {
+    // The first Correction says nothing, since `b` starts where it stops. The
+    // second End is a finer end of it, and not of `b`, which ranks above that
+    // End. So the first End, whose base has `b` alone, lasts until the day that
+    // the second Correction states, and not until the End's instant.
+    let instant = Period::containing(midnight(3, 5), Precision::Instant);
+    reads(
+        &[
+            say("b").from(day(3, 1)).reference(midnight(12, 20)),
+            correct([0], "z").until(day(3, 1)).authority(-1),
+            ended(day(3, 1)),
+            ended(instant),
+            correct([0, 1], "z")
+                .until(day(3, 5))
+                .reference(midnight(12, 21)),
+        ],
+        &[
+            run("z", Some(day(3, 1)), Some(day(3, 5))),
+            run("b", Some(instant), None),
         ],
     );
 }
