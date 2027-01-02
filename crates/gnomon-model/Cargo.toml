@@ -12,9 +12,9 @@ publish = false
 workspace = true
 
 [features]
-# Builds the reference model of the new Store core (ADR-0066). `gnomon` is to
-# turn it off outside its tests, so that its merge function sees the shared types
-# of `src/statement` and never the model that checks it.
+# Builds the reference model of the new Store core (ADR-0066). `gnomon` turns
+# it off outside its tests, so that its merge function sees the shared types of
+# `src/statement` and never the model that checks it.
 default = ["model"]
 model = []
 

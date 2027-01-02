@@ -123,7 +123,8 @@ A date from the Reference time can be narrowed. An End's date is not narrowed an
 - A Retraction rejects each statement it names, at every instant.
 - A Correction rejects each statement it names that has the Correction's own property, over the
   Correction's stated time, an open side having no limit. It does not reject a statement of another
-  property.
+  property. Its rejection can go on past its stated `to`, as "A finer end that a Correction takes
+  back" says.
 
 Either rejects only a statement that does not rank above it.
 
@@ -132,6 +133,35 @@ Only step 3 itself uses the dates after step 2. A Correction or Retraction goes 
 is rejected, outranked or left with no time.
 
 A date of a statement is *rejected* when its statement is rejected just inside that date.
+
+### A finer end that a Correction takes back
+
+"Until 15 March", corrected to "until March", reads until March. The Correction's stated time stops
+where March starts. If its rejection stopped there too, the first statement would hold again from 1
+until 15 March. So the rejection goes on to the finer end.
+
+Take a Correction C that has a stated `to`, and one statement X that C rejects. The *finer ends* of
+X are those of these dates that are inside C's stated `to`:
+
+- the `to` of X after step 4
+- the stated `from` of each End of the same property that is earlier than C in stored order, ranks
+  above X and does not rank above C
+
+C rejects X from the start of C's stated `from`, or with no limit when that is open, up to and not
+including the start of the finer end that starts latest. With no finer end, the rejection stops at
+the start of C's stated `to`. Each X is worked out by itself, so a named statement that holds until
+15 April is not rejected after March starts. The value that C gives makes no difference.
+
+X has finer ends only if C's stated time has an instant in common with the stated time of at least
+one statement that C names and that has C's property. Take a value that holds only from 5 until 15
+March. "Until March" leaves it no time, so the Correction says nothing, and the value stays.
+
+Two rules ask about rejections where step 4 is not worked out: step 3, and the start of the newer
+Edge of a Replacement. There the `to` of X is its stated one. In step 3, every stated date in this
+section is the date after step 2.
+
+No other end is taken back. That leaves an end that is there because another value or a Replacement
+starts, and an End that is later than C.
 
 ## Readings
 
@@ -153,6 +183,9 @@ after the change. Look among these dates for those that start at `t`:
 - the stated `from` of every Correction of the property, counted as an end, and its stated `to`,
   counted as a start. These mark where its rejection begins and ends. They are used even if the
   Correction is not in the set or is itself rejected
+- the stated `from` of every End that is a finer end of a statement in the set and starts where a
+  Correction's rejection of that statement stops, counted as a start. It is used even if the End is
+  not in the set
 - on an Edge, for every property, also the same dates of `Holds`
 
 For the start of a run, take the finest of those that are starts, and if there are none, the finest
@@ -192,7 +225,8 @@ stated one.
 - A date of theirs that is inside its own does not cut it, on either side. So a Correction to "from
   March" takes back "from 15 March". The earliest or the latest of theirs is found first, among them
   all. When that one is inside its own, no other date of theirs cuts that side. A `to`
-  that is inside its own never starts earlier, so in practice this changes a `from` only.
+  that is inside its own never starts earlier, so in practice this changes a `from` only. A finer
+  `to` is taken back by what the Correction rejects instead.
 - Where several of theirs start at that same instant, it takes the finest date. Where its own date
   starts there, it keeps its own.
 
@@ -286,11 +320,20 @@ finer date.
 - **MoveDate.** Let the run be the one around `at`, and `old` the date the caller saw.
   - `Changed` if the property reads nothing at `at`, or if the run's date on the side named is open
     or is not `old`, its precision included.
-  - It names each side of each statement of the property, other than a Replacement, whose stated
-    date starts where `old` starts, rejected or not. It also names the side moved of each statement
-    behind the reading at `at` whose date on that side, after step 4, starts there. A statement that
-    says nothing is not named.
-  - `Nothing` if that names no side.
+  - A side of a statement of the property *goes with* the call when two things hold. Its date,
+    stated or after step 4, starts where `old` starts. And every statement that rejects it just
+    inside that date is a Correction whose same side goes with the call. So a side that nothing
+    rejects there goes with the call, and one that a Retraction rejects there does not. What rejects
+    the statement at any other instant makes no difference. A statement that says nothing has no
+    side that goes with the call. A statement is rejected only by later ones, so this is worked out
+    from the latest statement to the earliest.
+  - Of the sides that go with the call, it names each one whose stated date starts where `old`
+    starts, other than of a Replacement. It also names the side moved of each statement behind the
+    reading at `at` whose date on that side, after step 4, starts there.
+  - So a corrected statement moves with its Correction. If it did not, it would hold again where the
+    moved Correction no longer rejects it.
+  - `Nothing` if that names no side. This happens, for example, where a run ends only because a
+    retracted Correction rejects up to there.
   - `NoTime` if the run would have no time with the new date on the side moved. Also if a statement
     named would have none with the new date on the side named and its date after step 4 on the other
     side. The new date goes on the side named even where step 4 had cut that side to a date other
@@ -302,6 +345,13 @@ finer date.
   holds, or no value statement of the newer Edge's `Holds` has a stated `from`. A rejected `from` is
   enough here, although it ends nothing while it is rejected. It stores one Replacement about the
   older Edge.
+
+## Known limits
+
+A repeat loses the dates it took from a statement when a Correction rejects that statement. The
+rejections are those of all statements, so the repeat's base no longer reads its value at the
+anchor, and its sides stay open. Both implementations build this as the rules say. Whether to change
+it is decided in [#811](https://github.com/workandthrive-ai/gnomon-ai/issues/811).
 
 ## Examples
 
@@ -321,7 +371,18 @@ day of 2024.
 | `a` from 1 March. Correct it to `a` from March | `a` from March | The first statement's date is rejected, so it gives no precision |
 | `a` from 15 March. Correct it to `a` from March | `a` from March | The day is inside the Correction's own date, so it does not cut it, and it is rejected |
 | `a` from 15 April. Correct it to `a` from March | `a` from 15 April | The Correction applies only where the first statement did |
-| `a` until 15 March. Correct it to `a` until March | `a` until 15 March | The Correction rejects only up to where March starts, and the first statement holds after that |
+| `a` until 15 March. Correct it to `a` until March | `a` until March | The day is inside the Correction's own date, so the rejection goes on to 15 March |
+| `a` until 15 March. Correct it to `b` until March | `b` until March | The same, whatever value the Correction gives |
+| `a` until 15 April. Correct it to `a` until March | `a` until 15 April | 15 April is not inside March, so the Correction rejects only up to where March starts, and the first statement holds after that |
+| `a` from 10 January until 15 March. Correct it to `b`, no dates. Correct that to `b` until March | `b` from 10 January until March | The first Correction ends on 15 March after step 4, and that is its finer end |
+| `a` from 10 January. It ended on 15 March. Correct it to `a` until March | `a` from 10 January until March | The End's date is a finer end of the first statement |
+| `a` from 10 January. Correct it to `a` until March. It ended on 15 March | `a` from 10 January until 15 March | The End is later than the Correction, so its date is not taken back |
+| `a` from 10 January. It ended on 15 March, Authority 1. Correct it to `a` until March, Authority 0 | `a` from 10 January until 15 March | The End ranks above the Correction |
+| `a` from 5 March until 15 March. Correct it to `a` until March | `a` from 5 March until 15 March | The Correction's time and the first statement's have no instant in common |
+| `a` from 10 January until 15 March. `a`, no dates, Reference time 1 February. Correct it to `a` until March | `a`, open on both sides | The known limit of #811 |
+| `a` from January. Correct it to `b`, no dates. Move the start of `b` to February | `b` from February | The Correction goes with the call, so the statement it rejects does too |
+| `a` from January. Correct it to `b`, no dates. Correct that to `c`, no dates. Move the start of `c` to February | `c` from February | The first Correction starts in January after step 4, so it goes with the call, and so does the first statement |
+| `a` from January, Authority 1. Retract it, Authority 1. `a` from January, Authority 0. Move its start to February, Authority 0 | `a` from February | The retracted statement is not named, so its Authority does not stop the Bound statement |
 | `a` from 15 March. Correct it to `b`, no dates. Retract `b` | nothing | A rejected Correction still rejects |
 | Edge 1 from 2 January. Edge 2 from 14 March, and it replaced Edge 1. Then Edge 2 is also said to hold from 1 February | Edge 1 from 2 January until 1 February | The end moves with the newer Edge's earliest start |
 | Edge 1 from 2 January. Edge 2 from 14 March, and it replaced Edge 1. Retract that Edge 2 held | Edge 1 from 2 January, with an open end | A rejected start ends nothing |
