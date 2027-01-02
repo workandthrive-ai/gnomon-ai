@@ -35,6 +35,7 @@ required-features = ["prompt-set"]
 
 [dependencies]
 deadpool-postgres = { version = "0.14", default-features = false, features = ["rt_tokio_1"] }
+gnomon-model = { path = "../gnomon-model", default-features = false }
 httpdate = "1"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 rand = { version = "0.9", default-features = false, features = ["std", "thread_rng"] }
