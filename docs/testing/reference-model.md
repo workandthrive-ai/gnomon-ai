@@ -12,6 +12,12 @@ are in `crates/gnomon-model/src/statement/RULES.md`. The data types that it shar
 function are beside them in `mod.rs`, which says where each side lives and how it uses them. A change
 to a merge rule changes `RULES.md` first, and then both sides, each written from that text.
 
+- `crates/gnomon-model/src/statement_model.rs` is the model, behind the feature `model`, which is on
+  by default. So far it computes belief about a Node from its Contributions. It panics on an Edge,
+  and on any other kind of Statement that counts.
+- `crates/gnomon-model/tests/statement_nodes.rs` checks that belief on cases worked out by hand from
+  `RULES.md`. The command under "Running the model's tests" runs it too.
+
 The rest of this page is about the model of the core on `main`.
 
 ## Running the model's tests
