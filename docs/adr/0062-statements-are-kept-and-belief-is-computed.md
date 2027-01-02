@@ -19,7 +19,7 @@ It will replace ADR-0007, ADR-0055 and ADR-0058, which describe the code on `mai
 | Bound statement | a side and an instant | the statements whose date it moves |
 | Replacement | that one Edge replaced another | the newer Edge |
 
-A caller names no statement ID. A Correction, a Retraction and a Bound statement name a Node or Edge, an instant and what the caller saw there. The Store picks the statements in effect and refuses the write when what the caller saw no longer holds.
+A caller names no statement ID. A Correction, a Retraction and a Bound statement name a Node or Edge, an instant and what the caller saw there. The Store picks the statements in effect and refuses the write when what the caller saw no longer holds. One kind of statement that is not in effect is picked too. A Bound statement also names a statement that is rejected on the date moved, if only Corrections whose date moves with it reject it there. Otherwise the value they corrected would hold again in the time the move leaves. It names nothing that a Retraction rejects there.
 
 ## Order
 
@@ -30,7 +30,7 @@ Authority, then Reference time, then Recorded time, then a counter on the Scope 
 - **Order of work.** Stated dates, then Bound statements, then a vaguer date reads as a finer one that agrees, then the dates nobody stated, then the highest-ranked statement in effect gives each property's value on each day.
 - **Repeats** are not marked when written. A Contribution whose value already holds at its Reference time takes the dates around it on the sides it did not state, property by property. Otherwise those sides are open.
 - **A vaguer date** reads as a finer date inside it, when both state the same value and side of one property, their times overlap, the finer one has equal or higher Authority and it was not taken from the Reference time. A date taken from the Reference time, as on an undated change, is recorded as such.
-- **A Correction** rejects only the properties it gives a value for, over the time it states, and applies only where what it replaces applied. A date of a replaced statement that is inside the Correction's own date does not cut it, so a Correction to "from March" takes back "from 15 March". Only statements of its own property cut it. It is never narrowed by a statement it replaces.
+- **A Correction** rejects only the properties it gives a value for, over the time it states, and applies only where what it replaces applied. A date of a replaced statement that is inside the Correction's own date does not cut it, so a Correction to "from March" takes back "from 15 March". An end inside the Correction's own end is taken back too, so "until 15 March", corrected to "until March", reads until March. For that, the Correction rejects past the time it states, up to the finer end, whether the replaced statement holds that end or an earlier End of validity set it. An End that ranks above the Correction keeps its date. Only statements of its own property cut it. It is never narrowed by a statement it replaces.
 - **A Retraction** rejects each named statement whole.
 - **A Replacement** ends the older Edge where the newer one is stated to start, and moves with that start. It belongs to the Episode judged to say it. A newer Edge whose start is rejected starts none.
 - **On an Edge**, no property reads anything where the Edge does not hold.

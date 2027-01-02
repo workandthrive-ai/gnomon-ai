@@ -22,17 +22,15 @@
 //! - Here they need only the standard library, as the rest of the crate does.
 //!
 //! The feature `model`, on by default, guards the new reference model. The
-//! change that adds the merge function also adds this line to the
-//! `[dependencies]` of `crates/gnomon/Cargo.toml`, and leaves the
-//! dev-dependency as it is:
+//! `[dependencies]` of `crates/gnomon/Cargo.toml` turn it off with this line,
+//! and the dev-dependency there leaves it on:
 //!
 //! ```toml
 //! gnomon-model = { path = "../gnomon-model", default-features = false }
 //! ```
 //!
-//! Then gnomon sees the model in its tests only, and `cargo build -p gnomon`
-//! fails if the merge function names it. The line is not there yet because
-//! Cargo warns of a dependency that nothing uses.
+//! So gnomon sees the model in its tests only, and `cargo build -p gnomon`
+//! fails if the merge function names it.
 //!
 //! # How each side uses it
 //!
