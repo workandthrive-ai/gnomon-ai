@@ -337,6 +337,49 @@ fn a_repeat_can_start_where_a_rejection_stops_at_an_end_it_leaves_out() {
     );
 }
 
+#[test]
+fn a_repeat_ends_at_the_finest_end_where_a_rejection_stops() {
+    // In the repeat's base, `a` reads from March until `b` comes back on the
+    // 15th, where two Ends start that the base leaves out.
+    assert_eq!(
+        reads([
+            said("a").from("2024-01"),
+            said("b").from("2024-01-10"),
+            ended("2024-03-15T00:00:00Z"),
+            ended("2024-03-15"),
+            corrects([2], "c").to("2024-03"),
+            said("a").reference("2024-03-05").authority(1),
+        ]),
+        [
+            run("a", Some("2024-01"), Some("2024-01-10")),
+            run("c", Some("2024-01-10"), Some("2024-03")),
+            run("a", Some("2024-03"), Some("2024-03-15T00:00:00Z")),
+        ]
+    );
+}
+
+#[test]
+fn a_finer_end_where_the_rejection_goes_on_dates_no_repeat() {
+    // The rejection of `b` goes on to 20 March, so what ends the repeat on the
+    // 15th is the day of `d`, and not the End that its base leaves out.
+    assert_eq!(
+        reads([
+            said("a").from("2024-01"),
+            said("b").from("2024-01-10").to("2024-03-20"),
+            ended("2024-03-15T00:00:00Z"),
+            corrects([2], "c").to("2024-03"),
+            said("d").from("2024-03-15"),
+            said("a").reference("2024-03-05").authority(1),
+        ]),
+        [
+            run("a", Some("2024-01"), Some("2024-01-10")),
+            run("c", Some("2024-01-10"), Some("2024-03")),
+            run("a", Some("2024-03"), Some("2024-03-15")),
+            run("d", Some("2024-03-15T00:00:00Z"), None),
+        ]
+    );
+}
+
 /// The known limit of #811.
 #[test]
 fn a_repeat_of_a_corrected_value_is_open() {
