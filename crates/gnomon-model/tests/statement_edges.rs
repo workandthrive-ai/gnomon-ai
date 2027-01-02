@@ -171,6 +171,45 @@ fn a_repeat_of_a_property_looks_past_an_end_of_the_edge_of_lower_authority() {
 }
 
 #[test]
+fn a_repeat_of_a_property_keeps_its_dates_when_the_edge_is_retracted_after_it() {
+    // The repeat was there from 1 February. Were it open, `a` would read from 1
+    // January, as the Edge now holds.
+    edge_reads(
+        &[
+            holds(OLDER).from(day(1, 10)),
+            say("a").on(OLDER).from(day(2, 1)),
+            say("a").on(OLDER).reference(midnight(5, 1)),
+            retract([0]).on(OLDER),
+            holds(OLDER).from(day(1, 1)),
+        ],
+        OLDER,
+        &[(Some(day(1, 1)), None)],
+        &[run("a", Some(day(2, 1)), None)],
+    );
+}
+
+#[test]
+fn a_repeat_of_a_property_looks_at_an_end_of_the_edge_as_it_was_then() {
+    // The End lasted until April when `a` was repeated, and the Edge held again
+    // from May. In belief both are rejected and the End has no end, so the Edge
+    // would not have held at the anchor.
+    edge_reads(
+        &[
+            holds(OLDER).from(day(1, 10)).until(day(4, 1)),
+            holds(OLDER).from(day(5, 1)),
+            ended(day(3, 1)).on(OLDER).of_holds(),
+            say("a").on(OLDER).from(day(2, 1)),
+            say("a").on(OLDER).reference(midnight(6, 1)),
+            retract([0, 1]).on(OLDER),
+            holds(OLDER).from(day(1, 1)),
+        ],
+        OLDER,
+        &[(Some(day(1, 1)), None)],
+        &[run("a", Some(day(2, 1)), None)],
+    );
+}
+
+#[test]
 fn an_end_of_a_property_lasts_no_longer_than_the_edge_held() {
     edge_reads(
         &[
@@ -424,4 +463,58 @@ fn a_replacement_counts_what_was_known_of_the_newer_edge_then() {
     at(2, &[since(start)]);
     at(3, &[between(start, day(3, 14))]);
     at(4, &[between(start, day(2, 1))]);
+}
+
+#[test]
+fn a_repeat_ends_at_a_replacement_as_it_was_then() {
+    let (start, end) = (day(1, 2), day(3, 14));
+    let [older, newer, replacement] = one_then_another();
+    let repeat = holds(OLDER).reference(midnight(2, 1));
+    // The newer Edge never held, so in belief the Replacement says nothing. It
+    // had its start when the repeat was stored.
+    older_holds(
+        &[
+            older.clone(),
+            newer.clone(),
+            replacement.clone(),
+            repeat.clone(),
+            retract([1]).on(NEWER),
+            retract([0]).on(OLDER),
+        ],
+        &[between(start, end)],
+    );
+    // A start of the newer Edge counts whenever it was stored. The repeat ranks
+    // above the Replacement, so the end is its own.
+    older_holds(
+        &[
+            older.reference(midnight(1, 2)),
+            newer,
+            replacement.reference(midnight(1, 5)),
+            repeat,
+            holds(NEWER).from(day(2, 15)),
+            retract([0]).on(OLDER),
+        ],
+        &[between(start, day(2, 15))],
+    );
+}
+
+#[test]
+fn a_repeat_after_a_replacement_looks_at_how_long_it_lasted_then() {
+    // The Replacement lasted until 1 March when the repeat was stored. In belief
+    // it has no end, as both statements before it are rejected, and would hide
+    // what the repeat says again.
+    older_holds(
+        &[
+            holds(OLDER)
+                .from(day(1, 2))
+                .until(day(3, 1))
+                .reference(midnight(1, 2)),
+            holds(OLDER).from(day(5, 1)).reference(midnight(1, 3)),
+            holds(NEWER).from(day(2, 1)),
+            replaced().reference(midnight(2, 1)),
+            holds(OLDER).reference(midnight(6, 1)),
+            retract([0, 1]).on(OLDER),
+        ],
+        &[since(day(5, 1))],
+    );
 }
