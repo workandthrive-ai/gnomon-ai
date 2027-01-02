@@ -67,13 +67,13 @@ fn recorded(tick: u32) -> Instant {
 
 #[derive(Clone, Debug)]
 struct Case {
-    episodes: Vec<Source>,
+    episodes: Vec<DrawnEpisode>,
     writes: Vec<Write>,
 }
 
 /// An Episode, and what became of it.
 #[derive(Clone, Debug)]
-struct Source {
+struct DrawnEpisode {
     reference: Instant,
     authority: i32,
     /// It waited to be processed, and arrived this many ticks before its first
@@ -166,17 +166,17 @@ impl Case {
         };
 
         let mut history = History::default();
-        for (index, source) in self.episodes.iter().enumerate() {
-            if source.erased.is_some() {
+        for (index, drawn) in self.episodes.iter().enumerate() {
+            if drawn.erased.is_some() {
                 continue;
             }
             let last = writes_of(index).next_back().unwrap_or(now);
             history.episodes.insert(
                 EpisodeId(index as u128),
                 Episode {
-                    reference: source.reference,
-                    authority: source.authority,
-                    retracted: source.retracted.map(|after| recorded(last + after)),
+                    reference: drawn.reference,
+                    authority: drawn.authority,
+                    retracted: drawn.retracted.map(|after| recorded(last + after)),
                 },
             );
         }
@@ -184,22 +184,22 @@ impl Case {
         let mut statements = Vec::new();
         for (number, (write, time)) in (1..).zip(self.writes.iter().zip(&times)) {
             let index = write.episode % count;
-            let source = &self.episodes[index];
+            let drawn = &self.episodes[index];
             let first = writes_of(index).next().unwrap_or(*time);
             let said = write.calls.iter().flat_map(|call| {
                 let values = call.values.iter();
                 values.map(move |value| (call, value))
             });
             for (position, (call, (property, value))) in (0..).zip(said) {
-                if matches!(source.erased, Some(Erased::Whole)) {
+                if matches!(drawn.erased, Some(Erased::Whole)) {
                     continue;
                 }
-                let (from, to) = call.dates(source.reference);
+                let (from, to) = call.dates(drawn.reference);
                 let statement = Statement {
                     id: StatementId(u128::from(number) << 32 | u128::from(position)),
                     place: NODES[call.node],
                     episode: EpisodeId(index as u128),
-                    recorded: recorded(source.waited.map_or(*time, |ticks| first - ticks)),
+                    recorded: recorded(drawn.waited.map_or(*time, |ticks| first - ticks)),
                     number,
                     position,
                     body: Body::Contribution {
@@ -220,13 +220,13 @@ impl Case {
 
 fn case() -> impl Strategy<Value = Case> {
     (
-        proptest::collection::vec(source(), 1..6),
+        proptest::collection::vec(drawn_episode(), 1..6),
         proptest::collection::vec(write(), 1..14),
     )
         .prop_map(|(episodes, writes)| Case { episodes, writes })
 }
 
-fn source() -> impl Strategy<Value = Source> {
+fn drawn_episode() -> impl Strategy<Value = DrawnEpisode> {
     (
         select(&INSTANTS[..]),
         any::<bool>(),
@@ -240,7 +240,7 @@ fn source() -> impl Strategy<Value = Source> {
         ),
     )
         .prop_map(
-            |(at, just_before, authority, waited, retracted, erased)| Source {
+            |(at, just_before, authority, waited, retracted, erased)| DrawnEpisode {
                 // Just before a date, a repeat looks at what held until then.
                 reference: match just_before {
                     false => instant(at),
