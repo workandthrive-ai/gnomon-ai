@@ -118,7 +118,7 @@ pub(super) fn rules(history: &History) -> Vec<(&'static str, bool)> {
         ),
         (
             "a newer Edge starts before the older one was there",
-            believed_after_the_first(&there_from_the_first(history)) != now,
+            believed_after_the_first(&there_from_the_first(history, Some(1))) != now,
         ),
         (
             "an Edge with an open start was there from the Reference time",
@@ -128,10 +128,17 @@ pub(super) fn rules(history: &History) -> Vec<(&'static str, bool)> {
         ),
         (
             "two Edges replace each other",
-            (history.statements.iter())
-                .any(|s| by.contains(&s.place) && counts_now(history, s) && newer(s) == Some(EDGE)),
+            (history.statements.iter()).any(|s| {
+                by.contains(&s.place)
+                    && counts_now(history, s)
+                    && newer(s) == Some(EDGE)
+                    && (replaced_by(history, EDGE, s.place) || replaced_by(history, s.place, EDGE))
+            }),
         ),
-        ("two Edges replace one", by.len() > 1),
+        (
+            "two Edges replace one",
+            by.len() > 1 && by.iter().any(|by| replaced_by(history, EDGE, *by)),
+        ),
     ]
 }
 
@@ -147,10 +154,17 @@ fn newer(s: &Statement) -> Option<Place> {
     }
 }
 
+/// Whether the Replacements of an Edge by this newer one change what is believed
+/// about it, whatever else replaces it.
+fn replaced_by(history: &History, older: Place, by: Place) -> bool {
+    let without = only(history, |s| s.place != older || newer(s) != Some(by));
+    believed(&without, older) != believed(history, older)
+}
+
 /// The history in which one more statement, below all others, says that the
-/// first Edge held for the first microsecond of all. So every start of a newer
-/// Edge is after it was there.
-fn there_from_the_first(history: &History) -> History {
+/// first Edge held from the first microsecond of all, for this many of them or
+/// with an open end. So every start of a newer Edge is after it was there.
+fn there_from_the_first(history: &History, microseconds: Option<i64>) -> History {
     let first = |microsecond: i64| {
         let at = Instant::from_microsecond(Instant::MIN.microsecond() + microsecond);
         Some(Date {
@@ -177,7 +191,7 @@ fn there_from_the_first(history: &History) -> History {
             property: Property::Holds,
             value: Value::held(),
             from: first(0),
-            to: first(1),
+            to: microseconds.and_then(first),
         },
     });
     history
@@ -326,9 +340,10 @@ pub(super) fn replaces(
     let itself = older == newer;
     let never = !itself && !(holds(*older) && holds(*newer));
     let refused = *answer == Err(Refusal::Nothing);
-    // Nothing starts, wherever the first Edge was there from.
+    // Of an Edge that always held, and of which nothing else is said, it ends
+    // nothing. So it finds no start that is not rejected.
     let starts_nothing = || {
-        let before = there_from_the_first(history);
+        let before = there_from_the_first(&only(history, |s| s.place != EDGE), None);
         let mut after = before.clone();
         let Ok([only]) = answer.as_deref() else {
             return false;

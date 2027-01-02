@@ -37,13 +37,15 @@ const FLOOR: u32 = 100;
 const RARE_FLOOR: u32 = 20;
 
 /// What calls seldom reach.
-const RARE: [&str; 22] = [
+const RARE: [&str; 24] = [
     "Correct: NoTime",
     "MoveDate names a start and an end",
     "MoveDate names what a Correction that stays rejects there",
+    "MoveDate: NoTime for a statement where the run has time",
     "MoveDate: Nothing",
     "Recorded time decides an Alias",
     "Reference time decides an Alias",
+    "Replace is stored where every start of the newer Edge is rejected",
     "Replace: an Edge by itself",
     "Retract: Changed",
     "a Bound statement moves the start of a newer Edge",
@@ -534,6 +536,35 @@ fn saw_nothing(call: &Call, answer: &Stored) -> bool {
     *answer == Err(Refusal::Changed) && values.values().all(|value| value.saw.is_none())
 }
 
+/// Whether a MoveDate is refused for a statement that it would name alone: the
+/// run that the caller looks at has time with the new date.
+fn leaves_the_run_time(history: &History, call: &Call, answer: &Stored) -> bool {
+    let Call::MoveDate {
+        place,
+        at,
+        property,
+        side,
+        to,
+        ..
+    } = call
+    else {
+        return false;
+    };
+    let belief = believed(history, *place);
+    let run = (belief.get(property).into_iter().flatten()).find(|run| {
+        run.from.is_none_or(|from| from.start() <= *at) && run.to.is_none_or(|to| *at < to.start())
+    });
+    let has_time = run.is_some_and(|run| {
+        let (from, to) = match side {
+            Side::From => (Some(to.period), run.to),
+            Side::To => (run.from, Some(to.period)),
+        };
+        from.zip(to)
+            .is_none_or(|(from, to)| from.start() < to.start())
+    });
+    *answer == Err(Refusal::NoTime) && has_time
+}
+
 /// What a stored MoveDate names, each by name, and whether it does.
 fn moves(history: &History, call: &Call, stored: &Stored) -> [(&'static str, bool); 2] {
     let targets = match stored.as_deref() {
@@ -643,6 +674,10 @@ fn count(case: &Case, counts: &mut BTreeMap<String, u32>) {
         let seen = (moves(&history, &call, &stored).into_iter())
             .chain([
                 seen,
+                (
+                    "MoveDate: NoTime for a statement where the run has time",
+                    leaves_the_run_time(&history, &call, &stored),
+                ),
                 (
                     "Correct: the Edge does not hold there",
                     edges::does_not_hold(&history, &call, &stored),

@@ -34,7 +34,7 @@ more than once, wait to be processed, and be retracted or erased between two cal
 test asks both sides for belief now, and for what the call stores or why it is refused. At the end it
 asks both for belief at every known-at where the answer can change. All of it is compared with `==`.
 
-One case in six is mostly about Aliases. Their names come from a short list with spellings that
+One case in five is mostly about Aliases. Their names come from a short list with spellings that
 differ only in case or in outer spaces, letters outside ASCII among them, and with names that look
 alike and are two Aliases, such as `Straße` and `STRASSE`. Both sides compare names with the same two
 functions of Rust's standard library, as `RULES.md` says to. So the comparison checks where each side

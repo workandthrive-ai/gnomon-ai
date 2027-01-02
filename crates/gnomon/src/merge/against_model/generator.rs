@@ -643,10 +643,10 @@ impl Look {
 
 pub(super) fn case() -> impl Strategy<Value = Case> {
     prop_oneof![
-        2 => in_any_order(drawn_episodes(1..7, 1), about_nodes()),
-        2 => in_any_order(drawn_episodes(1..7, 1), about_edges()),
-        2 => in_any_order(alias_episodes(), about_aliases()),
-        6 => aimed(),
+        4 => in_any_order(drawn_episodes(1..7, 1), about_nodes()),
+        4 => in_any_order(drawn_episodes(1..7, 1), about_edges()),
+        5 => in_any_order(alias_episodes(), about_aliases()),
+        12 => aimed(),
     ]
 }
 
@@ -693,7 +693,7 @@ fn about_edges() -> impl Strategy<Value = Vec<Write>> {
 /// So many that several are of one name, and now and then another call.
 fn about_aliases() -> impl Strategy<Value = Vec<Write>> {
     let asks = prop_oneof![12 => alias(), 1 => asks(Of::Node)];
-    proptest::collection::vec(write(a_node(15), asks), 5..14)
+    proptest::collection::vec(write(a_node(15), asks), 7..16)
 }
 
 /// A call about one property, for the lists in [`aimed`].
@@ -740,8 +740,8 @@ enum On {
 #[derive(Clone, Debug)]
 struct Steps {
     calls: Vec<(Option<i32>, About, Step)>,
-    /// The Episode of this call is retracted after the last one.
-    retracted: Option<usize>,
+    /// What becomes of the Episode of this call after the last one.
+    gone: Option<(usize, How)>,
     /// The Reference time of every Episode, if the list needs one.
     reference: Option<&'static str>,
 }
@@ -762,7 +762,7 @@ fn aimed() -> impl Strategy<Value = Case> {
         calls: (calls.into_iter())
             .map(|(by, step)| (by, (NODE, "p"), step))
             .collect(),
-        retracted: None,
+        gone: None,
         reference: None,
     };
     let of_any_authority = |calls: Vec<Step>| steps(calls.into_iter().map(|s| (None, s)).collect());
@@ -820,12 +820,13 @@ fn aimed() -> impl Strategy<Value = Case> {
     ]);
     // The end is moved and moved back, and then the start is moved to where the
     // second move put the end. Without the move back, those two would leave no
-    // time, so the lower one does nothing, and the first move sets the end.
+    // time, so the lower one does nothing, and the first move sets the end. The
+    // end held is not that of the first move, so belief tells which one sets it.
     let moves_that_leave_no_time = Steps {
-        retracted: Some(3),
+        gone: Some((3, How::Retracted)),
         ..steps(vec![
-            (Some(0), Contribute("a", Nth(0), Nth(2))),
-            (Some(0), MoveDate(To, Any)),
+            (Some(0), Contribute("a", Nth(0), Nth(1))),
+            (Some(0), MoveDate(To, Nth(2))),
             (Some(0), MoveDate(To, Nth(1))),
             (Some(0), MoveDate(To, Nth(2))),
             (Some(0), MoveDate(From, Nth(1))),
@@ -835,7 +836,7 @@ fn aimed() -> impl Strategy<Value = Case> {
     // move of the start, the end goes back to the date held, and the first move
     // of it is not tried again.
     let goes_back = Steps {
-        retracted: Some(2),
+        gone: Some((2, How::Retracted)),
         ..steps(vec![
             (Some(0), Contribute("a", Nth(1), Nth(2))),
             (Some(0), MoveDate(To, Any)),
@@ -905,9 +906,19 @@ fn aimed() -> impl Strategy<Value = Case> {
         (Some(0), Correct("b", Open, Open)),
         (Some(0), Correct("b", Open, Around)),
     ]);
+    // A Bound statement or a Retraction names two statements, and one of them is
+    // erased. It still does what it says to the other.
+    let names_an_erased_one = |last| Steps {
+        gone: Some((0, How::ErasedStillNamed)),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Open)),
+            (Some(0), Contribute("a", Nth(0), Open)),
+            (Some(0), last),
+        ])
+    };
     let of_one_property = prop_oneof![
         3 => Just(ended_by_a_rejection),
-        6 => Just(behind_the_reading),
+        8 => Just(behind_the_reading),
         2 => Just(says_nothing),
         5 => Just(named_and_then_says_nothing),
         3 => Just(ends_that_stay),
@@ -915,13 +926,15 @@ fn aimed() -> impl Strategy<Value = Case> {
         3 => Just(moves_that_leave_no_time),
         2 => Just(goes_back),
         2 => Just(moved_to_itself),
-        2 => Just(two_finer_ends),
-        2 => Just(moved_end_taken_back),
+        3 => Just(two_finer_ends),
+        3 => Just(moved_end_taken_back),
         3 => Just(taken_back_past_a_start),
         2 => Just(taken_back_narrows_nothing),
         2 => Just(cut_by_the_finest),
         2 => Just(end_before_a_lower_end),
         3 => Just(taken_back_after_a_cut),
+        1 => Just(names_an_erased_one(MoveDate(From, Nth(1)))),
+        1 => Just(names_an_erased_one(Retract)),
     ];
     let of_one_property = (of_one_property, any::<bool>()).prop_map(|(steps, on_an_edge)| {
         if on_an_edge {
@@ -934,7 +947,7 @@ fn aimed() -> impl Strategy<Value = Case> {
     const BY: About = (NEWER, HOLDS);
     let about_edges = |calls| Steps {
         calls,
-        retracted: None,
+        gone: None,
         reference: None,
     };
     // A repeat of a property leaves a lower End of its Edge out of its base, and
@@ -1068,21 +1081,30 @@ fn aimed() -> impl Strategy<Value = Case> {
             (Some(1), HELD, Contribute("", Nth(0), Open)),
         ])
     };
+    // The newer Edge has two starts at one instant. The finer one can be of lower
+    // Authority, so that the other does not read as it.
+    let two_starts_at_once = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(1), BY, Contribute("", Nth(1), Open)),
+        (Some(0), BY, Contribute("", Nth(1), Open)),
+        (Some(0), HELD, Replace(TheOther)),
+    ]);
     let of_edges = prop_oneof![
-        1 => Just(past_a_lower_end),
-        1 => Just(past_a_lower_replacement),
+        2 => Just(past_a_lower_end),
+        2 => Just(past_a_lower_replacement),
         2 => Just(start_of_one_that_says_nothing),
-        2 => Just(moved_start),
+        3 => Just(moved_start),
         1 => Just(corrected_start),
-        1 => Just(corrected_before),
-        1 => Just(retracted_start),
-        1 => Just(holds_again),
-        1 => Just(replaced_twice),
-        1 => Just(replaced_by_each_other),
+        2 => Just(corrected_before),
+        2 => Just(retracted_start),
+        2 => Just(holds_again),
+        2 => Just(replaced_twice),
+        3 => Just(replaced_by_each_other),
         1 => Just(start_taken_back),
         1 => Just(there_since_a_retracted_start),
         1 => Just(replaced_before_a_lower_end),
         1 => Just(end_of_the_edge_taken_back),
+        2 => Just(two_starts_at_once),
     ];
     let lists = prop_oneof![1 => of_one_property, 1 => of_edges];
     let instants = subsequence(INSTANTS.to_vec(), 3);
@@ -1109,31 +1131,29 @@ fn aimed() -> impl Strategy<Value = Case> {
             );
             (
                 writes.collect::<Vec<_>>(),
-                Just((steps.retracted, steps.reference)),
+                Just((steps.gone, steps.reference)),
             )
         });
-    (drawn_episodes(7..8, 5), writes).prop_map(
-        |(mut episodes, (writes, (retracted, reference)))| {
-            if let Some(reference) = reference {
-                for episode in &mut episodes {
-                    episode.reference = instant(reference);
-                }
+    (drawn_episodes(7..8, 5), writes).prop_map(|(mut episodes, (writes, (gone, reference)))| {
+        if let Some(reference) = reference {
+            for episode in &mut episodes {
+                episode.reference = instant(reference);
             }
-            for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
-                episode.authority = by.unwrap_or(episode.authority);
-            }
-            if let Some(call) = retracted {
-                episodes[call].gone = Some(Gone {
-                    after: writes.len() - 1,
-                    how: How::Retracted,
-                });
-            }
-            Case {
-                episodes,
-                writes: writes.into_iter().map(|(_, write)| write).collect(),
-            }
-        },
-    )
+        }
+        for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
+            episode.authority = by.unwrap_or(episode.authority);
+        }
+        if let Some((call, how)) = gone {
+            episodes[call].gone = Some(Gone {
+                after: writes.len() - 1,
+                how,
+            });
+        }
+        Case {
+            episodes,
+            writes: writes.into_iter().map(|(_, write)| write).collect(),
+        }
+    })
 }
 
 /// After every date, by a caller that saw what is believed.
@@ -1152,7 +1172,7 @@ impl Steps {
                 .into_iter()
                 .chain(calls)
                 .collect(),
-            retracted: self.retracted.map(|call| call + 1),
+            gone: self.gone.map(|(call, how)| (call + 1, how)),
             reference: self.reference,
         }
     }
@@ -1391,7 +1411,7 @@ fn value() -> impl Strategy<Value = &'static str> {
 fn values(of: Of) -> impl Strategy<Value = Values> {
     // With no value, a call about an Edge says only that it holds.
     let none = match of {
-        Of::Node => 1,
+        Of::Node => 2,
         Of::Edge => 32,
     };
     prop_oneof![
