@@ -12,6 +12,8 @@
 mod timeline;
 
 #[cfg(test)]
+mod against_model;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;

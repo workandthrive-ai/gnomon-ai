@@ -705,6 +705,26 @@ fn a_repeat_is_looked_for_at_the_finer_date_that_its_vaguer_one_reads_as() {
 }
 
 #[test]
+fn a_date_from_the_reference_time_is_a_stated_date_of_a_repeat() {
+    // Were its start not stated, the second would start on 10 January, and hide
+    // `b` with its higher Authority.
+    reads(
+        &[
+            say("a").from(day(1, 10)),
+            undated_change("a", day(3, 15))
+                .reference(midnight(3, 15))
+                .authority(1),
+            say("b").from(day(2, 1)).until(day(3, 1)),
+        ],
+        &[
+            run("a", Some(day(1, 10)), Some(day(2, 1))),
+            run("b", Some(day(2, 1)), Some(day(3, 1))),
+            run("a", Some(day(3, 1)), None),
+        ],
+    );
+}
+
+#[test]
 fn a_repeat_is_judged_property_by_property() {
     let mut history = history(&[
         held(),

@@ -297,6 +297,33 @@ fn where_two_runs_meet_each_keeps_the_date_of_its_own_side() {
 }
 
 #[test]
+fn a_run_starts_at_a_date_that_starts_a_statement_before_a_finer_one_that_ends_one() {
+    assert_eq!(
+        reads([said("a").to("2024-03-01"), said("b").from("2024-03")]),
+        [
+            run("a", None, Some("2024-03-01")),
+            run("b", Some("2024-03"), None),
+        ]
+    );
+}
+
+/// No call stores such a Contribution, because `Contribute` refuses dates that
+/// leave no time. `RULES.md` takes the date of a run from the dates of all the
+/// statements of the property, with no exception for one that has no time.
+#[test]
+fn a_statement_with_no_time_gives_no_value_and_still_dates_a_run() {
+    for end in ["2024-03-01", "2024-02"] {
+        assert_eq!(
+            reads([
+                said("a").from("2024-03").to("2024-06"),
+                said("b").from("2024-03-01").to(end),
+            ]),
+            [run("a", Some("2024-03-01"), Some("2024-06"))]
+        );
+    }
+}
+
+#[test]
 fn a_known_at_reads_what_was_recorded_by_then() {
     let history = history([
         said("a").from("2024-01").recorded("2024-06-10"),
@@ -639,5 +666,27 @@ fn a_repeat_looks_from_its_start_as_a_finer_date_narrowed_it() {
             said("a").from("2024-03").reference("2024-03-01"),
         ]),
         [run("a", Some("2024-03-15"), Some("2024-06-01"))]
+    );
+}
+
+#[test]
+fn a_date_from_the_reference_time_is_a_stated_date_of_a_repeat() {
+    // Were its start not stated, the second would start on 10 January, and hide
+    // `b` with its higher Authority.
+    assert_eq!(
+        reads([
+            said("a").from("2024-01-10"),
+            said("a")
+                .from("2024-03-15")
+                .dated_by_reference()
+                .reference("2024-03-15")
+                .authority(1),
+            said("b").from("2024-02-01").to("2024-03-01"),
+        ]),
+        [
+            run("a", Some("2024-01-10"), Some("2024-02-01")),
+            run("b", Some("2024-02-01"), Some("2024-03-01")),
+            run("a", Some("2024-03-01"), None),
+        ]
     );
 }

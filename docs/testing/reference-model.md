@@ -17,6 +17,31 @@ to a merge rule changes `RULES.md` first, and then both sides, each written from
   and on any other kind of Statement that counts.
 - `crates/gnomon-model/tests/statement_nodes.rs` checks that belief on cases worked out by hand from
   `RULES.md`. The command under "Running the model's tests" runs it too.
+- `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
+  histories, with no database.
+
+Each case is the Contributions that calls could have stored about two Nodes, with repeated writes of
+one Episode, Episodes that waited to be processed, and Episodes retracted or erased. The test asks
+both sides for belief now and at every known-at where the answer can change, and compares all of it
+with `==`. It takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that
+number here too. Run a long search with `cargo test`, because nextest ends a test after 180 s:
+
+```sh
+GNOMON_MODEL_CASES=100000 cargo test -p gnomon --lib merge::against_model
+```
+
+A failure prints the shrunk history in stored order and what each side believes. Work out the right
+answer from `RULES.md` alone, and then fix the side that is wrong. If the text allows both answers,
+change the text first. Keep the history as a named test of the side that was wrong, in
+`crates/gnomon/src/merge/tests.rs` or `crates/gnomon-model/tests/statement_nodes.rs`, because
+proptest saves no failure to a file.
+
+`the_generator_reaches_each_rule` fails when too few cases reach a rule. It changes the data that a
+rule reads, such as the mark on a date from the Reference time, and counts the cases where that
+changes what the model believes. A new kind of Statement in the generator gets a line there.
+
+The rarest fault tried is a model that lets a date that was itself narrowed narrow another. 40 runs
+of 5,000 cases, each on its own seed, all found it.
 
 The rest of this page is about the model of the core on `main`.
 
