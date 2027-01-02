@@ -41,6 +41,14 @@ mod edge;
 pub mod embed;
 mod gap;
 mod kind;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the new Store core, which calls it, is not built yet (#757)"
+    )
+)]
+mod merge;
 pub mod migrations;
 pub mod model;
 mod node;
