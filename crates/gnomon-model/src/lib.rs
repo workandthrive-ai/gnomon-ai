@@ -37,8 +37,11 @@
 //!
 //! [`statement`] is not part of it. That module holds the data of the new
 //! Store core, which the merge function and a second model share (ADR-0066).
+//! That second model is `statement_model`, and it uses nothing of this one.
 
 pub mod statement;
+#[cfg(feature = "model")]
+pub mod statement_model;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
