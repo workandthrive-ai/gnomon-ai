@@ -27,12 +27,12 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gnomon_model::statement::{
-    Belief, Body, Date, EdgeId, Episode, History, Instant, Period, Place, Property, Side,
-    Statement, StatementId,
+    Belief, Body, Date, EdgeId, Episode, History, Instant, Place, Property, Side, Statement,
+    StatementId,
 };
 
 use alias::Alias;
-use property::{Dates, Reading, Said, Says};
+use property::{Dates, Reading, Said, Says, Start};
 
 /// The version of the merge that a saved belief records, so that an upgrade can
 /// take over at one instant (ADR-0062). A change to what any stored Statements
@@ -196,8 +196,15 @@ impl<'a> About<'a> {
     /// Whether a Retraction rejects the statement, which it does only when the
     /// statement does not rank above it ("Rejections").
     fn is_retracted(&self, id: StatementId, rank: Rank) -> bool {
+        self.retracted_by(id, rank).is_some()
+    }
+
+    /// The earliest Retraction that rejects the statement.
+    fn retracted_by(&self, id: StatementId, rank: Rank) -> Option<Stored> {
         (self.retractions.iter())
-            .any(|retraction| retraction.targets.contains(&id) && retraction.rank >= rank)
+            .filter(|retraction| retraction.targets.contains(&id) && retraction.rank >= rank)
+            .map(|retraction| retraction.rank.stored)
+            .min()
     }
 
     /// What one property reads. One that nothing was said of reads nothing.
@@ -214,7 +221,7 @@ impl<'a> About<'a> {
 
     /// The dates at which another Edge starts, for a Replacement by it. They
     /// need none of its step 4, so two Edges can replace each other.
-    fn starts_of(&self, newer: EdgeId) -> Vec<Period> {
+    fn starts_of(&self, newer: EdgeId) -> Vec<Start> {
         let newer = About::of(self.history, Place::Edge(newer), self.known_at);
         property::starts(newer.said(&Property::Holds), &newer)
     }

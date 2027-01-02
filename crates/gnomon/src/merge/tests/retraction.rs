@@ -70,20 +70,34 @@ fn a_rejected_date_narrows_nothing() {
     );
 }
 
-/// The known limit of #811, for a Retraction.
 #[test]
-fn a_repeat_of_a_retracted_value_is_open() {
+fn a_repeat_keeps_its_dates_when_a_later_retraction_rejects_their_source() {
     assert_eq!(
         reads([
             january_to_june(),
             said("a").reference("2024-05-01"),
             retracts([1]),
         ]),
-        [run("a", None, None)]
+        [run("a", Some("2024-01-10"), Some("2024-06-01"))]
     );
 }
 
 #[test]
 fn a_retraction_that_names_something_gone_does_nothing() {
     assert_eq!(reads([said("a"), retracts([9])]), [run("a", None, None)]);
+}
+
+#[test]
+fn a_repeat_takes_nothing_from_a_value_retracted_before_it() {
+    assert_eq!(
+        reads([
+            january_to_june(),
+            retracts([1]),
+            said("a").reference("2024-05-01"),
+            // A rejection after the repeat changes nothing for it.
+            said("z"),
+            retracts([4]),
+        ]),
+        [run("a", None, None)]
+    );
 }

@@ -471,3 +471,74 @@ fn moving_an_end_that_a_replacement_set_names_no_replacement() {
         new([moves([(1, Side::To)], "2024-04").about(EDGE)])
     );
 }
+
+/// When the older Edge holds, once it is said again on 1 February with no dates
+/// and the first statement that it held, from 10 January, is then retracted. So
+/// only the repeat is left to show the dates it took.
+fn repeat_of_older<const B: usize, const A: usize>(
+    before: [Said; B],
+    after: [Said; A],
+) -> Vec<Run> {
+    older_holds(
+        ([older().from("2024-01-10").reference("2024-01-10")].into_iter())
+            .chain(before)
+            .chain([older().reference("2024-02-01")])
+            .chain(after)
+            .chain([retracts([1]).about(EDGE)]),
+    )
+}
+
+#[test]
+fn a_repeat_looks_at_a_replacement_from_the_start_that_was_not_yet_rejected() {
+    assert_eq!(
+        repeat_of_older(
+            [newer().from("2024-03-14"), replaced()],
+            [retracts([2]).about(NEWER)]
+        ),
+        [over("2024-01-10", Some("2024-03-14"))]
+    );
+}
+
+#[test]
+fn a_start_rejected_before_a_repeat_ends_nothing_for_it() {
+    assert_eq!(
+        repeat_of_older(
+            [
+                newer().from("2024-03-14"),
+                replaced(),
+                retracts([2]).about(NEWER),
+            ],
+            []
+        ),
+        [over("2024-01-10", None)]
+    );
+}
+
+#[test]
+fn a_repeat_looks_at_a_replacement_from_a_start_that_is_stored_later() {
+    // Only the rejections are those made before the repeat.
+    assert_eq!(
+        repeat_of_older(
+            [newer().from("2024-03-14"), replaced()],
+            [newer().from("2024-02-10")]
+        ),
+        [over("2024-01-10", Some("2024-02-10"))]
+    );
+}
+
+#[test]
+fn a_repeat_looks_at_a_replacement_until_it_then_lasted() {
+    // In belief the Replacement has no end, because neither time that the older
+    // Edge held is left. When that was repeated it lasted until April.
+    assert_eq!(
+        older_holds([
+            older().from("2024-01").to("2024-04"),
+            older().from("2024-06"),
+            newer().from("2024-03"),
+            replaced(),
+            older().reference("2024-07-01"),
+            retracts([1, 2]).about(EDGE),
+        ]),
+        [over("2024-06", None)]
+    );
+}

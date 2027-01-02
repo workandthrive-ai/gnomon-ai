@@ -396,3 +396,65 @@ fn a_repeat_moves_with_the_date_it_took_from_the_edge() {
         new([moves([(3, To)], "2024-05")])
     );
 }
+
+#[test]
+fn a_repeat_keeps_the_dates_over_which_the_edge_was_then_said_to_hold() {
+    assert_eq!(
+        reads_on_edge([
+            held().from("2024-01-10").to("2024-06-01"),
+            said("a"),
+            said("a").reference("2024-05-01").authority(1),
+            said("b"),
+            held().from("2023").authority(2),
+            retracts([1]),
+        ]),
+        [
+            run("b", Some("2023"), Some("2024-01-10")),
+            run("a", Some("2024-01-10"), Some("2024-06-01")),
+            run("b", Some("2024-06-01"), None),
+        ]
+    );
+}
+
+#[test]
+fn a_repeat_looks_at_an_end_of_the_edge_as_it_was_before_a_later_retraction() {
+    // In belief the End has no end, because neither time that the Edge held is
+    // left. When `a` was repeated it lasted until April.
+    assert_eq!(
+        reads_on_edge([
+            held().from("2024-01").to("2024-04"),
+            held().from("2024-06"),
+            ended("2024-03").holds(),
+            said("a"),
+            said("a").reference("2024-07-01").authority(1),
+            said("b"),
+            held().from("2023").authority(2),
+            retracts([1, 2]),
+        ]),
+        [
+            run("b", Some("2023"), Some("2024-06")),
+            run("a", Some("2024-06"), None),
+        ]
+    );
+}
+
+#[test]
+fn a_later_correction_of_when_the_edge_held_dates_no_run_that_a_repeat_looks_at() {
+    // As for a Correction of the property itself.
+    assert_eq!(
+        reads_on_edge([
+            held(),
+            said("a"),
+            said("b").from("2024-01").to("2024-03"),
+            said("a").reference("2024-05-01"),
+            corrects([1], "true").holds().from("2024-03-01"),
+            retracts([5]),
+            held().from("2023").authority(1),
+        ]),
+        [
+            run("a", None, Some("2024-01")),
+            run("b", Some("2024-01"), Some("2024-03-01")),
+            run("a", Some("2024-03"), None),
+        ]
+    );
+}

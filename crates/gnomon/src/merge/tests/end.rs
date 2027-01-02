@@ -117,3 +117,53 @@ fn a_date_of_an_end_neither_narrows_nor_is_narrowed() {
         [run("a", Some("2024-01"), Some("2024-03"))]
     );
 }
+
+/// `a`, then `b` from May, and the End that stops `a` on 1 March.
+fn ended_before_b() -> [Said; 3] {
+    [
+        said("a").from("2024-01"),
+        said("b").from("2024-05"),
+        ended("2024-03-01"),
+    ]
+}
+
+#[test]
+fn a_repeat_looks_at_an_end_as_it_was_before_a_later_correction() {
+    // In belief the End hides everything from March on, because `b` is rejected.
+    // When `b` was repeated it lasted until May.
+    let after = [said("b"), corrects([2, 4], "c")];
+    assert_eq!(
+        reads(ended_before_b().into_iter().chain(after)),
+        [
+            run("a", Some("2024-01"), Some("2024-03-01")),
+            run("c", Some("2024-05"), None),
+        ]
+    );
+}
+
+#[test]
+fn an_end_lasts_in_belief_past_a_value_that_is_later_retracted() {
+    assert_eq!(
+        reads(ended_before_b().into_iter().chain([retracts([2])])),
+        [run("a", Some("2024-01"), Some("2024-03-01"))]
+    );
+}
+
+#[test]
+fn a_repeat_looks_at_an_end_with_every_rejection_made_before_the_repeat() {
+    // `b` was retracted after the End and before the repeat. So the End did not
+    // stop in May, and it hid the first `c`, which ranks below it.
+    let after = [
+        said("c")
+            .from("2024-05-10")
+            .reference("2024-06-02T12:00:00Z"),
+        retracts([2]),
+        said("c").reference("2024-07-01"),
+        // A rejection after the repeat changes nothing for it.
+        retracts([1]),
+    ];
+    assert_eq!(
+        reads(ended_before_b().into_iter().chain(after)),
+        [run("c", None, None)]
+    );
+}
