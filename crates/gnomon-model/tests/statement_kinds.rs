@@ -465,6 +465,39 @@ fn a_correction_to_a_coarser_end_takes_back_the_date_of_an_earlier_end() {
 }
 
 #[test]
+fn an_end_stored_after_a_correction_is_not_taken_back_even_below_it() {
+    reads(
+        &[
+            say("a").from(day(1, 10)),
+            correct([0], "b").until(month(3)).authority(1),
+            ended(day(3, 15)),
+        ],
+        &[
+            run("b", Some(day(1, 10)), Some(month(3))),
+            run("a", Some(month(3)), Some(day(3, 15))),
+        ],
+    );
+}
+
+#[test]
+fn a_rejected_correction_gives_its_start_as_an_end_and_its_end_as_a_start() {
+    // So `b` keeps its own months, and `a` takes the days.
+    reads(
+        &[
+            say("a").from(day(1, 10)),
+            correct([0], "c").from(day(3, 1)).until(day(4, 1)),
+            retract([1]),
+            say("b").from(month(3)).until(month(4)),
+        ],
+        &[
+            run("a", Some(day(1, 10)), Some(day(3, 1))),
+            run("b", Some(month(3)), Some(month(4))),
+            run("a", Some(day(4, 1)), None),
+        ],
+    );
+}
+
+#[test]
 fn a_reading_starts_at_the_end_up_to_which_a_correction_rejects() {
     // The Correction rejects the first `a` up to 15 March. The End there is
     // below the repeat, whose base leaves it out, so the base reads `a` again

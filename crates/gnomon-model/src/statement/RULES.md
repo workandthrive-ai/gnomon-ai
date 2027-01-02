@@ -328,8 +328,11 @@ finer date.
     side that goes with the call. A statement is rejected only by later ones, so this is worked out
     from the latest statement to the earliest.
   - Of the sides that go with the call, it names each one whose stated date starts where `old`
-    starts, other than of a Replacement. It also names the side moved of each statement behind the
-    reading at `at` whose date on that side, after step 4, starts there.
+    starts, other than of a Replacement. This is either side of a statement, and not only the side
+    moved: with `a` from January and `b` from March, moving the end of `a` to April moves the start
+    of `b`. It also names the side moved of each statement behind the reading at `at` whose date on
+    that side, after step 4, starts there. This one is named even when a Correction that does not go
+    with the call rejects it just inside that date, so that the move takes effect.
   - So a corrected statement moves with its Correction. If it did not, it would hold again where the
     moved Correction no longer rejects it.
   - `Nothing` if that names no side. This happens, for example, where a run ends only because a

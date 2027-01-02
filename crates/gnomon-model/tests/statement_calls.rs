@@ -440,6 +440,43 @@ fn move_date_skips_what_a_correction_that_stays_rejects() {
 }
 
 #[test]
+fn move_date_names_what_is_behind_the_reading_though_a_correction_that_stays_rejects_its_date() {
+    let said = [
+        say("a").from(day(1, 10)).until(day(3, 1)),
+        say("a").from(day(3, 1)),
+        correct([0, 1], "b").from(day(2, 1)).until(day(4, 1)),
+        say("a").from(day(3, 1)),
+    ];
+    // Were the second `a` left out, it would hold again from 1 April.
+    let asked = move_date(midnight(6, 1), From, day(3, 1), day(5, 1));
+    stores(&said, &asked, &[moved([(1, From), (3, From)], day(5, 1))]);
+    reads_after(
+        &said,
+        &asked,
+        &[
+            run("a", Some(day(1, 10)), Some(day(2, 1))),
+            run("b", Some(day(2, 1)), Some(day(4, 1))),
+            run("a", Some(day(5, 1)), None),
+        ],
+    );
+}
+
+#[test]
+fn moving_the_end_of_a_value_moves_the_start_of_the_next_one() {
+    let said = [say("a").from(month(1)), say("b").from(month(3))];
+    let asked = move_date(midnight(2, 1), To, month(3), month(4));
+    stores(&said, &asked, &[moved([(1, From)], month(4))]);
+    reads_after(
+        &said,
+        &asked,
+        &[
+            run("a", Some(month(1)), Some(month(4))),
+            run("b", Some(month(4)), None),
+        ],
+    );
+}
+
+#[test]
 fn move_date_moves_the_date_where_a_correction_stops_rejecting() {
     let said = [
         say("a").from(day(1, 10)),
@@ -477,6 +514,15 @@ fn move_date_is_refused_when_it_would_leave_no_time() {
     refuses(&said, &stop(day(4, 1)), Refusal::NoTime);
     let both = [moved([(0, To), (1, From)], day(3, 31))];
     stores(&said, &stop(day(3, 31)), &both);
+}
+
+#[test]
+fn move_date_is_refused_when_only_the_run_would_have_no_time() {
+    // `a` states no end, so it would have time. The End stops the run.
+    let said = [say("a").from(day(1, 10)), ended(day(3, 15))];
+    let start = |to| move_date(midnight(2, 1), From, day(1, 10), to);
+    refuses(&said, &start(day(3, 15)), Refusal::NoTime);
+    stores(&said, &start(day(3, 1)), &[moved([(0, From)], day(3, 1))]);
 }
 
 #[test]

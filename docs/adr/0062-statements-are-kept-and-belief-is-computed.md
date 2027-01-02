@@ -16,10 +16,10 @@ It will replace ADR-0007, ADR-0055 and ADR-0058, which describe the code on `mai
 | Correction | a value and the stated time | the statements it replaces |
 | Retraction | nothing else | the statements that were never true |
 | End of validity | a property and an instant | a Node or Edge |
-| Bound statement | a side and an instant | the statements whose date it moves |
+| Bound statement | an instant | the statements whose date it moves, and the side of each |
 | Replacement | that one Edge replaced another | the newer Edge |
 
-A caller names no statement ID. A Correction, a Retraction and a Bound statement name a Node or Edge, an instant and what the caller saw there. The Store picks the statements in effect and refuses the write when what the caller saw no longer holds. One kind of statement that is not in effect is picked too. A Bound statement also names a statement that is rejected on the date moved, if only Corrections whose date moves with it reject it there. Otherwise the value they corrected would hold again in the time the move leaves. It names nothing that a Retraction rejects there.
+A caller names no statement ID. A Correction, a Retraction and a Bound statement name a Node or Edge, an instant and what the caller saw there. The Store picks the statements in effect and refuses the write when what the caller saw no longer holds. One kind of statement that is not in effect is picked too. A Bound statement also names a statement that is rejected on the date moved, if only Corrections whose date moves with it reject it there. Otherwise the value they corrected would hold again in the time the move leaves. It names nothing that a Retraction rejects there. A statement of the value the caller saw, in effect at the instant the caller saw, is moved even where a Correction that stays rejects it on the date moved, so that the move takes effect. A move names the start of one statement and the end of another when both have the date, whichever side the caller named.
 
 ## Order
 
