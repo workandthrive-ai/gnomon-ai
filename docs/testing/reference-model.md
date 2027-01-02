@@ -24,28 +24,41 @@ to a merge rule changes `RULES.md` first, and then both sides, each written from
 - `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
   histories, with no database.
 
-Each case is the Contributions that calls could have stored about two Nodes, with repeated writes of
-one Episode, Episodes that waited to be processed, and Episodes retracted or erased. The test asks
-both sides for belief now and at every known-at where the answer can change, and compares all of it
-with `==`. It takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that
-number here too. Run a long search with `cargo test`, because nextest ends a test after 180 s:
+Each case is a list of calls about two Nodes: Contribute, Correct, Retract, MoveDate and End. Each
+call is made from what is believed when its turn comes, so the history holds only what calls can
+store. Some callers saw something other than what is believed, so each refusal is reached too.
+Episodes can write more than once, wait to be processed, and be retracted or erased between two
+calls. At each call the test asks both sides for belief now, and for what the call stores or why it
+is refused. At the end it asks both for belief at every known-at where the answer can change. All of
+it is compared with `==`. Edges, Aliases and Replacements are not drawn yet (#809, #810).
+
+The test takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that number
+here too. 0 fails, because it would compare nothing. Run a long search with `cargo test`, because
+nextest ends a test after 180 s:
 
 ```sh
 GNOMON_MODEL_CASES=100000 cargo test -p gnomon --lib merge::against_model
 ```
 
-A failure prints the shrunk history in stored order and what each side believes. Work out the right
-answer from `RULES.md` alone, and then fix the side that is wrong. If the text allows both answers,
-change the text first. Keep the history as a named test of the side that was wrong, in
-`crates/gnomon/src/merge/tests.rs` or `crates/gnomon-model/tests/statement_nodes.rs`, because
-proptest saves no failure to a file.
+A failure prints the shrunk history in stored order, the call if the sides differ on one, and what
+each side gives. Work out the right answer from `RULES.md` alone, and then fix the side that is
+wrong. If the text allows both answers, change the text first. Keep the history as a named test of
+the side that was wrong, because proptest saves no failure to a file:
 
-`the_generator_reaches_each_rule` fails when too few cases reach a rule. It changes the data that a
-rule reads, such as the mark on a date from the Reference time, and counts the cases where that
-changes what the model believes. A new kind of Statement in the generator gets a line there.
+| The history is about | The merge function, in `crates/gnomon/src/merge` | The model, in `crates/gnomon-model/tests` |
+|---|---|---|
+| belief from Contributions | `tests.rs` | `statement_nodes.rs` |
+| belief from a Correction, a Retraction, an End or a Bound statement | `tests/correction.rs`, `tests/retraction.rs`, `tests/end.rs` or `tests/bound.rs` | `statement_kinds.rs` |
+| what a call stores, or why it is refused | `tests/call.rs` | `statement_calls.rs` |
 
-The rarest fault tried is a model that lets a date that was itself narrowed narrow another. 40 runs
-of 5,000 cases, each on its own seed, all found it.
+`the_generator_reaches_each_rule_call_and_refusal` counts, on one fixed seed, the cases that reach
+each rule, and each call with each of its refusals. It fails when too few reach one. For most rules
+it changes the data that the rule reads, such as the mark on a date from the Reference time, and
+counts the cases where that changes what the model believes. A new kind of Statement or call in the
+generator gets a line there, and a line in `against_model/text.rs`, which prints a failing case.
+
+Calls in any order rarely reach some rules. `aimed` in `against_model/generator.rs` has a list of
+calls for each of those. A new rule that a small fault can break unseen gets a list there.
 
 The rest of this page is about the model of the core on `main`.
 
