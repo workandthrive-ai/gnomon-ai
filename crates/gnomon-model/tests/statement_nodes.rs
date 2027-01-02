@@ -9,9 +9,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use gnomon_model::statement::{
-    Body, EdgeId, EpisodeId, Instant, NodeId, Period, Place, Precision, Run,
-};
+use gnomon_model::statement::{EpisodeId, Instant, NodeId, Period, Place, Precision, Run};
 use gnomon_model::statement_model::belief;
 use support::*;
 
@@ -587,18 +585,4 @@ fn the_order_of_the_list_of_statements_changes_nothing() {
     let forwards = belief(&history, NODE, None);
     history.statements.reverse();
     assert_eq!(belief(&history, NODE, None), forwards);
-}
-
-#[test]
-#[should_panic(expected = "belief about an Edge is #810")]
-fn an_edge_is_not_covered_yet() {
-    belief(&history(&[]), Place::Edge(EdgeId(1)), None);
-}
-
-#[test]
-#[should_panic(expected = "an Alias is #810")]
-fn an_alias_is_not_covered_yet() {
-    let mut history = history(&[say("a")]);
-    history.statements[0].body = Body::Alias { name: "a".into() };
-    belief(&history, NODE, None);
 }

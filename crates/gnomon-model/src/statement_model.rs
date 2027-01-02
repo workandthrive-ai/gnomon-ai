@@ -5,35 +5,124 @@
 //!
 //! It is point-wise. [`reading`] picks a winner for one property at one
 //! instant, and everything else asks it: a run is found by asking on both sides
-//! of each instant that matters.
-//!
-//! So far it covers what is said of a Node, other than its Aliases. It panics on
-//! an Edge and on an Alias of the Node, so that no comparison passes on a belief
-//! that left one out.
+//! of each instant that matters. On an Edge it first asks whether the Edge holds
+//! there. Aliases have no Valid time, and `names` works them out by itself.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
+use std::rc::Rc;
 
 use crate::statement::{
-    Belief, Body, Call, Corrected, Date, Episode, History, Instant, NewStatement, Period, Place,
-    Property, PropertyName, Refusal, Run, Side, Statement, StatementId, Value,
+    Belief, Body, Call, Corrected, Date, EdgeId, Episode, History, Instant, NewStatement, Period,
+    Place, Property, PropertyName, Refusal, Run, Side, Statement, StatementId, Value,
 };
 
 /// What is believed about `place` at a known-at, or now when it is `None`.
-///
-/// # Panics
-///
-/// On what the model does not cover yet: an Edge, and an Alias that counts.
 pub fn belief(history: &History, place: Place, known_at: Option<Instant>) -> Belief {
     let mut belief = Belief::default();
-    for (property, account) in accounts(history, place, known_at) {
-        let runs = account.runs(&account.dated());
+    for (property, about) in abouts(history, place, known_at) {
+        let runs = about.runs();
         if !runs.is_empty() {
             belief.properties.insert(property.clone(), runs);
         }
     }
+    let names = names(history, place, known_at);
+    belief.aliases = names.values().map(|said| spelling(said)).collect();
     belief
+}
+
+/// An Alias statement that is not rejected.
+struct Named<'a> {
+    rank: Rank,
+    id: StatementId,
+    /// The name as it was said, without outer spaces.
+    name: &'a str,
+}
+
+/// "Aliases": the statements of each name that are not rejected, by what two
+/// spellings of one Alias have in common. None of the steps applies to them.
+fn names(
+    history: &History,
+    place: Place,
+    known_at: Option<Instant>,
+) -> BTreeMap<String, Vec<Named<'_>>> {
+    let mut names: BTreeMap<String, Vec<Named>> = BTreeMap::new();
+    for (statement, rank) in counted(history, place, known_at) {
+        let Body::Alias { name } = &statement.body else {
+            continue;
+        };
+        let id = statement.id;
+        let rejected = counted(history, place, known_at).any(|(r, above)| {
+            matches!(&r.body, Body::Retraction { targets } if targets.contains(&id)) && above > rank
+        });
+        if !rejected {
+            let name = name.trim();
+            let said = names.entry(same_name(name)).or_default();
+            said.push(Named { rank, id, name });
+        }
+    }
+    names
+}
+
+/// What is equal for two names that are the same Alias.
+fn same_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// How the highest-ranked of the statements of one name spells it.
+fn spelling(said: &[Named]) -> String {
+    let highest = said.iter().max_by_key(|named| named.rank);
+    highest.expect("a name that was said").name.into()
+}
+
+/// What is said of each property of `place`, with the dates that step 4 leaves.
+fn abouts(
+    history: &History,
+    place: Place,
+    known_at: Option<Instant>,
+) -> BTreeMap<&Property, Rc<About<'_>>> {
+    let mut accounts = accounts(history, place, known_at);
+    let mut abouts = BTreeMap::new();
+    if let Place::Edge(_) = place {
+        // An Edge that nothing was said to hold reads no property, so each of
+        // its properties has what is said of `Holds`, even when that is nothing.
+        let mut holds = accounts.remove(&Property::Holds).unwrap_or_default();
+        holds.newer = newer_edges(history, &holds, known_at);
+        for newer in holds.newer.values() {
+            holds.starts.extend(&newer.starts);
+        }
+        let holds = Rc::new(About::new(holds));
+        for account in accounts.values_mut() {
+            account.starts.extend(&holds.account.starts);
+            account.holds = Some(Rc::clone(&holds));
+        }
+        abouts.insert(&Property::Holds, holds);
+    }
+    for (property, account) in accounts {
+        abouts.insert(property, Rc::new(About::new(account)));
+    }
+    abouts
+}
+
+/// What is said of `Holds` of each Edge that replaced this one, with the dates
+/// that step 3 leaves. A Replacement asks for no later step, so two Edges can
+/// replace each other.
+fn newer_edges<'a>(
+    history: &'a History,
+    holds: &Account<'a>,
+    known_at: Option<Instant>,
+) -> BTreeMap<EdgeId, Account<'a>> {
+    let newer = holds.stated.iter().filter_map(|x| match x.says {
+        Says::Replaced(newer) => Some(newer),
+        _ => None,
+    });
+    newer
+        .map(|newer| {
+            let mut accounts = accounts(history, Place::Edge(newer), known_at);
+            (newer, accounts.remove(&Property::Holds).unwrap_or_default())
+        })
+        .collect()
 }
 
 /// What is said of each property of `place`, with the dates that step 3 leaves.
@@ -42,25 +131,10 @@ fn accounts(
     place: Place,
     known_at: Option<Instant>,
 ) -> BTreeMap<&Property, Account<'_>> {
-    if let Place::Edge(_) = place {
-        unimplemented!("belief about an Edge is #810");
-    }
     let mut accounts: BTreeMap<&Property, Account> = BTreeMap::new();
     let mut retractions = Vec::new();
     let mut bounds = Vec::new();
-    for statement in history.statements.iter().filter(|s| s.place == place) {
-        let Some(episode) = history.episodes.get(&statement.episode) else {
-            continue;
-        };
-        if !counts(statement, episode, known_at) {
-            continue;
-        }
-        let rank = Rank {
-            authority: episode.authority,
-            reference: episode.reference,
-            recorded: statement.recorded,
-            stored: (statement.number, statement.position),
-        };
+    for (statement, rank) in counted(history, place, known_at) {
         let (property, says, time) = match &statement.body {
             Body::Contribution {
                 property,
@@ -88,8 +162,9 @@ fn accounts(
                 });
                 continue;
             }
-            Body::Alias { .. } => unimplemented!("an Alias is #810"),
-            Body::Replacement { .. } => unimplemented!("a Replacement is #810"),
+            // `names` reads these.
+            Body::Alias { .. } => continue,
+            Body::Replacement { newer } => (&Property::Holds, Says::Replaced(*newer), (None, None)),
         };
         accounts.entry(property).or_default().stated.push(Stated {
             id: statement.id,
@@ -130,10 +205,6 @@ fn accounts(
 }
 
 /// What a call stores, over the History before it, or why it is refused.
-///
-/// # Panics
-///
-/// On what the model does not cover yet: an Edge, and an Alias.
 pub fn call(history: &History, call: &Call) -> Result<Vec<NewStatement>, Refusal> {
     let (place, episode) = match call {
         Call::Contribute { place, episode, .. }
@@ -141,14 +212,11 @@ pub fn call(history: &History, call: &Call) -> Result<Vec<NewStatement>, Refusal
         | Call::Retract { place, episode, .. }
         | Call::MoveDate { place, episode, .. }
         | Call::End { place, episode, .. } => (*place, episode),
-        Call::AddAlias { .. } | Call::RetractAlias { .. } => {
-            unimplemented!("a call about an Alias is #810")
+        Call::AddAlias { node, episode, .. } | Call::RetractAlias { node, episode, .. } => {
+            (Place::Node(*node), episode)
         }
-        Call::Replace { .. } => unimplemented!("a Replacement is #810"),
+        Call::Replace { older, episode, .. } => (Place::Edge(*older), episode),
     };
-    if let Place::Edge(_) = place {
-        unimplemented!("a call about an Edge is #810");
-    }
     if history
         .episodes
         .get(episode)
@@ -156,22 +224,28 @@ pub fn call(history: &History, call: &Call) -> Result<Vec<NewStatement>, Refusal
     {
         return Err(Refusal::EpisodeGone);
     }
-    let now = Now(accounts(history, place, None)
-        .into_iter()
-        .map(|(property, account)| (property, About::new(account)))
-        .collect());
+    let now = || Now::new(history, place);
     let bodies = match call {
         Call::Contribute {
             values, from, to, ..
-        } => contribute(values, *from, *to)?,
+        } => contribute(place, values, *from, *to)?,
+        Call::AddAlias { name, .. } if name.trim().is_empty() => return Err(Refusal::Nothing),
+        Call::AddAlias { name, .. } => vec![Body::Alias { name: name.clone() }],
         Call::Correct {
             at,
             values,
             from,
             to,
             ..
-        } => now.correct(*at, values, *from, *to)?,
-        Call::Retract { at, saw, .. } => vec![now.retract(*at, saw)?],
+        } => now().correct(*at, values, *from, *to)?,
+        Call::Retract { at, saw, .. } => vec![now().retract(*at, saw)?],
+        Call::RetractAlias { name, .. } => {
+            let mut names = names(history, place, None);
+            let said = names.remove(&same_name(name)).ok_or(Refusal::Changed)?;
+            vec![Body::Retraction {
+                targets: said.iter().map(|named| named.id).collect(),
+            }]
+        }
         Call::MoveDate {
             at,
             property,
@@ -179,10 +253,14 @@ pub fn call(history: &History, call: &Call) -> Result<Vec<NewStatement>, Refusal
             saw,
             to,
             ..
-        } => vec![now.move_date(*at, property, *side, *saw, *to)?],
-        Call::End { properties, at, .. } => now.end(properties, *at)?,
-        Call::AddAlias { .. } | Call::RetractAlias { .. } | Call::Replace { .. } => {
-            unreachable!("not covered above")
+        } => vec![now().move_date(*at, property, *side, *saw, *to)?],
+        Call::End { properties, at, .. } => now().end(properties, *at)?,
+        Call::Replace { older, newer, .. } => {
+            let newer_now = Now::new(history, Place::Edge(*newer));
+            if older == newer || !now().ever_holds() || !newer_now.ever_holds_from_a_date() {
+                return Err(Refusal::Nothing);
+            }
+            vec![Body::Replacement { newer: *newer }]
         }
     };
     Ok(bodies
@@ -192,6 +270,7 @@ pub fn call(history: &History, call: &Call) -> Result<Vec<NewStatement>, Refusal
 }
 
 fn contribute(
+    place: Place,
     values: &BTreeMap<PropertyName, Value>,
     from: Option<Date>,
     to: Option<Date>,
@@ -199,31 +278,67 @@ fn contribute(
     if !(Time { from, to }).has_time() {
         return Err(Refusal::NoTime);
     }
+    let held = holds(place).map(|property| (property, Value::held()));
+    let values: Vec<(Property, Value)> = values
+        .iter()
+        .map(|(name, value)| (Property::Named(name.clone()), value.clone()))
+        .chain(held)
+        .collect();
     if values.is_empty() {
         return Err(Refusal::Nothing);
     }
-    let contribution = |(name, value): (&PropertyName, &Value)| Body::Contribution {
-        property: Property::Named(name.clone()),
-        value: value.clone(),
+    let contribution = |(property, value)| Body::Contribution {
+        property,
+        value,
         from,
         to,
     };
-    Ok(values.iter().map(contribution).collect())
+    Ok(values.into_iter().map(contribution).collect())
+}
+
+/// [`Property::Holds`], which an Edge has and a Node does not.
+fn holds(place: Place) -> Option<Property> {
+    matches!(place, Place::Edge(_)).then_some(Property::Holds)
 }
 
 /// What is believed now about one place, which a call is worked out from.
-struct Now<'a>(BTreeMap<&'a Property, About<'a>>);
-
-/// One property in [`Now`].
-#[derive(Default)]
-struct About<'a> {
-    account: Account<'a>,
-    dated: Vec<Dated<'a>>,
+struct Now<'a> {
+    place: Place,
+    abouts: BTreeMap<&'a Property, Rc<About<'a>>>,
 }
 
-impl Now<'_> {
+/// All that is said of one property, after step 4.
+struct About<'a> {
+    account: Account<'a>,
+    all: Set<'a>,
+}
+
+impl<'a> Now<'a> {
+    fn new(history: &'a History, place: Place) -> Now<'a> {
+        let abouts = abouts(history, place, None);
+        Now { place, abouts }
+    }
+
     fn reading(&self, property: &Property, at: Instant) -> Option<&Value> {
-        self.0.get(property)?.reading(at)
+        self.abouts.get(property)?.reading(at)
+    }
+
+    /// Whether there is an instant at which the Edge holds.
+    fn ever_holds(&self) -> bool {
+        self.abouts
+            .get(&Property::Holds)
+            .is_some_and(|holds| !holds.runs().is_empty())
+    }
+
+    /// Whether the Edge holds at some instant, and some start of it is stated,
+    /// rejected or not.
+    fn ever_holds_from_a_date(&self) -> bool {
+        self.ever_holds()
+            && self.abouts[&Property::Holds]
+                .account
+                .stated
+                .iter()
+                .any(|x| x.value().is_some() && x.time.from.is_some())
     }
 
     /// "The statements behind a reading", of several properties at one instant.
@@ -233,7 +348,7 @@ impl Now<'_> {
         at: Instant,
     ) -> BTreeSet<StatementId> {
         properties
-            .filter_map(|property| self.0.get(property))
+            .filter_map(|property| self.abouts.get(property))
             .flat_map(|about| about.behind(at))
             .map(|x| x.stated.id)
             .collect()
@@ -259,18 +374,25 @@ impl Now<'_> {
         {
             return Err(Refusal::Changed);
         }
-        if values.values().all(|corrected| corrected.saw.is_none()) {
+        let holds = holds(self.place);
+        if let Some(holds) = &holds {
+            self.reading(holds, at).ok_or(Refusal::Changed)?;
+        } else if values.values().all(|corrected| corrected.saw.is_none()) {
             return Err(Refusal::Nothing);
         }
-        let replaces = self.behind(values.keys(), at);
-        let correction = |(property, corrected): (Property, &Corrected)| Body::Correction {
+        let replaces = self.behind(values.keys().chain(&holds), at);
+        let values = values
+            .into_iter()
+            .map(|(property, corrected)| (property, corrected.value.clone()))
+            .chain(holds.map(|holds| (holds, Value::held())));
+        let correction = |(property, value)| Body::Correction {
             property,
-            value: corrected.value.clone(),
+            value,
             from,
             to,
             replaces: replaces.clone(),
         };
-        Ok(values.into_iter().map(correction).collect())
+        Ok(values.map(correction).collect())
     }
 
     fn retract(&self, at: Instant, saw: &BTreeMap<Property, Value>) -> Result<Body, Refusal> {
@@ -315,9 +437,9 @@ impl Now<'_> {
         old: Period,
         to: Date,
     ) -> Result<Body, Refusal> {
-        let about = self.0.get(property).ok_or(Refusal::Changed)?;
+        let about = self.abouts.get(property).ok_or(Refusal::Changed)?;
         about.reading(at).ok_or(Refusal::Changed)?;
-        let run = about.account.run_around(&about.dated, at);
+        let run = about.account.run_around(&about.all, at);
         if run.on(side).map(|date| date.period) != Some(old) {
             return Err(Refusal::Changed);
         }
@@ -346,12 +468,17 @@ impl Now<'_> {
 
 impl<'a> About<'a> {
     fn new(account: Account<'a>) -> About<'a> {
-        let dated = account.dated();
-        About { account, dated }
+        let all = account.dated();
+        About { account, all }
+    }
+
+    /// "Belief" about the property.
+    fn runs(&self) -> Vec<Run> {
+        self.account.runs(&self.all)
     }
 
     fn reading(&self, at: Instant) -> Option<&'a Value> {
-        self.account.reading(&self.dated, at)
+        self.account.reading(&self.all, at)
     }
 
     /// "The statements behind a reading" at an instant.
@@ -359,8 +486,9 @@ impl<'a> About<'a> {
         let Some(value) = self.reading(at) else {
             return Vec::new();
         };
-        let run = self.account.run_around(&self.dated, at);
-        self.dated
+        let run = self.account.run_around(&self.all, at);
+        self.all
+            .own
             .iter()
             .filter(|x| {
                 x.stated.value() == Some(value)
@@ -377,7 +505,7 @@ impl<'a> About<'a> {
         // The sides that go with the call. A Statement is rejected only by later
         // ones, so the latest is first.
         let mut going: BTreeSet<(StatementId, Side)> = BTreeSet::new();
-        for x in self.dated.iter().rev() {
+        for x in self.all.own.iter().rev() {
             let Some(time) = x.time else { continue };
             for side in [Side::From, Side::To] {
                 let has_the_date = starts(x.stated.time.on(side)) || starts(time.on(side));
@@ -394,7 +522,7 @@ impl<'a> About<'a> {
         }
         let behind: BTreeSet<StatementId> = self.behind(at).iter().map(|x| x.stated.id).collect();
         let mut named = Vec::new();
-        for x in &self.dated {
+        for x in &self.all.own {
             for side in [Side::From, Side::To] {
                 let states_it =
                     going.contains(&(x.stated.id, side)) && starts(x.stated.time.on(side));
@@ -408,6 +536,26 @@ impl<'a> About<'a> {
         }
         named
     }
+}
+
+/// The Statements about `place` that count, in the order of the History, each
+/// with its rank.
+fn counted(
+    history: &History,
+    place: Place,
+    known_at: Option<Instant>,
+) -> impl Iterator<Item = (&Statement, Rank)> {
+    let statements = history.statements.iter().filter(move |s| s.place == place);
+    statements.filter_map(move |statement| {
+        let episode = history.episodes.get(&statement.episode)?;
+        let rank = Rank {
+            authority: episode.authority,
+            reference: episode.reference,
+            recorded: statement.recorded,
+            stored: (statement.number, statement.position),
+        };
+        counts(statement, episode, known_at).then_some((statement, rank))
+    })
 }
 
 /// "What counts", of a Statement whose Episode is in the History.
@@ -482,6 +630,9 @@ enum Says<'a> {
     Instead(&'a Value, &'a BTreeSet<StatementId>),
     /// It is an End. Its date is its `from`.
     Nothing,
+    /// It is a Replacement by this Edge, and gives nothing too. It states no
+    /// date.
+    Replaced(EdgeId),
 }
 
 /// A Statement of one property, with the dates of a step before step 4.
@@ -497,7 +648,7 @@ impl<'a> Stated<'a> {
     fn value(&self) -> Option<&'a Value> {
         match self.says {
             Says::Value(value) | Says::Instead(value, _) => Some(value),
-            Says::Nothing => None,
+            Says::Nothing | Says::Replaced(_) => None,
         }
     }
 
@@ -515,6 +666,16 @@ struct Dated<'a> {
     time: Option<Time>,
 }
 
+/// The Statements, with their dates, that a reading of one property is made
+/// from.
+#[derive(Clone, Default)]
+struct Set<'a> {
+    /// Those of the property.
+    own: Vec<Dated<'a>>,
+    /// Those of `Holds`, when this is another property of an Edge.
+    holds: Vec<Dated<'a>>,
+}
+
 #[derive(Clone, Copy)]
 struct Retraction<'a> {
     rank: Rank,
@@ -526,6 +687,16 @@ struct Bound<'a> {
     rank: Rank,
     targets: &'a BTreeSet<(StatementId, Side)>,
     at: Date,
+}
+
+impl<'a> Set<'a> {
+    fn only(&self, keep: impl Fn(&Dated<'a>) -> bool) -> Set<'a> {
+        let kept = |of: &[Dated<'a>]| of.iter().filter(|x| keep(x)).copied().collect();
+        Set {
+            own: kept(&self.own),
+            holds: kept(&self.holds),
+        }
+    }
 }
 
 /// "Step 2": the dates of `x` after the Bound statements that apply, which are
@@ -565,6 +736,11 @@ struct Account<'a> {
     retractions: Vec<Retraction<'a>>,
     /// "Instants that matter": where a date that any step can give starts.
     starts: BTreeSet<Instant>,
+    /// What is said of `Holds`, when this is another property of an Edge.
+    holds: Option<Rc<About<'a>>>,
+    /// What is said of `Holds` of each Edge that replaced this one, when this is
+    /// `Holds`.
+    newer: BTreeMap<EdgeId, Account<'a>>,
 }
 
 /// Whether `date` is inside `other`, as "Words used here" says.
@@ -688,7 +864,7 @@ impl<'a> Account<'a> {
         self.stated
             .iter()
             .filter(move |end| {
-                end.value().is_none()
+                matches!(end.says, Says::Nothing)
                     && end.rank.stored < c.rank.stored
                     && end.rank > x.stated.rank
                     && end.rank < c.rank
@@ -710,17 +886,29 @@ impl<'a> Account<'a> {
 
     /// "Step 4", one Statement at a time in stored order, each from those before
     /// it.
-    fn dated(&self) -> Vec<Dated<'a>> {
-        let mut dated: Vec<Dated> = Vec::new();
+    fn dated(&self) -> Set<'a> {
+        let mut dated = Set {
+            own: Vec::new(),
+            holds: self
+                .holds
+                .as_ref()
+                .map_or_else(Vec::new, |holds| holds.all.own.clone()),
+        };
         for x in &self.stated {
             // One that says nothing is in no base.
-            let base: Vec<Dated> = dated.iter().filter(|y| y.time.is_some()).copied().collect();
+            let base = dated.only(|y| y.stated.rank.stored < x.rank.stored && y.time.is_some());
             let time = match x.says {
                 Says::Value(value) => Some(self.filled(x, value, &base)),
-                Says::Instead(..) => cut(x, &base),
-                Says::Nothing => Some(self.ended(x, &base)),
+                Says::Instead(..) => cut(x, &base.own),
+                Says::Nothing => {
+                    let at = x.time.from.expect("an End has a date");
+                    Some(self.ended(at, &base))
+                }
+                Says::Replaced(newer) => self
+                    .replaced_at(&self.newer[&newer])
+                    .map(|at| self.ended(at, &base)),
             };
-            dated.push(Dated { stated: *x, time });
+            dated.own.push(Dated { stated: *x, time });
         }
         dated
     }
@@ -728,7 +916,7 @@ impl<'a> Account<'a> {
     /// The dates of a Contribution: its stated ones, and on each side it did not
     /// state the date around its anchor in `base`, when its value already held
     /// there.
-    fn filled(&self, x: &Stated<'a>, value: &Value, base: &[Dated<'a>]) -> Time {
+    fn filled(&self, x: &Stated<'a>, value: &Value, base: &Set<'a>) -> Time {
         let Time { from, to } = x.time;
         let mut anchor = x.rank.reference;
         if let Some(from) = from {
@@ -737,11 +925,8 @@ impl<'a> Account<'a> {
         if let Some(to) = to {
             anchor = anchor.min(to.period.start().just_before());
         }
-        let base: Vec<Dated> = base
-            .iter()
-            .filter(|y| y.stated.value().is_some() || y.stated.rank.authority >= x.rank.authority)
-            .copied()
-            .collect();
+        let base = base
+            .only(|y| y.stated.value().is_some() || y.stated.rank.authority >= x.rank.authority);
         if self.reading(&base, anchor) != Some(value) {
             return x.time;
         }
@@ -752,21 +937,59 @@ impl<'a> Account<'a> {
         }
     }
 
-    /// The dates of an End, which lasts until the reading of `base` would have
-    /// changed anyway.
-    fn ended(&self, x: &Stated<'a>, base: &[Dated<'a>]) -> Time {
-        let at = x.time.from.expect("an End has a date");
-        let run = self.run_around(base, at.period.start());
+    /// The dates of an End, or of a Replacement, from a date on. It lasts until
+    /// the reading of `base` would have changed anyway.
+    fn ended(&self, at: Date, base: &Set<'a>) -> Time {
         Time {
-            to: run.to,
-            ..x.time
+            from: Some(at),
+            to: self.run_around(base, at.period.start()).to,
         }
     }
 
+    /// The `from` of a Replacement of this Edge: the first start of the newer
+    /// one that is after this one was there. Without one it says nothing.
+    fn replaced_at(&self, newer: &Account) -> Option<Date> {
+        let anchor = self
+            .stated
+            .iter()
+            .filter(|x| matches!(x.says, Says::Value(_)))
+            .map(|x| {
+                x.time
+                    .from
+                    .map_or(x.rank.reference, |from| from.period.start())
+            })
+            .min()?;
+        newer
+            .stated
+            .iter()
+            .filter(|y| y.value().is_some())
+            .filter_map(|y| Some((y, y.time.from?)))
+            .filter(|(y, from)| {
+                // Step 4 is not worked out here, so its `to` is its stated one.
+                let y = Dated {
+                    stated: **y,
+                    time: Some(y.time),
+                };
+                from.period.start() > anchor && !newer.rejected(&y, from.period.start())
+            })
+            .map(|(_, from)| from)
+            .min_by_key(|from| (from.period.start(), Reverse(from.period.precision())))
+    }
+
     /// "Readings": what the property reads at one instant, from the Statements
-    /// in `set`.
-    fn reading(&self, set: &[Dated<'a>], at: Instant) -> Option<&'a Value> {
-        set.iter()
+    /// in `set`. On an Edge that is nothing where the Edge does not hold.
+    fn reading(&self, set: &Set<'a>, at: Instant) -> Option<&'a Value> {
+        if let Some(holds) = &self.holds {
+            holds.account.winner(&set.holds, at)?;
+        }
+        self.winner(&set.own, at)
+    }
+
+    /// The value of the highest-ranked of these Statements of the property that
+    /// holds at an instant.
+    fn winner(&self, statements: &[Dated<'a>], at: Instant) -> Option<&'a Value> {
+        statements
+            .iter()
             .filter(|x| x.time.is_some_and(|time| time.covers(at)) && !self.rejected(x, at))
             .max_by_key(|x| x.stated.rank)?
             .stated
@@ -775,7 +998,7 @@ impl<'a> Account<'a> {
 
     /// The time of the run around `at`: the longest unbroken stretch that reads
     /// the same as `at` does.
-    fn run_around(&self, set: &[Dated<'a>], at: Instant) -> Time {
+    fn run_around(&self, set: &Set<'a>, at: Instant) -> Time {
         let here = self.reading(set, at);
         let begins = self
             .starts
@@ -794,9 +1017,23 @@ impl<'a> Account<'a> {
 
     /// "The date where a reading changes", for the `side` of a run that meets
     /// the change at `t`.
-    fn date_of_change(&self, set: &[Dated<'a>], side: Side, t: Instant) -> Date {
+    fn date_of_change(&self, set: &Set<'a>, side: Side, t: Instant) -> Date {
+        let mut dates = self.dates_of_change(&set.own, t);
+        if let Some(holds) = &self.holds {
+            dates.extend(holds.account.dates_of_change(&set.holds, t));
+        }
+        dates
+            .into_iter()
+            .max_by_key(|(of, date)| (*of == side, date.period.precision()))
+            .expect("a reading changes only where a date of its property starts")
+            .1
+    }
+
+    /// The dates that start at `t`, of these Statements of the property and of
+    /// its Corrections, each with the side it counts as.
+    fn dates_of_change(&self, statements: &[Dated<'a>], t: Instant) -> Vec<(Side, Date)> {
         let mut dates: Vec<(Side, Date)> = Vec::new();
-        for x in set {
+        for x in statements {
             for side in [Side::From, Side::To] {
                 if let Some(date) = x.time.and_then(|time| time.on(side))
                     && !self.rejected(x, just_inside(side, date.period.start()))
@@ -813,25 +1050,21 @@ impl<'a> Account<'a> {
             }
         }
         // The same, where it goes on to the date of an End.
-        for x in set {
+        for x in statements {
             for c in self.stated.iter().filter(|c| c.replaces(&x.stated)) {
                 if c.rank > x.stated.rank && self.stops(c, x) == Some(t) {
                     dates.extend(self.finer_ends(c, x).map(|end| (Side::From, end)));
                 }
             }
         }
+        dates.retain(|(_, date)| date.period.start() == t);
         dates
-            .into_iter()
-            .filter(|(_, date)| date.period.start() == t)
-            .max_by_key(|(of, date)| (*of == side, date.period.precision()))
-            .expect("a reading changes only where a date of its property starts")
-            .1
     }
 
     /// "Belief": the runs that read a value, earliest first. It looks once
     /// before the first instant that matters and at each of them, so it finds
     /// every run.
-    fn runs(&self, all: &[Dated<'a>]) -> Vec<Run> {
+    fn runs(&self, all: &Set<'a>) -> Vec<Run> {
         let before = self
             .starts
             .first()

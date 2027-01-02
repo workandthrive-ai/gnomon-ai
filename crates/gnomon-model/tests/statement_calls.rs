@@ -1,4 +1,4 @@
-//! What each call about a Node stores or refuses, as the reference model of the
+//! What each call stores or refuses, as the reference model of the
 //! new Store core computes it (ADR-0066). Each expected Statement and refusal is
 //! worked out by hand from "What a call stores" in `src/statement/RULES.md`.
 //! Dates are in 2024.
@@ -7,12 +7,10 @@
 
 mod support;
 
-use std::collections::BTreeMap;
-
 use gnomon_model::statement::Side::{From, To};
 use gnomon_model::statement::{
     Call, Corrected, Date, EdgeId, Episode, EpisodeId, History, Instant, NewStatement, NodeId,
-    Period, Place, PropertyName, Refusal, Run, Side, Statement, StatementId, Value,
+    Period, Place, Property, PropertyName, Refusal, Run, Side, Statement, StatementId, Value,
 };
 use gnomon_model::statement_model::call;
 use support::*;
@@ -104,12 +102,63 @@ fn end<const N: usize>(properties: [&str; N], at: Period) -> Call {
     }
 }
 
+/// The same call about another place.
+fn on(asked_of: Place, mut asked: Call) -> Call {
+    match &mut asked {
+        Call::Contribute { place, .. }
+        | Call::Correct { place, .. }
+        | Call::Retract { place, .. }
+        | Call::MoveDate { place, .. }
+        | Call::End { place, .. } => *place = asked_of,
+        other => panic!("{other:?} has no place"),
+    }
+    asked
+}
+
+/// The same call about whether the Edge holds, which the caller names `p`.
+fn of_holds(mut asked: Call) -> Call {
+    match &mut asked {
+        Call::Retract { saw, .. } => *saw = [(Property::Holds, Value::held())].into(),
+        Call::MoveDate { property, .. } => *property = Property::Holds,
+        Call::End { properties, .. } => {
+            properties.remove(&named("p"));
+            properties.insert(Property::Holds);
+        }
+        other => panic!("{other:?} names no property"),
+    }
+    asked
+}
+
+fn replace(older: u128, newer: u128) -> Call {
+    Call::Replace {
+        older: EdgeId(older),
+        newer: EdgeId(newer),
+        episode: ASKING,
+    }
+}
+
+fn add_alias(name: &str) -> Call {
+    Call::AddAlias {
+        node: NodeId(1),
+        episode: ASKING,
+        name: name.into(),
+    }
+}
+
+fn retract_alias(name: &str) -> Call {
+    Call::RetractAlias {
+        node: NodeId(1),
+        episode: ASKING,
+        name: name.into(),
+    }
+}
+
 #[track_caller]
 fn stores(said: &[Said], asked: &Call, expected: &[Said]) {
     let expected = expected
         .iter()
         .map(|said| NewStatement {
-            place: NODE,
+            place: said.place(),
             body: said.body(),
         })
         .collect();
@@ -155,6 +204,9 @@ fn a_call_is_first_refused_when_its_episode_is_gone() {
         retraction(midnight(5, 1), []),
         move_date(midnight(5, 1), From, day(3, 1), day(4, 1)),
         end([], day(5, 1)),
+        replace(1, 1),
+        add_alias(""),
+        retract_alias("Ada"),
     ] {
         assert_eq!(call(&history, &asked), Err(Refusal::EpisodeGone));
     }
@@ -549,26 +601,200 @@ fn a_date_can_change_its_precision_alone() {
     reads_after(&said, &asked, &[run("a", Some(day(3, 1)), Some(day(6, 1)))]);
 }
 
-#[test]
-#[should_panic(expected = "a call about an Edge is #810")]
-fn a_call_about_an_edge_is_not_covered_yet() {
-    let asked = Call::Contribute {
-        place: Place::Edge(EdgeId(1)),
-        episode: ASKING,
-        values: BTreeMap::new(),
-        from: None,
-        to: None,
-    };
-    drop(call(&before(&[]), &asked));
+/// The Edge from 10 January, with `a` of its `p` from 1 February.
+fn edge() -> [Said; 2] {
+    [
+        holds(OLDER).from(day(1, 10)),
+        say("a").on(OLDER).from(day(2, 1)),
+    ]
 }
 
 #[test]
-#[should_panic(expected = "a call about an Alias is #810")]
-fn a_call_about_an_alias_is_not_covered_yet() {
-    let asked = Call::AddAlias {
-        node: NodeId(1),
-        episode: ASKING,
-        name: "a".into(),
+fn contribute_says_last_that_an_edge_holds() {
+    let (from, to) = (stated(month(3)), stated(day(6, 1)));
+    let over = |said: Said| said.on(OLDER).from(month(3)).until(day(6, 1));
+    let asked = on(OLDER, contribute([("q", "b"), ("p", "a")], from, to));
+    let held = over(holds(OLDER));
+    let expected = [over(say("a")), over(say("b").of("q")), held.clone()];
+    stores(&[], &asked, &expected);
+    stores(&[], &on(OLDER, contribute([], from, to)), &[held]);
+    let backwards = on(OLDER, contribute([], to, from));
+    refuses(&[], &backwards, Refusal::NoTime);
+}
+
+#[test]
+fn a_correction_of_an_edge_corrects_when_it_held_too() {
+    let to = |value| correct([0, 1], value).on(OLDER).from(month(3));
+    let at = midnight(5, 1);
+    let march = stated(month(3));
+    let asked = on(OLDER, correction(at, [("p", Some("a"), "x")], march, None));
+    stores(&edge(), &asked, &[to("x"), to("true").of_holds()]);
+    // With no values, or none seen, it names what is behind `Holds` alone.
+    let held = correct([0], "true").on(OLDER).of_holds();
+    let asked = on(OLDER, correction(at, [], None, None));
+    stores(&edge(), &asked, std::slice::from_ref(&held));
+    let asked = on(OLDER, correction(at, [("q", None, "x")], None, None));
+    let q = correct([0], "x").on(OLDER).of("q");
+    stores(&edge(), &asked, &[q, held]);
+}
+
+#[test]
+fn correct_is_refused_where_the_edge_does_not_hold() {
+    let asked = |at, values, from| on(OLDER, correction(at, values, from, stated(month(3))));
+    let before = midnight(1, 9);
+    refuses(
+        &edge(),
+        &on(OLDER, correction(before, [], None, None)),
+        Refusal::Changed,
+    );
+    let none = [("p", None, "x")];
+    refuses(&edge(), &asked(before, none, None), Refusal::Changed);
+    refuses(
+        &edge(),
+        &asked(before, none, stated(month(4))),
+        Refusal::NoTime,
+    );
+    let wrong = [("p", Some("b"), "x")];
+    let refused = asked(midnight(5, 1), wrong, None);
+    refuses(&edge(), &refused, Refusal::Changed);
+}
+
+#[test]
+fn retract_names_that_an_edge_held_only_when_the_caller_does() {
+    let at = midnight(5, 1);
+    let asked = on(OLDER, retraction(at, [("p", "a")]));
+    stores(&edge(), &asked, &[retract([1]).on(OLDER)]);
+    let asked = on(OLDER, of_holds(retraction(at, [])));
+    stores(&edge(), &asked, &[retract([0]).on(OLDER)]);
+    let before = on(OLDER, of_holds(retraction(midnight(1, 9), [])));
+    refuses(&edge(), &before, Refusal::Changed);
+}
+
+#[test]
+fn nothing_is_behind_a_property_where_its_edge_does_not_hold() {
+    let [held, a] = edge();
+    let said = [held.until(day(4, 1)), a];
+    let gone = on(OLDER, retraction(midnight(5, 1), [("p", "a")]));
+    refuses(&said, &gone, Refusal::Changed);
+    // A value that is there only outside the run is not behind it.
+    let said = [
+        holds(OLDER).from(day(1, 10)).until(day(3, 1)),
+        holds(OLDER).from(day(5, 1)),
+        say("a").on(OLDER).until(day(4, 1)),
+        say("a").on(OLDER).from(day(4, 1)),
+    ];
+    let asked = on(OLDER, retraction(midnight(2, 1), [("p", "a")]));
+    stores(&said, &asked, &[retract([2]).on(OLDER)]);
+}
+
+#[test]
+fn an_edge_ends_as_a_property_does_and_last() {
+    let may = day(5, 1);
+    let held = ended(may).on(OLDER).of_holds();
+    let asked = on(OLDER, of_holds(end(["p"], may)));
+    stores(&edge(), &asked, std::slice::from_ref(&held));
+    let mut both = on(OLDER, end(["p"], may));
+    if let Call::End { properties, .. } = &mut both {
+        properties.insert(Property::Holds);
+    }
+    stores(&edge(), &both, &[ended(may).on(OLDER), held]);
+    // It does not hold just before, or not there any more.
+    let asked = on(OLDER, of_holds(end([], day(1, 10))));
+    refuses(&edge(), &asked, Refusal::Nothing);
+    let [held, a] = edge();
+    let asked = on(OLDER, end(["p"], may));
+    refuses(&[held.until(may), a], &asked, Refusal::Nothing);
+}
+
+#[test]
+fn a_move_names_only_statements_of_the_property_it_is_about() {
+    let (at, april) = (midnight(5, 1), day(4, 1));
+    let asked = on(OLDER, of_holds(move_date(at, From, day(1, 10), april)));
+    stores(&edge(), &asked, &[moved([(0, From)], april).on(OLDER)]);
+    // `a` starts where the Edge does, and states no start of its own.
+    let said = [holds(OLDER).from(day(1, 10)), say("a").on(OLDER)];
+    let asked = on(OLDER, move_date(at, From, day(1, 10), april));
+    refuses(&said, &asked, Refusal::Nothing);
+}
+
+#[test]
+fn a_move_never_names_a_replacement() {
+    let said = |until: Option<Period>| {
+        let older = holds(OLDER).from(day(1, 2));
+        [
+            until.map_or(older.clone(), |end| older.until(end)),
+            holds(NEWER).from(day(3, 14)),
+            replaced(),
+        ]
     };
-    drop(call(&before(&[]), &asked));
+    let to = day(4, 1);
+    let asked = move_date(midnight(2, 1), To, day(3, 14), to);
+    let asked = on(OLDER, of_holds(asked));
+    refuses(&said(None), &asked, Refusal::Nothing);
+    let expected = [moved([(0, To)], to).on(OLDER)];
+    stores(&said(Some(day(3, 14))), &asked, &expected);
+}
+
+#[test]
+fn replace_is_stored_about_the_older_edge() {
+    let older = holds(OLDER);
+    let newer = holds(NEWER).from(day(3, 14));
+    stores(
+        &[older.clone(), newer.clone()],
+        &replace(1, 2),
+        &[replaced()],
+    );
+    // It can change no reading: the newer one began first, or its one stated
+    // start is rejected.
+    let after = holds(OLDER).from(day(5, 1));
+    stores(&[after, newer.clone()], &replace(1, 2), &[replaced()]);
+    let rejected = [older, newer, holds(NEWER), retract([1]).on(NEWER)];
+    stores(&rejected, &replace(1, 2), &[replaced()]);
+}
+
+#[test]
+fn replace_is_refused_when_there_is_nothing_to_replace() {
+    let older = holds(OLDER).from(day(1, 2));
+    let newer = holds(NEWER).from(day(3, 14));
+    let refused = |said: &[Said], asked| refuses(said, &asked, Refusal::Nothing);
+    refused(std::slice::from_ref(&older), replace(1, 1));
+    refused(std::slice::from_ref(&older), replace(1, 2));
+    refused(std::slice::from_ref(&newer), replace(1, 2));
+    // The newer one holds, and no start of it is stated. The start of one of
+    // its properties is no start of the Edge.
+    let p = say("a").on(NEWER).from(day(3, 14));
+    refused(&[older.clone(), holds(NEWER), p], replace(1, 2));
+    // Nor is the date of an End.
+    let ended = ended(day(5, 1)).on(NEWER).of_holds();
+    refused(&[older.clone(), holds(NEWER), ended], replace(1, 2));
+    // One of them was never true.
+    let never = |edge| retract([if edge == OLDER { 0 } else { 1 }]).on(edge);
+    for edge in [OLDER, NEWER] {
+        refused(&[older.clone(), newer.clone(), never(edge)], replace(1, 2));
+    }
+}
+
+#[test]
+fn an_alias_is_stored_as_it_was_said() {
+    stores(&[], &add_alias(" Ada "), &[alias(" Ada ")]);
+    stores(&[alias("Ada")], &add_alias("ada"), &[alias("ada")]);
+    for empty in ["", " \n"] {
+        refuses(&[], &add_alias(empty), Refusal::Nothing);
+    }
+}
+
+#[test]
+fn retract_alias_names_every_statement_of_the_name_that_is_not_rejected() {
+    let said = [
+        alias("Ada"),
+        retract([0]),
+        alias("ada "),
+        alias("Bea"),
+        alias("ADA").authority(1),
+        say("Ada").of("name"),
+    ];
+    stores(&said, &retract_alias(" aDa"), &[retract([2, 4])]);
+    refuses(&said, &retract_alias("Cy"), Refusal::Changed);
+    refuses(&said[..2], &retract_alias("Ada"), Refusal::Changed);
+    refuses(&[], &retract_alias(""), Refusal::Changed);
 }

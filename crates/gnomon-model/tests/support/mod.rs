@@ -1,16 +1,21 @@
-//! Histories about one Node for the tests of the new Store core's reference
-//! model (ADR-0066), written as what each Episode says. Dates are in 2024.
+//! Histories for the tests of the new Store core's reference model (ADR-0066),
+//! written as what each Episode says. They are about [`NODE`] unless a Statement
+//! says otherwise. Dates are in 2024.
 #![allow(dead_code)] // Each test binary uses a different part.
 
 use std::collections::BTreeMap;
 
 use gnomon_model::statement::{
-    Body, Date, Episode, EpisodeId, History, Instant, NodeId, Period, Place, Precision, Property,
-    PropertyName, Run, Side, Statement, StatementId, Value,
+    Body, Date, EdgeId, Episode, EpisodeId, History, Instant, NodeId, Period, Place, Precision,
+    Property, PropertyName, Run, Side, Statement, StatementId, Value,
 };
 use gnomon_model::statement_model::belief;
 
 pub const NODE: Place = Place::Node(NodeId(1));
+
+/// An Edge, and the one that replaces it where a test has a Replacement.
+pub const OLDER: Place = Place::Edge(EdgeId(1));
+pub const NEWER: Place = Place::Edge(EdgeId(2));
 
 /// The first instant of a day of 2024.
 pub fn midnight(month: i8, day: i8) -> Instant {
@@ -40,13 +45,16 @@ enum Kind {
     Retraction(Vec<u128>),
     End,
     Bound(Vec<(u128, Side)>),
+    Replacement,
+    Alias,
 }
 
 /// One Statement, and the Episode of its own that it comes from.
 #[derive(Clone)]
 pub struct Said {
     kind: Kind,
-    property: &'static str,
+    place: Place,
+    property: Property,
     value: &'static str,
     from: Option<Date>,
     to: Option<Date>,
@@ -60,7 +68,8 @@ pub struct Said {
 pub fn say(value: &'static str) -> Said {
     Said {
         kind: Kind::Contribution,
-        property: "p",
+        place: NODE,
+        property: named("p"),
         value,
         from: None,
         to: None,
@@ -68,6 +77,30 @@ pub fn say(value: &'static str) -> Said {
         authority: 0,
         recorded: None,
         retracted: None,
+    }
+}
+
+/// That an Edge holds, with no dates and Authority 0.
+pub fn holds(edge: Place) -> Said {
+    Said {
+        property: Property::Holds,
+        ..say("true").on(edge)
+    }
+}
+
+/// That [`NEWER`] replaced [`OLDER`].
+pub fn replaced() -> Said {
+    Said {
+        kind: Kind::Replacement,
+        ..say("").on(OLDER)
+    }
+}
+
+/// That the Node is known by `name`.
+pub fn alias(name: &'static str) -> Said {
+    Said {
+        kind: Kind::Alias,
+        ..say(name)
     }
 }
 
@@ -111,7 +144,7 @@ pub fn stated(period: Period) -> Option<Date> {
 
 impl Said {
     pub fn body(&self) -> Body {
-        let property = named(self.property);
+        let property = self.property.clone();
         let value = Value(self.value.into());
         let (from, to) = (self.from, self.to);
         let ids = |places: &[u128]| places.iter().copied().map(StatementId).collect();
@@ -143,10 +176,30 @@ impl Said {
                     .collect(),
                 at: from.expect("a Bound statement has a date"),
             },
+            Kind::Replacement => Body::Replacement { newer: EdgeId(2) },
+            Kind::Alias => Body::Alias {
+                name: self.value.into(),
+            },
         }
     }
     pub fn of(self, property: &'static str) -> Said {
-        Said { property, ..self }
+        Said {
+            property: named(property),
+            ..self
+        }
+    }
+    /// It is about whether the Edge holds.
+    pub fn of_holds(self) -> Said {
+        Said {
+            property: Property::Holds,
+            ..self
+        }
+    }
+    pub fn on(self, place: Place) -> Said {
+        Said { place, ..self }
+    }
+    pub fn place(&self) -> Place {
+        self.place
     }
     pub fn from(self, period: Period) -> Said {
         Said {
@@ -213,7 +266,7 @@ pub fn history(said: &[Said]) -> History {
         );
         history.statements.push(Statement {
             id: StatementId(i as u128),
-            place: NODE,
+            place: said.place,
             episode,
             recorded: said.recorded.unwrap_or(reference),
             number: i as u64,
@@ -251,6 +304,36 @@ pub fn reads_at(history: &History, known_at: Option<Instant>, runs: &[Run]) {
     } else {
         BTreeMap::from([(named("p"), runs.to_vec())])
     };
+    assert_eq!(belief.properties, expected);
+    assert!(belief.aliases.is_empty());
+}
+
+/// Asserts all of the belief held now about an Edge: when it holds, and what its
+/// `p` reads.
+#[track_caller]
+pub fn edge_reads(said: &[Said], edge: Place, holds: &[Dates], p: &[Run]) {
+    edge_reads_at(&history(said), edge, None, holds, p);
+}
+
+/// The start and the end of a run.
+pub type Dates = (Option<Period>, Option<Period>);
+
+/// As [`edge_reads`], at a known-at.
+#[track_caller]
+pub fn edge_reads_at(
+    history: &History,
+    edge: Place,
+    known_at: Option<Instant>,
+    holds: &[Dates],
+    p: &[Run],
+) {
+    let holds: Vec<Run> = holds
+        .iter()
+        .map(|&(from, to)| run("true", from, to))
+        .collect();
+    let mut expected = BTreeMap::from([(Property::Holds, holds), (named("p"), p.to_vec())]);
+    expected.retain(|_, runs| !runs.is_empty());
+    let belief = belief(history, edge, known_at);
     assert_eq!(belief.properties, expected);
     assert!(belief.aliases.is_empty());
 }

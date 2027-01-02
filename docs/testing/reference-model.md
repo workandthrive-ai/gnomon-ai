@@ -13,14 +13,16 @@ function are beside them in `mod.rs`, which says where each side lives and how i
 to a merge rule changes `RULES.md` first, and then both sides, each written from that text.
 
 - `crates/gnomon-model/src/statement_model.rs` is the model, behind the feature `model`, which is on
-  by default. `belief` computes what is believed about a Node, and `call` what a call about one
-  stores, or why it is refused. So far they cover every kind of Statement about a Node except an
-  Alias. They panic on an Alias and on an Edge, and `call` on a Replacement.
-- Three test files of `crates/gnomon-model/tests` check it on cases worked out by hand from
+  by default. `belief` computes what is believed about a Node or an Edge, and `call` what a call
+  stores, or why it is refused. They cover every kind of Statement and every call.
+- Five test files of `crates/gnomon-model/tests` check it on cases worked out by hand from
   `RULES.md`. `statement_nodes.rs` has belief from Contributions, `statement_kinds.rs` belief from
-  Corrections, Retractions, Ends of validity and Bound statements, and `statement_calls.rs` the
+  Corrections, Retractions, Ends of validity and Bound statements, `statement_edges.rs` belief about
+  an Edge and from a Replacement, `statement_aliases.rs` the Aliases, and `statement_calls.rs` the
   calls. They write a history with the helpers in `support/mod.rs`. The command under "Running the
   model's tests" runs them too.
+- `statement_properties.rs`, beside them, holds the property tests, which "The promises of the new
+  model" describes.
 - `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
   histories, with no database.
 
@@ -31,7 +33,7 @@ so each refusal is reached too. Episodes can write more than once, wait to be pr
 retracted or erased between two calls. At each call the test asks both sides for belief now, and for
 what the call stores or why it is refused. At the end it asks both for belief at every known-at where
 the answer can change. All of it is compared with `==`. Edges, Aliases and Replacements are not drawn
-yet (#809, #810).
+yet (#763).
 
 The test takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that number
 here too. 0 fails, because it would compare nothing. Run a long search with `cargo test`, because
@@ -52,6 +54,8 @@ the side that was wrong, because proptest saves no failure to a file:
 | belief from a Correction, a Retraction, an End or a Bound statement | `tests/correction.rs`, `tests/retraction.rs`, `tests/end.rs` or `tests/bound.rs` | `statement_kinds.rs` |
 | what a call stores, or why it is refused | `tests/call.rs` | `statement_calls.rs` |
 
+For the kinds not drawn yet, the model's file is `statement_edges.rs` or `statement_aliases.rs`.
+
 `the_generator_reaches_each_rule_call_and_refusal` counts, on one fixed seed, the cases that reach
 each rule, and each call with each of its refusals. It fails when fewer than 100 reach one, or 20 for
 those listed in `RARE`. A rule goes in that list only once a small fault in it was seen to fail the
@@ -63,6 +67,35 @@ prints a failing case.
 
 Calls in any order rarely reach some rules. `aimed` in `against_model/generator.rs` has a list of
 calls for each of those. A new rule that a small fault can break unseen gets a list there.
+
+### The promises of the new model
+
+`statement_properties.rs` states three of the four promises of ADR-0066 about the model alone. Each
+compares belief about every Node and Edge of a case, at each known-at where an answer can change,
+the instant before it, and now. The doc comment on each function is its exact statement.
+
+- `retract_episode_reads_as_erase_episode_from_then_on`. From an Episode Retraction on, belief is
+  what an Erasure of the Episode leaves, whatever was written after the Retraction. Before it, a
+  Retraction changes no read and an Erasure can.
+- `erasures_give_the_same_reads_in_any_order`, of Episodes, Nodes and Edges.
+- `a_new_write_never_changes_an_earlier_known_at_read`. Earlier means before the write's Recorded
+  time, which is when its Episode arrived if that was still waiting to be processed.
+
+The fourth, that the history read agrees with a read at each known-at, has no test yet, because
+`RULES.md` and `mod.rs` define no history read (#810).
+
+A case is up to 19 writes about three Edges and two Nodes, by up to five Episodes. Each write is a
+call that the model accepts on what is believed then, or an Episode Retraction. What an Erasure
+leaves is written in the test, from #757. Each property takes 5,000 cases, and `GNOMON_MODEL_CASES`
+sets that number:
+
+```sh
+GNOMON_MODEL_CASES=100000 cargo test -p gnomon-model --test statement_properties
+```
+
+`the_generator_reaches_what_the_properties_are_about` counts, on one fixed seed, the cases where each
+kind of Statement, an Episode Retraction and an Erasure change belief. It fails when fewer than 100
+of 2,000 reach one.
 
 The rest of this page is about the model of the core on `main`.
 
