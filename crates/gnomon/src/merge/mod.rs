@@ -5,10 +5,15 @@
 //! uses. The reference model follows the same text and checks this function, so
 //! neither is written from the other (ADR-0066).
 //!
-//! It covers the Contributions of a Node so far. Any other Statement is left
-//! out as if it were not stored, an Edge's properties are read without asking
-//! whether it holds, and no Alias is read.
+//! It has two entry points: [`belief`], and [`call::new_statements`], which
+//! gives what a call stores.
+//!
+//! It covers a Node's properties so far (#809). An Edge's properties are read
+//! without asking whether it holds, a Replacement is left out as if it were not
+//! stored, and no Alias is read. A call about an Edge or an Alias panics.
 
+pub(crate) mod call;
+mod property;
 mod timeline;
 
 #[cfg(test)]
@@ -16,14 +21,14 @@ mod against_model;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gnomon_model::statement::{
-    Belief, Body, Date, Episode, History, Instant, Period, Place, Property, Run, Side, Statement,
-    Value,
+    Belief, Body, Date, Episode, History, Instant, Place, Property, Side, Statement, StatementId,
 };
 
-use timeline::{Time, Timeline};
+use property::{Dates, Reading, Said, Says};
 
 /// The version of the merge that a saved belief records, so that an upgrade can
 /// take over at one instant (ADR-0062). A change to what any stored Statements
@@ -36,26 +41,132 @@ pub(crate) const MERGE_VERSION: i32 = 1;
 
 /// What is believed about `place` as of `known_at`, or now when it is `None`.
 pub(crate) fn belief(history: &History, place: Place, known_at: Option<Instant>) -> Belief {
-    let mut properties: BTreeMap<&Property, Vec<Contribution>> = BTreeMap::new();
-    for statement in &history.statements {
-        let Some(episode) = history.episodes.get(&statement.episode) else {
-            continue;
-        };
-        if statement.place != place || !counts(statement, episode, known_at) {
-            continue;
-        }
-        if let Some((property, contribution)) = Contribution::of(statement, episode) {
-            properties.entry(property).or_default().push(contribution);
-        }
-    }
-    let properties = properties
-        .into_iter()
-        .map(|(property, contributions)| (property.clone(), runs(contributions)))
+    let about = About::of(history, place, known_at);
+    let properties = about
+        .properties
+        .keys()
+        .map(|property| ((*property).clone(), about.reading(property).runs()))
         .filter(|(_, runs)| !runs.is_empty())
         .collect();
     Belief {
         properties,
         ..Belief::default()
+    }
+}
+
+/// The statements that count about one place, by what they do there.
+#[derive(Default)]
+struct About<'a> {
+    /// The statements of each property, in any order.
+    properties: BTreeMap<&'a Property, Vec<Said<'a>>>,
+    retractions: Vec<Retraction<'a>>,
+    /// The Bound statements that apply, highest rank first.
+    bounds: Vec<Bound<'a>>,
+}
+
+struct Retraction<'a> {
+    rank: Rank,
+    targets: &'a BTreeSet<StatementId>,
+}
+
+struct Bound<'a> {
+    rank: Rank,
+    targets: &'a BTreeSet<(StatementId, Side)>,
+    at: Date,
+}
+
+impl<'a> About<'a> {
+    fn of(history: &'a History, place: Place, known_at: Option<Instant>) -> Self {
+        let mut about = About::default();
+        for statement in &history.statements {
+            let Some(episode) = history.episodes.get(&statement.episode) else {
+                continue;
+            };
+            if statement.place == place && counts(statement, episode, known_at) {
+                about.add(statement, Rank::of(statement, episode));
+            }
+        }
+        about.keep_bounds_that_apply();
+        about
+    }
+
+    /// A Bound statement applies only if none of the statements it names has a
+    /// higher Authority than its own ("Step 2").
+    fn keep_bounds_that_apply(&mut self) {
+        let authorities: BTreeMap<StatementId, i32> = (self.properties.values().flatten())
+            .map(|said| (said.id, said.rank.authority))
+            .collect();
+        self.bounds.retain(|bound| {
+            (bound.targets.iter())
+                .filter_map(|(id, _)| authorities.get(id))
+                .all(|authority| *authority <= bound.rank.authority)
+        });
+        self.bounds.sort_by_key(|bound| Reverse(bound.rank));
+    }
+
+    fn add(&mut self, statement: &'a Statement, rank: Rank) {
+        let (property, says, held) = match &statement.body {
+            Body::Contribution {
+                property,
+                value,
+                from,
+                to,
+            } => (
+                property,
+                Says::Contribution(value),
+                Dates {
+                    from: *from,
+                    to: *to,
+                },
+            ),
+            Body::Correction {
+                property,
+                value,
+                from,
+                to,
+                replaces,
+            } => (
+                property,
+                Says::Correction(value, replaces),
+                Dates {
+                    from: *from,
+                    to: *to,
+                },
+            ),
+            Body::Retraction { targets } => {
+                self.retractions.push(Retraction { rank, targets });
+                return;
+            }
+            Body::End { property, at } => (
+                property,
+                Says::End,
+                Dates {
+                    from: Some(*at),
+                    to: None,
+                },
+            ),
+            Body::Bound { targets, at } => {
+                self.bounds.push(Bound {
+                    rank,
+                    targets,
+                    at: *at,
+                });
+                return;
+            }
+            Body::Alias { .. } | Body::Replacement { .. } => return,
+        };
+        self.properties.entry(property).or_default().push(Said {
+            id: statement.id,
+            rank,
+            says,
+            held,
+        });
+    }
+
+    /// What one property reads. One that nothing was said of reads nothing.
+    fn reading(&self, property: &Property) -> Reading<'a> {
+        let said = self.properties.get(property).cloned().unwrap_or_default();
+        Reading::new(said, self)
     }
 }
 
@@ -67,14 +178,6 @@ fn counts(statement: &Statement, episode: &Episode, known_at: Option<Instant>) -
             statement.recorded <= known_at && episode.retracted.is_none_or(|at| at > known_at)
         }
     }
-}
-
-/// A Contribution of one property, with the dates it holds.
-struct Contribution<'a> {
-    rank: Rank,
-    value: &'a Value,
-    from: Option<Date>,
-    to: Option<Date>,
 }
 
 /// What chooses between two statements. The fields are in the order in which
@@ -91,119 +194,13 @@ struct Rank {
 /// whatever its rank.
 type Stored = (u64, u32);
 
-impl<'a> Contribution<'a> {
-    fn of(statement: &'a Statement, episode: &Episode) -> Option<(&'a Property, Self)> {
-        let Body::Contribution {
-            property,
-            value,
-            from,
-            to,
-        } = &statement.body
-        else {
-            return None;
-        };
-        let contribution = Contribution {
-            rank: Rank {
-                authority: episode.authority,
-                reference: episode.reference,
-                recorded: statement.recorded,
-                stored: (statement.number, statement.position),
-            },
-            value,
-            from: *from,
-            to: *to,
-        };
-        Some((property, contribution))
-    }
-
-    /// The time of the dates it holds.
-    fn time(&self) -> Time {
-        Time {
-            from: self.from.map(|date| date.period),
-            to: self.to.map(|date| date.period),
+impl Rank {
+    fn of(statement: &Statement, episode: &Episode) -> Rank {
+        Rank {
+            authority: episode.authority,
+            reference: episode.reference,
+            recorded: statement.recorded,
+            stored: (statement.number, statement.position),
         }
     }
-
-    fn date(&self, side: Side) -> Option<Date> {
-        match side {
-            Side::From => self.from,
-            Side::To => self.to,
-        }
-    }
-
-    /// Its time once each vaguer date reads as the finest one inside it that
-    /// another Contribution of the same value states ("Step 3").
-    ///
-    /// `RULES.md` narrows the end first, and neither side when that would leave
-    /// no time. Neither matters here. The two times overlap, so the other one
-    /// starts before this one ends and ends after this one starts, and a
-    /// narrowed end is never earlier than the end it replaces.
-    fn narrowed(&self, all: &[Contribution]) -> Time {
-        let time = self.time();
-        let agreeing: Vec<&Contribution> = all
-            .iter()
-            .filter(|other| {
-                other.value == self.value
-                    && other.rank.authority >= self.rank.authority
-                    && other.time().overlaps(time)
-            })
-            .collect();
-        let finest_inside = |own: Period, side| {
-            agreeing
-                .iter()
-                .filter_map(|other| Some((other.date(side)?, other.rank)))
-                .filter(|(date, _)| !date.from_reference && is_finer_inside(date.period, own))
-                .max_by_key(|(date, rank)| (date.period.precision(), *rank))
-                .map_or(own, |(date, _)| date.period)
-        };
-        Time {
-            from: time.from.map(|own| finest_inside(own, Side::From)),
-            to: time.to.map(|own| finest_inside(own, Side::To)),
-        }
-    }
-
-    /// Its `time` with the sides nobody stated worked out from the earlier
-    /// statements ("Step 4"). A repeat, whose value they already read at its
-    /// anchor, takes the dates of the run there. Otherwise the sides stay open.
-    fn filled(&self, time: Time, earlier: &Timeline) -> Time {
-        let mut anchor = self.rank.reference;
-        if let Some(from) = time.from {
-            anchor = anchor.max(from.start());
-        }
-        if let Some(to) = time.to {
-            anchor = anchor.min(to.start().just_before());
-        }
-        match earlier.around(anchor) {
-            Some((value, run)) if value == self.value => Time {
-                from: time.from.or(run.from),
-                to: time.to.or(run.to),
-            },
-            _ => time,
-        }
-    }
-}
-
-/// Whether `date` is inside `vaguer` and strictly finer.
-fn is_finer_inside(date: Period, vaguer: Period) -> bool {
-    date.precision() > vaguer.precision() && vaguer.contains(date.start())
-}
-
-/// The runs that one property reads, from all its Contributions.
-fn runs(mut contributions: Vec<Contribution>) -> Vec<Run> {
-    contributions.sort_by_key(|contribution| contribution.rank.stored);
-    let mut timeline = Timeline::default();
-    for contribution in &contributions {
-        let time = contribution.narrowed(&contributions);
-        let time = contribution.filled(time, &timeline);
-        timeline.add(contribution.rank, contribution.value, time);
-    }
-    timeline
-        .runs()
-        .into_iter()
-        .map(|(value, time)| Run {
-            value: value.clone(),
-            from: time.from,
-            to: time.to,
-        })
-        .collect()
 }
