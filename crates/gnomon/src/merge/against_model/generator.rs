@@ -149,12 +149,23 @@ enum Asks {
     },
 }
 
-/// Where a caller looks, and whether it still sees what is believed.
+/// Where a caller looks, and what it saw there.
 #[derive(Clone, Copy, Debug)]
 struct Look {
     at: At,
-    /// It does not, because something was stored since it read.
-    stale: bool,
+    saw: Saw,
+}
+
+/// What a caller saw. Unless it is what is believed, something was stored since
+/// it read.
+#[derive(Clone, Copy, Debug)]
+enum Saw {
+    WhatIsBelieved,
+    /// Another value, or a value where nothing is read now.
+    Another,
+    /// Nothing, whatever is read now. A caller that moves a date saw it on the
+    /// other side.
+    Nothing,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -403,11 +414,18 @@ impl Drawn {
                     (date, _) => (*side, date),
                 };
                 let seen = seen.unwrap_or(Period::containing(at, Precision::Day));
-                let saw = match (look.stale, seen.precision()) {
-                    (false, _) => seen,
-                    // The same start, at another precision.
-                    (true, Precision::Day) => Period::containing(seen.start(), Precision::Instant),
-                    (true, _) => Period::containing(seen.start(), Precision::Day),
+                let (side, saw) = match look.saw {
+                    Saw::WhatIsBelieved => (side, seen),
+                    Saw::Another => {
+                        // The same start, at another precision.
+                        let precision = match seen.precision() {
+                            Precision::Day => Precision::Instant,
+                            _ => Precision::Day,
+                        };
+                        (side, Period::containing(seen.start(), precision))
+                    }
+                    // The side it names has another date or is open.
+                    Saw::Nothing => (other(side), seen),
                 };
                 Call::MoveDate {
                     place,
@@ -487,12 +505,12 @@ impl Look {
         nth_of(&inside.collect::<Vec<_>>(), nth)
     }
 
-    /// What the caller saw there. A stale one saw another value, or a value
-    /// where nothing is read now.
+    /// What the caller saw there.
     fn saw(&self, belief: &Belief, name: &str, at: Instant) -> Option<Value> {
-        match (self.stale, run_at(belief, name, at)) {
-            (false, run) => run.map(|run| run.value.clone()),
-            (true, _) => Some(Value("stale".into())),
+        match self.saw {
+            Saw::WhatIsBelieved => run_at(belief, name, at).map(|run| run.value.clone()),
+            Saw::Another => Some(Value("stale".into())),
+            Saw::Nothing => None,
         }
     }
 }
@@ -512,7 +530,7 @@ pub(super) fn case() -> impl Strategy<Value = Case> {
     ];
     let in_any_order =
         (drawn_episodes(1..7, 1), writes).prop_map(|(episodes, writes)| Case { episodes, writes });
-    prop_oneof![2 => in_any_order, 1 => aimed()]
+    prop_oneof![1 => in_any_order, 1 => aimed()]
 }
 
 /// A call about the property `p`, for the lists in [`aimed`].
@@ -521,9 +539,12 @@ enum Step {
     /// A value, its start and its end.
     Contribute(&'static str, On, On),
     Correct(&'static str, On, On),
+    /// Of what is read after every date.
     Retract,
-    /// The new date.
-    MoveDate(On),
+    /// The side moved, and the new date.
+    MoveDate(Side, On),
+    /// The start of what is read after every date, and the new date.
+    MoveLast(On),
     /// Its date.
     End(On),
 }
@@ -537,22 +558,42 @@ enum On {
     /// The nth of the three instants that the dates of a list are from, or the
     /// day it is in.
     Nth(usize),
+    /// The Episode's Reference time, or the day it is in.
+    Reference,
+    /// A date that is read, or the day it is in.
+    Read,
+    /// The month or the year of a date that is read.
+    Around,
+}
+
+/// A list of calls, each with the Authority of its Episode, if the list needs
+/// one.
+#[derive(Clone, Debug)]
+struct Steps {
+    calls: Vec<(Option<i32>, Step)>,
+    /// The Episode of this call is retracted after the last one.
+    retracted: Option<usize>,
 }
 
 /// Lists of calls, each for something that calls in any order rarely reach.
-/// Each call is by an Episode of its own, of the Authority given if any. The
-/// dates in words are from three instants, earliest first, so that they meet.
+/// Each call is by an Episode of its own. The dates in words are from three
+/// instants, earliest first, so that they meet.
 fn aimed() -> impl Strategy<Value = Case> {
-    use On::{Any, Nth, Open};
-    use Step::{Contribute, Correct, End, MoveDate, Retract};
-    let of_any_authority = |steps: Vec<Step>| steps.into_iter().map(|s| (None, s)).collect();
+    use On::{Any, Around, Nth, Open, Read, Reference};
+    use Side::{From, To};
+    use Step::{Contribute, Correct, End, MoveDate, MoveLast, Retract};
+    let steps = |calls| Steps {
+        calls,
+        retracted: None,
+    };
+    let of_any_authority = |calls: Vec<Step>| steps(calls.into_iter().map(|s| (None, s)).collect());
     // A run that ends only because a retracted Correction rejects up to there
     // has no date to move.
     let ended_by_a_rejection = of_any_authority(vec![
         Contribute("a", Any, Open),
         Correct("b", Nth(2), Open),
         Retract,
-        MoveDate(Any),
+        MoveDate(To, Any),
     ]);
     // A statement is behind the reading, and a Correction that stays rejects it
     // on the date moved.
@@ -561,7 +602,7 @@ fn aimed() -> impl Strategy<Value = Case> {
         Contribute("a", Nth(1), Open),
         Correct("b", Nth(0), Nth(2)),
         Contribute("a", Nth(1), Open),
-        MoveDate(Any),
+        MoveLast(Any),
     ]);
     // A Correction that says nothing, and then an End or a repeat.
     let says_nothing = of_any_authority(vec![
@@ -575,53 +616,152 @@ fn aimed() -> impl Strategy<Value = Case> {
     // A later Correction names one that says nothing once a date has moved. The
     // second End is a finer end of that one alone, which is in no base, so the
     // first End does not take its date (#808).
-    let named_and_then_says_nothing: Vec<(Option<i32>, Step)> = vec![
+    let named_and_then_says_nothing = steps(vec![
         (Some(1), Contribute("a", Nth(0), Open)),
         (Some(-1), Correct("a", Open, Nth(1))),
         (Some(0), End(Any)),
         (Some(0), End(Nth(2))),
         (Some(1), Correct("b", Open, Nth(2))),
-        (Some(1), MoveDate(Nth(1))),
-    ];
+        (Some(1), MoveDate(From, Nth(1))),
+    ]);
     // Two Ends inside the end of a Correction that does not take them back: one
     // ranks above it, and the other is later.
-    let ends_that_stay = vec![
+    let ends_that_stay = steps(vec![
         (Some(0), Contribute("a", Open, Open)),
         (Some(2), End(Any)),
         (Some(1), Correct("b", Open, Any)),
         (Some(0), End(Any)),
-    ];
+    ]);
+    // The end is moved and moved back, and then the start is moved to where the
+    // second move put the end. Without the move back, those two would leave no
+    // time, so the lower one does nothing, and the first move sets the end.
+    let moves_that_leave_no_time = Steps {
+        retracted: Some(3),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Nth(2))),
+            (Some(0), MoveDate(To, Any)),
+            (Some(0), MoveDate(To, Nth(1))),
+            (Some(0), MoveDate(To, Nth(2))),
+            (Some(0), MoveDate(From, Nth(1))),
+        ])
+    };
+    // The end is moved to where the start was before it was moved. Without the
+    // move of the start, the end goes back to the date held, and the first move
+    // of it is not tried again.
+    let goes_back = Steps {
+        retracted: Some(2),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(1), Nth(2))),
+            (Some(0), MoveDate(To, Any)),
+            (Some(0), MoveDate(From, Nth(0))),
+            (Some(0), MoveDate(To, Nth(1))),
+        ])
+    };
+    // A date from the Reference time is moved to itself, in words. It keeps its
+    // mark, so the vaguer date does not read as it.
+    let moved_to_itself = steps(vec![
+        (Some(0), Contribute("a", Reference, Open)),
+        (Some(0), MoveDate(From, Read)),
+        (Some(0), Contribute("a", Around, Open)),
+    ]);
+    // A Correction takes back two finer ends, and then a repeat leaves the End
+    // out of its base.
+    let two_finer_ends = steps(vec![
+        (Some(0), Contribute("a", Open, Nth(2))),
+        (Some(0), End(Nth(1))),
+        (Some(0), Correct("b", Open, Around)),
+        (Some(1), Contribute("a", Any, Any)),
+    ]);
+    // The same, where the finer end is an End that was moved.
+    let moved_end_taken_back = steps(vec![
+        (Some(0), Contribute("a", Open, Open)),
+        (Some(0), End(Nth(1))),
+        (Some(0), MoveDate(To, Any)),
+        (Some(0), Correct("b", Open, Around)),
+        (Some(1), Contribute("a", Open, Any)),
+    ]);
+    // The same again. A named value starts where the Correction's stated end
+    // starts, so it stays rejected there, and it does not go with a move of that
+    // end.
+    let taken_back_past_a_start = steps(vec![
+        (Some(0), Contribute("a", Open, Open)),
+        (Some(0), Contribute("a", Nth(0), Open)),
+        (Some(0), End(Nth(1))),
+        (Some(0), Correct("b", Open, Around)),
+        (Some(0), MoveDate(To, Any)),
+    ]);
+    // A date that is rejected only because the rejection goes on to it does not
+    // narrow a later one.
+    let taken_back_narrows_nothing = steps(vec![
+        (Some(0), Contribute("a", Open, Nth(1))),
+        (Some(0), Correct("b", Open, Around)),
+        (Some(0), Contribute("a", Open, Around)),
+    ]);
+    // A Correction is cut by two dates that start together, the finer of lower
+    // Authority, so that the other does not read as it.
+    let cut_by_the_finest = steps(vec![
+        (Some(1), Contribute("a", Nth(0), Nth(2))),
+        (Some(0), Contribute("a", Nth(0), Nth(2))),
+        (Some(1), Correct("b", Open, Open)),
+    ]);
+    // An End lasts until an End of lower Authority, and a value that starts
+    // there ranks between the two.
+    let end_before_a_lower_end = steps(vec![
+        (Some(0), Contribute("a", Any, Open)),
+        (Some(0), End(Nth(2))),
+        (Some(1), End(Nth(1))),
+        (Some(0), Contribute("b", Nth(2), Open)),
+    ]);
     let lists = prop_oneof![
-        2 => Just(ended_by_a_rejection),
+        3 => Just(ended_by_a_rejection),
         3 => Just(behind_the_reading),
         2 => Just(says_nothing),
-        3 => Just(named_and_then_says_nothing),
+        5 => Just(named_and_then_says_nothing),
         3 => Just(ends_that_stay),
+        3 => Just(moves_that_leave_no_time),
+        2 => Just(goes_back),
+        2 => Just(moved_to_itself),
+        2 => Just(two_finer_ends),
+        2 => Just(moved_end_taken_back),
+        3 => Just(taken_back_past_a_start),
+        2 => Just(taken_back_narrows_nothing),
+        2 => Just(cut_by_the_finest),
+        1 => Just(end_before_a_lower_end),
     ];
     let instants = subsequence(INSTANTS.to_vec(), 3);
     let writes = (lists, instants).prop_flat_map(|(steps, mut instants)| {
         instants.sort_unstable();
-        let writes = steps.into_iter().enumerate().map(|(episode, (by, step))| {
-            (0..3u32, step.asks(&instants), any::<usize>()).prop_map(
-                move |(after, asks, listed)| {
-                    let write = Write {
-                        episode,
-                        after,
-                        calls: vec![Drawn {
-                            node: 0,
-                            asks,
-                            listed,
-                        }],
-                    };
-                    (by, write)
-                },
-            )
-        });
-        writes.collect::<Vec<_>>()
+        let writes = steps
+            .calls
+            .into_iter()
+            .enumerate()
+            .map(|(episode, (by, step))| {
+                (0..3u32, step.asks(&instants), any::<usize>()).prop_map(
+                    move |(after, asks, listed)| {
+                        let write = Write {
+                            episode,
+                            after,
+                            calls: vec![Drawn {
+                                node: 0,
+                                asks,
+                                listed,
+                            }],
+                        };
+                        (by, write)
+                    },
+                )
+            });
+        (writes.collect::<Vec<_>>(), Just(steps.retracted))
     });
-    (drawn_episodes(6..7, 5), writes).prop_map(|(mut episodes, writes)| {
+    (drawn_episodes(6..7, 5), writes).prop_map(|(mut episodes, (writes, retracted))| {
         for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
             episode.authority = by.unwrap_or(episode.authority);
+        }
+        if let Some(call) = retracted {
+            episodes[call].gone = Some(Gone {
+                after: writes.len() - 1,
+                how: How::Retracted,
+            });
         }
         Case {
             episodes,
@@ -629,6 +769,12 @@ fn aimed() -> impl Strategy<Value = Case> {
         }
     })
 }
+
+/// After every date, by a caller that saw what is believed.
+const LAST: Look = Look {
+    at: At::Instant(Instant::MAX),
+    saw: Saw::WhatIsBelieved,
+};
 
 impl Step {
     fn asks(self, instants: &[&'static str]) -> BoxedStrategy<Asks> {
@@ -646,20 +792,24 @@ impl Step {
                     time,
                 })
                 .boxed(),
-            Step::Correct(value, from, to) => (look(0.0), time(from, to))
+            Step::Correct(value, from, to) => (aimed_look(), time(from, to))
                 .prop_map(move |(look, time)| Asks::Correct {
                     look,
                     values: vec![("p", value)],
                     time,
                 })
                 .boxed(),
-            Step::Retract => look(0.0)
-                .prop_map(|look| Asks::Retract {
-                    look,
-                    properties: vec!["p"],
-                })
-                .boxed(),
-            Step::MoveDate(to) => move_date(0.0, Just("p"), to.date(instants)).boxed(),
+            Step::Retract => Just(Asks::Retract {
+                look: LAST,
+                properties: vec!["p"],
+            })
+            .boxed(),
+            Step::MoveDate(side, to) => {
+                move_date(aimed_look(), Just("p"), Just(side), to.date(instants)).boxed()
+            }
+            Step::MoveLast(to) => {
+                move_date(Just(LAST), Just("p"), Just(Side::From), to.date(instants)).boxed()
+            }
             Step::End(at) => (at.date(instants))
                 .prop_map(|at| Asks::End {
                     properties: vec!["p"],
@@ -675,18 +825,27 @@ impl On {
         match self {
             On::Open => Just(None).boxed(),
             On::Any => proptest::option::of(self.date(instants)).boxed(),
-            On::Nth(_) => self.date(instants).prop_map(Some).boxed(),
+            On::Nth(_) | On::Reference | On::Read | On::Around => {
+                self.date(instants).prop_map(Some).boxed()
+            }
         }
     }
 
     fn date(self, instants: &[&'static str]) -> BoxedStrategy<Stated> {
-        let On::Nth(nth) = self else {
-            return stated(instants).boxed();
-        };
-        let at = instant(instants[nth]);
-        select(vec![Precision::Day, Precision::Instant])
-            .prop_map(move |precision| Stated::InWords(at, precision))
-            .boxed()
+        let fine = select(vec![Precision::Day, Precision::Instant]);
+        let read =
+            |precision| (any::<usize>(), precision).prop_map(|(nth, at)| Stated::Read(nth, at));
+        match self {
+            On::Open | On::Any => stated(instants).boxed(),
+            On::Nth(nth) => {
+                let at = instant(instants[nth]);
+                fine.prop_map(move |precision| Stated::InWords(at, precision))
+                    .boxed()
+            }
+            On::Reference => fine.prop_map(Stated::Reference).boxed(),
+            On::Read => read(fine).boxed(),
+            On::Around => read(select(vec![Precision::Year, Precision::Month])).boxed(),
+        }
     }
 }
 
@@ -752,16 +911,15 @@ fn write(asks: BoxedStrategy<Asks>, second: u32) -> impl Strategy<Value = Write>
     })
 }
 
-/// Any of the calls. One look in 20 is stale.
+/// Any of the calls.
 fn asks() -> impl Strategy<Value = Asks> {
-    let look = || look(0.05);
     prop_oneof![
         5 => contribute(),
         3 => (look(), values(), time(ANY, &INSTANTS))
             .prop_map(|(look, values, time)| Asks::Correct { look, values, time }),
         1 => (look(), properties())
             .prop_map(|(look, properties)| Asks::Retract { look, properties }),
-        3 => move_date(0.05, one_property(), stated(&INSTANTS)),
+        3 => move_date(look(), one_property(), select(&[Side::From, Side::To][..]), stated(&INSTANTS)),
         2 => (properties(), stated(&INSTANTS)).prop_map(|(properties, at)| Asks::End { properties, at }),
     ]
 }
@@ -771,12 +929,12 @@ fn contribute() -> impl Strategy<Value = Asks> {
 }
 
 fn move_date(
-    stale: f64,
+    look: impl Strategy<Value = Look>,
     property: impl Strategy<Value = &'static str>,
+    side: impl Strategy<Value = Side>,
     to: impl Strategy<Value = Stated>,
 ) -> impl Strategy<Value = Asks> {
-    let side = select(&[Side::From, Side::To][..]);
-    (look(stale), property, side, to).prop_map(|(look, property, side, to)| Asks::MoveDate {
+    (look, property, side, to).prop_map(|(look, property, side, to)| Asks::MoveDate {
         look,
         property,
         side,
@@ -810,14 +968,33 @@ fn properties() -> impl Strategy<Value = Vec<&'static str>> {
     ]
 }
 
-fn look(stale: f64) -> impl Strategy<Value = Look> {
+/// One caller in 12 saw something else than what is believed.
+fn look() -> impl Strategy<Value = Look> {
     let at = prop_oneof![
         2 => any_instant().prop_map(At::Instant),
         // After every date.
         1 => Just(At::Instant(Instant::MAX)),
         3 => any::<usize>().prop_map(At::Inside),
     ];
-    (at, proptest::bool::weighted(stale)).prop_map(|(at, stale)| Look { at, stale })
+    let saw = prop_oneof![
+        22 => Just(Saw::WhatIsBelieved),
+        1 => Just(Saw::Another),
+        1 => Just(Saw::Nothing),
+    ];
+    (at, saw).prop_map(|(at, saw)| Look { at, saw })
+}
+
+/// Mostly just inside a date that is read, by a caller that saw what is
+/// believed.
+fn aimed_look() -> impl Strategy<Value = Look> {
+    let at = prop_oneof![
+        1 => any_instant().prop_map(At::Instant),
+        4 => any::<usize>().prop_map(At::Inside),
+    ];
+    at.prop_map(|at| Look {
+        at,
+        saw: Saw::WhatIsBelieved,
+    })
 }
 
 /// How often each side is stated, mostly.
