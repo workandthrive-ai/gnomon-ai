@@ -70,9 +70,10 @@ calls for each of those. A new rule that a small fault can break unseen gets a l
 
 ### The promises of the new model
 
-`statement_properties.rs` states three of the four promises of ADR-0066 about the model alone. Each
-compares belief about every Node and Edge of a case, at each known-at where an answer can change,
-the instant before it, and now. The doc comment on each function is its exact statement.
+`statement_properties.rs` states the promises of ADR-0066 about the model alone. Each property
+compares belief about every Node and Edge of a case. The first three do so at each known-at where an
+answer can change, the instant before it, and now. The doc comment on each function is its exact
+statement.
 
 - `retract_episode_reads_as_erase_episode_from_then_on`. From an Episode Retraction on, belief is
   what an Erasure of the Episode leaves, whatever was written after the Retraction. Before it, a
@@ -80,9 +81,10 @@ the instant before it, and now. The doc comment on each function is its exact st
 - `erasures_give_the_same_reads_in_any_order`, of Episodes, Nodes and Edges.
 - `a_new_write_never_changes_an_earlier_known_at_read`. Earlier means before the write's Recorded
   time, which is when its Episode arrived if that was still waiting to be processed.
-
-The fourth, that the history read agrees with a read at each known-at, has no test yet, because
-`RULES.md` and `mod.rs` define no history read (#810).
+- `belief_changes_at_no_known_at_but_a_recorded_time_or_a_retraction`. At any other known-at, belief
+  is what it was at the latest of those instants. This is the part about belief of the fourth
+  promise, that the history read agrees with a read at each known-at. The model has no history read,
+  so the promise about the read itself belongs to #770.
 
 A case is up to 19 writes about three Edges and two Nodes, by up to five Episodes. Each write is a
 call that the model accepts on what is believed then, or an Episode Retraction. What an Erasure

@@ -484,13 +484,18 @@ fn erase(history: &History, erasure: Erasure) -> History {
 // ---------------------------------------------------------------------------
 // The properties.
 
-/// Every known-at at which an answer can change, the instant before each, and
-/// now.
-fn known_ats(history: &History) -> BTreeSet<Option<Instant>> {
+/// Every known-at at which an answer can change: the Recorded time of each
+/// Statement and of each Episode Retraction.
+fn changes(history: &History) -> BTreeSet<Instant> {
     let recorded = history.statements.iter().map(|s| s.recorded);
     let retracted = history.episodes.values().filter_map(|e| e.retracted);
-    recorded
-        .chain(retracted)
+    recorded.chain(retracted).collect()
+}
+
+/// Each of [`changes`], the instant before each, and now.
+fn known_ats(history: &History) -> BTreeSet<Option<Instant>> {
+    changes(history)
+        .into_iter()
         .flat_map(|at| [Some(at.just_before()), Some(at)])
         .chain([None])
         .collect()
@@ -573,6 +578,43 @@ fn a_write_changes_no_earlier_read(drawn: &Drawn) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// Belief changes at no known-at other than the Recorded time of a Statement or
+/// of an Episode Retraction. So at any known-at it is what it was at the latest
+/// of those, and before the first of them nothing is believed.
+///
+/// ADR-0066 promises that the history read agrees with a read at each known-at.
+/// This is the part of it that is about belief. The read itself is #770.
+fn belief_changes_only_when_something_is_recorded(drawn: &Drawn) -> Result<(), TestCaseError> {
+    let history = drawn.history();
+    let changes = changes(&history);
+    let ends = [Instant::MIN, Instant::MAX];
+    // Just after each change and a second later, when nothing was recorded, and
+    // the Reference times, which are Valid time and change nothing known.
+    let after = |at: Instant, by| Instant::from_microsecond(at.microsecond() + by).unwrap();
+    let between = changes
+        .iter()
+        .flat_map(|at| [after(*at, 1), after(*at, 1_000_000)]);
+    let references = history.episodes.values().map(|e| e.reference);
+    let probes: BTreeSet<Instant> = between.chain(references).chain(ends).collect();
+    for place in PLACES {
+        for probe in &probes {
+            let latest = changes.range(..=*probe).next_back();
+            let then = latest.map_or_else(Belief::default, |at| belief(&history, place, Some(*at)));
+            prop_assert_eq!(
+                belief(&history, place, Some(*probe)),
+                then,
+                "{:?} at {:?}, of {:#?}",
+                place,
+                probe,
+                &history
+            );
+        }
+        let last = belief(&history, place, Some(Instant::MAX));
+        prop_assert_eq!(belief(&history, place, None), last);
+    }
+    Ok(())
+}
+
 #[track_caller]
 fn holds(property: fn(&Drawn) -> Result<(), TestCaseError>) {
     let cases = std::env::var("GNOMON_MODEL_CASES").map_or(CASES, |cases| {
@@ -601,6 +643,11 @@ fn erasures_give_the_same_reads_in_any_order() {
 #[test]
 fn a_new_write_never_changes_an_earlier_known_at_read() {
     holds(a_write_changes_no_earlier_read);
+}
+
+#[test]
+fn belief_changes_at_no_known_at_but_a_recorded_time_or_a_retraction() {
+    holds(belief_changes_only_when_something_is_recorded);
 }
 
 /// The properties would hold for want of anything to test them if the calls
