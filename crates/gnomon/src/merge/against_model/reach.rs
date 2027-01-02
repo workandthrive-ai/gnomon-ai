@@ -3,20 +3,27 @@
 //! when that changes what the model believes. The others are seen in a call or
 //! in the history.
 
+mod aliases;
+mod edges;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use gnomon_model::statement::{
-    Belief, Body, Call, Date, Episode, EpisodeId, History, Instant, Period, Precision, Property,
-    Refusal, Side, Statement, StatementId, Value,
+    Body, Call, Date, EdgeId, Episode, EpisodeId, History, Instant, NodeId, Period, Place,
+    Precision, Property, Refusal, Run, Side, Statement, StatementId, Value,
 };
 use gnomon_model::statement_model;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
-use super::generator::{Case, NODES, case};
+use super::generator::{Case, case};
 use super::{Stored, known_ats};
+
+/// What most calls are about, which the counts are about too.
+const NODE: Place = Place::Node(NodeId(1));
+const EDGE: Place = Place::Edge(EdgeId(1));
 
 /// The cases that the counts are taken over.
 const CASES: u32 = 5_000;
@@ -30,14 +37,28 @@ const FLOOR: u32 = 100;
 const RARE_FLOOR: u32 = 20;
 
 /// What calls seldom reach.
-const RARE: [&str; 8] = [
+const RARE: [&str; 22] = [
     "Correct: NoTime",
-    "Correct: a caller saw nothing",
+    "MoveDate names a start and an end",
     "MoveDate names what a Correction that stays rejects there",
     "MoveDate: Nothing",
+    "Recorded time decides an Alias",
+    "Reference time decides an Alias",
+    "Replace: an Edge by itself",
     "Retract: Changed",
+    "a Bound statement moves the start of a newer Edge",
+    "a Correction names one that says nothing",
+    "a Correction of a newer Edge says nothing and gives its start",
+    "a Correction rejects the start of a newer Edge",
+    "a Retraction rejects the start of a newer Edge",
+    "a date from the Reference time does not narrow",
     "a date from the Reference time is moved to itself",
+    "a repeat looks past a lower End of its Edge",
+    "a repeat looks past a lower Replacement of its Edge",
+    "an Edge holds again after a Replacement",
+    "an Edge with an open start was there from the Reference time",
     "an erased Statement is named",
+    "two Edges replace one",
     "two moved dates would leave no time",
 ];
 
@@ -110,14 +131,14 @@ fn only(history: &History, kept: impl Fn(&Statement) -> bool) -> History {
     history
 }
 
-/// What the model believes now about the first Node.
-fn believed(history: &History) -> Belief {
-    let mut belief = statement_model::belief(history, NODES[0], None);
-    for run in belief.properties.values_mut().flatten() {
+/// What the model believes now about a place, other than its Aliases.
+fn believed(history: &History, place: Place) -> BTreeMap<Property, Vec<Run>> {
+    let mut properties = statement_model::belief(history, place, None).properties;
+    for run in properties.values_mut().flatten() {
         run.from = run.from.filter(|date| *date != limit(Side::From));
         run.to = run.to.filter(|date| *date != limit(Side::To));
     }
-    belief
+    properties
 }
 
 fn order(statement: &Statement) -> (u64, u32) {
@@ -129,14 +150,16 @@ fn rank(history: &History, s: &Statement) -> Option<(i32, Instant, Instant, (u64
     Some((episode.authority, episode.reference, s.recorded, order(s)))
 }
 
-/// What a history reaches, each by name, and whether it does.
-fn rules(history: &History) -> Vec<(&'static str, bool)> {
-    let now = believed(history);
-    let differs = |other: &History| believed(other) != now;
+/// What a history reaches about a place, each by name, and whether it does.
+fn rules(history: &History, place: Place) -> Vec<(&'static str, bool)> {
+    let now = believed(history, place);
+    let differs = |other: &History| believed(other, place) != now;
     let without = |kind: fn(&Body) -> bool| differs(&only(history, |s| !kind(&s.body)));
     let said = all_stated(&only(history, |s| {
         matches!(s.body, Body::Contribution { .. })
     }));
+    // A Replacement looks at whether a start of a Contribution is open.
+    let not_replaced = only(history, |s| !matches!(s.body, Body::Replacement { .. }));
     let mut rules = vec![
         // Only step 3 reads the mark, and a date with it narrows nothing.
         ("a finer date narrows", differs(&marked(history, true))),
@@ -144,11 +167,14 @@ fn rules(history: &History) -> Vec<(&'static str, bool)> {
             "a date from the Reference time does not narrow",
             differs(&marked(history, false)),
         ),
-        ("a repeat takes a date", differs(&all_stated(history))),
+        (
+            "a repeat takes a date",
+            believed(&all_stated(&not_replaced), place) != believed(&not_replaced, place),
+        ),
         // With Contributions alone and no repeat, it does nothing else.
         (
             "stored order breaks a tie in rank",
-            believed(&last_stored_first(&said)) != believed(&said),
+            believed(&last_stored_first(&said), place) != believed(&said, place),
         ),
         (
             "Recorded time decides",
@@ -171,35 +197,21 @@ fn rules(history: &History) -> Vec<(&'static str, bool)> {
         (
             "a known-at reads what is not read now",
             known_ats(history).into_iter().any(|at| {
-                let past = statement_model::belief(history, NODES[0], at);
-                past != Belief::default() && past != now
+                let past = statement_model::belief(history, place, at).properties;
+                !past.is_empty() && past != now
             }),
         ),
         (
-            "a Statement of an erased Episode is listed",
-            (history.statements.iter()).any(|s| !history.episodes.contains_key(&s.episode)),
-        ),
-        (
-            "an erased Statement is named",
-            (history.statements.iter().flat_map(|s| named(&s.body)))
-                .any(|id| history.statements.iter().all(|s| s.id != id)),
-        ),
-        (
             "a property reads two values",
-            now.properties
-                .values()
+            now.values()
                 .any(|runs| runs.iter().any(|run| run.value != runs[0].value)),
         ),
         (
             "a property reads one value in two runs",
-            now.properties.values().any(|runs| {
+            now.values().any(|runs| {
                 let values: BTreeSet<&Value> = runs.iter().map(|run| &run.value).collect();
                 values.len() < runs.len()
             }),
-        ),
-        (
-            "the list is not in stored order",
-            !history.statements.iter().map(order).is_sorted(),
         ),
         (
             "a Correction changes belief",
@@ -220,11 +232,30 @@ fn rules(history: &History) -> Vec<(&'static str, bool)> {
     ];
     rules.push((
         "a Correction takes back a finer end",
-        takes_back_a_finer_end(history),
+        takes_back_a_finer_end(history, place),
     ));
-    rules.extend(silent(history));
-    rules.extend(bounds(history));
+    rules.extend(silent(history, place));
+    rules.extend(bounds(history, place));
     rules
+}
+
+/// What a history holds, wherever it is, each by name.
+fn holds(history: &History) -> [(&'static str, bool); 3] {
+    [
+        (
+            "a Statement of an erased Episode is listed",
+            (history.statements.iter()).any(|s| !history.episodes.contains_key(&s.episode)),
+        ),
+        (
+            "an erased Statement is named",
+            (history.statements.iter().flat_map(|s| named(&s.body)))
+                .any(|id| history.statements.iter().all(|s| s.id != id)),
+        ),
+        (
+            "the list is not in stored order",
+            !history.statements.iter().map(order).is_sorted(),
+        ),
+    ]
 }
 
 /// The Statements that one names.
@@ -237,64 +268,115 @@ fn named(body: &Body) -> Vec<StatementId> {
     }
 }
 
-/// Whether the Correction `s` says nothing. One more Correction, above all
-/// others, names it and a Contribution far after every other date. That one is
-/// cut to what it names that has some time, so when `s` has none it starts where
-/// the Contribution does.
-fn says_nothing(history: &History, s: &Statement, property: &Property) -> bool {
-    let alone = EpisodeId(u128::MAX);
-    let mark = Value("cut to what it names".into());
-    let far = |microsecond: i64| {
-        let at = Instant::from_microsecond(Instant::MAX.microsecond() - microsecond);
-        Some(Date {
-            period: Period::containing(at.expect("a year in range"), Precision::Instant),
-            from_reference: false,
-        })
-    };
-    let probe = |position, body| Statement {
-        id: StatementId(u128::MAX - u128::from(position)),
-        episode: alone,
-        number: u64::MAX,
-        position,
-        body,
-        ..s.clone()
-    };
-    let contribution = probe(
-        0,
-        Body::Contribution {
-            property: property.clone(),
-            value: Value("far after the others".into()),
-            from: far(2),
-            to: far(1),
-        },
-    );
-    let correction = probe(
-        1,
-        Body::Correction {
-            property: property.clone(),
-            value: mark.clone(),
-            from: None,
-            to: None,
-            replaces: [s.id, contribution.id].into(),
-        },
-    );
+/// The history in which an Edge holds at every instant, above all others. Its
+/// value is its own, so that it is no repeat. A Node stays as it is.
+fn held_throughout(history: &History, place: Place) -> History {
     let mut history = history.clone();
+    let Place::Edge(_) = place else {
+        return history;
+    };
+    let alone = EpisodeId(u128::MAX - 2);
     let episode = Episode {
         authority: i32::MAX,
-        ..history.episodes[&s.episode]
+        reference: Instant::MAX,
+        retracted: None,
     };
     history.episodes.insert(alone, episode);
-    history.statements.extend([contribution, correction]);
-    let belief = statement_model::belief(&history, s.place, None);
-    let run = (belief.properties[property].iter()).find(|run| run.value == mark);
-    run.expect("nothing ranks above it").from == far(2).map(|date| date.period)
+    history.statements.push(Statement {
+        id: StatementId(u128::MAX - 2),
+        place,
+        episode: alone,
+        recorded: Instant::MAX,
+        number: u64::MAX,
+        position: 0,
+        body: Body::Contribution {
+            property: Property::Holds,
+            value: Value("everywhere".into()),
+            from: None,
+            to: None,
+        },
+    });
+    history
 }
 
-/// Whether a Correction about the first Node says nothing, and then whether an
+/// An instant far after every date that is drawn.
+fn far(before_the_last: i64) -> Date {
+    let at = Instant::from_microsecond(Instant::MAX.microsecond() - before_the_last);
+    Date {
+        period: Period::containing(at.expect("a year in range"), Precision::Instant),
+        from_reference: false,
+    }
+}
+
+/// The run of one more Correction of a property, above all others and with no
+/// dates, that names this statement and `also`, which is stored just before it.
+/// So its dates are those after step 4 of what it names that has some time.
+fn cut_to(
+    history: &History,
+    place: Place,
+    property: &Property,
+    named: StatementId,
+    also: Option<Body>,
+) -> Run {
+    let alone = EpisodeId(u128::MAX);
+    let mark = Value("cut to what it names".into());
+    // A property reads only where its Edge holds.
+    let mut history = match property {
+        Property::Named(_) => held_throughout(history, place),
+        Property::Holds => history.clone(),
+    };
+    let episode = Episode {
+        authority: i32::MAX,
+        reference: Instant::MAX,
+        retracted: None,
+    };
+    history.episodes.insert(alone, episode);
+    let id = |position: u32| StatementId(u128::MAX - 10 - u128::from(position));
+    let replaces = (also.iter().map(|_| id(1))).chain([named]).collect();
+    let correction = Body::Correction {
+        property: property.clone(),
+        value: mark.clone(),
+        from: None,
+        to: None,
+        replaces,
+    };
+    for (position, body) in also
+        .map(|body| (1, body))
+        .into_iter()
+        .chain([(2, correction)])
+    {
+        history.statements.push(Statement {
+            id: id(position),
+            place,
+            episode: alone,
+            recorded: Instant::MAX,
+            number: u64::MAX,
+            position,
+            body,
+        });
+    }
+    let belief = statement_model::belief(&history, place, None);
+    let run = (belief.properties[property].iter()).find(|run| run.value == mark);
+    run.expect("nothing ranks above it").clone()
+}
+
+/// Whether the Correction `s` says nothing. A Contribution far after every other
+/// date is named with it, so when `s` has no time the cut starts there.
+fn says_nothing(history: &History, s: &Statement, property: &Property) -> bool {
+    let contribution = Body::Contribution {
+        property: property.clone(),
+        value: Value("far after the others".into()),
+        from: Some(far(2)),
+        to: Some(far(1)),
+    };
+    cut_to(history, s.place, property, s.id, Some(contribution)).from == Some(far(2).period)
+}
+
+/// Whether a Correction about the place says nothing, and then whether an
 /// End or a Contribution of its property was stored after it, and whether a
 /// later Correction names it.
-fn silent(history: &History) -> [(&'static str, bool); 3] {
-    let counted = |s: &&Statement| s.place == NODES[0] && counts_now(history, s);
+fn silent(history: &History, place: Place) -> [(&'static str, bool); 3] {
+    let counted = |s: &&Statement| s.place == place && counts_now(history, s);
     let (mut any, mut followed, mut named) = (false, false, false);
     for s in history.statements.iter().filter(counted) {
         let Body::Correction {
@@ -334,9 +416,9 @@ fn counts_now(history: &History, statement: &Statement) -> bool {
     episode.is_some_and(|episode| episode.retracted.is_none())
 }
 
-/// Where the first Node's readings change, and to what.
-fn changes(history: &History) -> Vec<(Value, Option<Instant>, Option<Instant>)> {
-    let runs = believed(history).properties.into_values().flatten();
+/// Where the readings of a place change, and to what.
+fn changes(history: &History, place: Place) -> Vec<(Value, Option<Instant>, Option<Instant>)> {
+    let runs = believed(history, place).into_values().flatten();
     runs.map(|run| {
         let [from, to] = [run.from, run.to].map(|date| date.map(Period::start));
         (run.value, from, to)
@@ -347,27 +429,27 @@ fn changes(history: &History) -> Vec<(Value, Option<Instant>, Option<Instant>)> 
 /// Whether a Correction's rejection goes on to a finer end. An end that is an
 /// instant has none after it. Each Correction gets a value of its own, so that
 /// no other statement narrows its end.
-fn takes_back_a_finer_end(history: &History) -> bool {
+fn takes_back_a_finer_end(history: &History, place: Place) -> bool {
     let mut history = history.clone();
     for s in &mut history.statements {
         if let Body::Correction { value, .. } = &mut s.body {
             *value = Value(format!("{:?}", s.id));
         }
     }
-    let before = changes(&history);
+    let before = changes(&history, place);
     for s in &mut history.statements {
         if let Body::Correction { to: Some(to), .. } = &mut s.body {
             to.period = Period::containing(to.period.start(), Precision::Instant);
         }
     }
-    changes(&history) != before
+    changes(&history, place) != before
 }
 
-/// What the Bound statements about the first Node that count do to one
+/// What the Bound statements about the place that count do to one
 /// statement: whether the dates of two would leave it no time, and whether one
 /// names the date that it holds, which is from the Reference time.
-fn bounds(history: &History) -> [(&'static str, bool); 2] {
-    let counted = |s: &&Statement| s.place == NODES[0] && counts_now(history, s);
+fn bounds(history: &History, place: Place) -> [(&'static str, bool); 2] {
+    let counted = |s: &&Statement| s.place == place && counts_now(history, s);
     let moves: Vec<(StatementId, Side, Date)> = (history.statements.iter().filter(counted))
         .filter_map(|s| match &s.body {
             Body::Bound { targets, at } => Some(targets.iter().map(|(id, side)| (*id, *side, *at))),
@@ -404,14 +486,17 @@ fn bounds(history: &History) -> [(&'static str, bool); 2] {
 
 /// Each call, and each refusal that `RULES.md` gives for it. They are counted
 /// from 0, so that one never reached fails the test.
-const OUTCOMES: [(&str, &[Refusal]); 5] = {
+const OUTCOMES: [(&str, &[Refusal]); 8] = {
     use Refusal::{Changed, EpisodeGone, NoTime, Nothing};
     [
         ("Contribute", &[EpisodeGone, NoTime, Nothing]),
+        ("AddAlias", &[EpisodeGone, Nothing]),
         ("Correct", &[EpisodeGone, NoTime, Changed, Nothing]),
         ("Retract", &[EpisodeGone, Nothing, Changed]),
+        ("RetractAlias", &[EpisodeGone, Changed]),
         ("MoveDate", &[EpisodeGone, Changed, Nothing, NoTime]),
         ("End", &[EpisodeGone, Nothing]),
+        ("Replace", &[EpisodeGone, Nothing]),
     ]
 };
 
@@ -427,13 +512,13 @@ fn stored(call: &str) -> String {
 fn outcome(call: &Call, answer: &Stored) -> String {
     let call = match call {
         Call::Contribute { .. } => "Contribute",
+        Call::AddAlias { .. } => "AddAlias",
         Call::Correct { .. } => "Correct",
         Call::Retract { .. } => "Retract",
+        Call::RetractAlias { .. } => "RetractAlias",
         Call::MoveDate { .. } => "MoveDate",
         Call::End { .. } => "End",
-        Call::AddAlias { .. } | Call::RetractAlias { .. } | Call::Replace { .. } => {
-            unimplemented!("not drawn yet (#809, #810)")
-        }
+        Call::Replace { .. } => "Replace",
     };
     match answer {
         Ok(_) => stored(call),
@@ -504,11 +589,13 @@ fn stays(
             return false;
         }
         // The two alone, with the other statements that the Correction names,
-        // which cut its dates.
-        let mut told = only(history, |s| {
+        // which cut its dates. A property reads only where its Edge holds.
+        let held = held_throughout(history, correction.place);
+        let mut told = only(&held, |s| {
             s.id == correction.id
                 || replaces.contains(&s.id)
                 || matches!(s.body, Body::Bound { .. })
+                || (s.number == u64::MAX && *property != Property::Holds)
         });
         let mark = says_only(&mut told, correction.id);
         let belief = statement_model::belief(&told, correction.place, None);
@@ -553,12 +640,27 @@ fn count(case: &Case, counts: &mut BTreeMap<String, u32>) {
     for (history, call, stored) in calls {
         reached.insert(outcome(&call, &stored), true);
         let seen = ("Correct: a caller saw nothing", saw_nothing(&call, &stored));
-        for (name, holds) in moves(&history, &call, &stored).into_iter().chain([seen]) {
+        let seen = (moves(&history, &call, &stored).into_iter())
+            .chain([
+                seen,
+                (
+                    "Correct: the Edge does not hold there",
+                    edges::does_not_hold(&history, &call, &stored),
+                ),
+            ])
+            .chain(edges::replaces(&history, &call, &stored))
+            .chain(aliases::retracts(&history, &call, &stored));
+        for (name, holds) in seen {
             *reached.entry(name.into()).or_default() |= holds;
         }
     }
-    for (name, holds) in rules(&history) {
-        reached.insert(name.into(), holds);
+    let rules = (rules(&history, NODE).into_iter())
+        .chain(rules(&history, EDGE))
+        .chain(holds(&history))
+        .chain(edges::rules(&history))
+        .chain(aliases::rules(&history));
+    for (name, holds) in rules {
+        *reached.entry(name.into()).or_default() |= holds;
     }
     for (name, holds) in reached {
         *counts.entry(name).or_default() += u32::from(holds);
@@ -578,6 +680,7 @@ fn the_generator_reaches_each_rule_call_and_refusal() {
         let drawn = case().new_tree(&mut runner).expect("nothing is rejected");
         count(&drawn.current(), &mut counts);
     }
+    println!("{counts:#?}");
     for name in RARE {
         assert!(counts.contains_key(name), "nothing is counted as {name}");
     }
@@ -592,5 +695,4 @@ fn the_generator_reaches_each_rule_call_and_refusal() {
         few.is_empty(),
         "too few cases reach {few:#?}\nof {counts:#?}"
     );
-    println!("{counts:#?}");
 }

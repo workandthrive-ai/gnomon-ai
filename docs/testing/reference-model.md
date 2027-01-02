@@ -26,14 +26,19 @@ to a merge rule changes `RULES.md` first, and then both sides, each written from
 - `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
   histories, with no database.
 
-Each case is a list of calls about two Nodes: Contribute, Correct, Retract, MoveDate and End. Each
-call is made from what is believed when its turn comes, so the history holds only what calls can
-store. Some callers saw something other than what is believed, such as nothing where a value is read,
-so each refusal is reached too. Episodes can write more than once, wait to be processed, and be
-retracted or erased between two calls. At each call the test asks both sides for belief now, and for
-what the call stores or why it is refused. At the end it asks both for belief at every known-at where
-the answer can change. All of it is compared with `==`. Edges, Aliases and Replacements are not drawn
-yet (#763).
+Each case is a list of calls, mostly about one of two Nodes or about two of three Edges, which can
+replace each other. Every kind of call is drawn. Each is made from what is believed when its turn
+comes, so the history holds only what calls can store. Some callers saw something other than what is
+believed, such as nothing where a value is read, so each refusal is reached too. Episodes can write
+more than once, wait to be processed, and be retracted or erased between two calls. At each call the
+test asks both sides for belief now, and for what the call stores or why it is refused. At the end it
+asks both for belief at every known-at where the answer can change. All of it is compared with `==`.
+
+One case in six is mostly about Aliases. Their names come from a short list with spellings that
+differ only in case or in outer spaces, letters outside ASCII among them, and with names that look
+alike and are two Aliases, such as `Straße` and `STRASSE`. Both sides compare names with the same two
+functions of Rust's standard library, as `RULES.md` says to. So the comparison checks where each side
+uses them, and not the functions.
 
 The test takes 5,000 cases on a new random seed each run, and `GNOMON_MODEL_CASES` sets that number
 here too. 0 fails, because it would compare nothing. Run a long search with `cargo test`, because
@@ -52,28 +57,33 @@ the side that was wrong, because proptest saves no failure to a file:
 |---|---|---|
 | belief from Contributions | `tests.rs` | `statement_nodes.rs` |
 | belief from a Correction, a Retraction, an End or a Bound statement | `tests/correction.rs`, `tests/retraction.rs`, `tests/end.rs` or `tests/bound.rs` | `statement_kinds.rs` |
+| belief about an Edge | `tests/edge.rs` | `statement_edges.rs` |
+| belief from a Replacement | `tests/replacement.rs` | `statement_edges.rs` |
+| belief about Aliases | `tests/alias.rs` | `statement_aliases.rs` |
 | what a call stores, or why it is refused | `tests/call.rs` | `statement_calls.rs` |
-
-For the kinds not drawn yet, the model's file is `statement_edges.rs` or `statement_aliases.rs`.
 
 `the_generator_reaches_each_rule_call_and_refusal` counts, on one fixed seed, the cases that reach
 each rule, and each call with each of its refusals. It fails when fewer than 100 reach one, or 20 for
 those listed in `RARE`. A rule goes in that list only once a small fault in it was seen to fail the
 comparison in every one of several runs, because a fault often shows in only some of the cases that
 reach its rule. For most rules it changes the data that the rule reads, such as the mark on a date
-from the Reference time, and counts the cases where that changes what the model believes. A new kind
-of Statement or call in the generator gets a line there, and a line in `against_model/text.rs`, which
-prints a failing case.
+from the Reference time, and counts the cases where that changes what the model believes. A rule
+about a property counts when it is reached on a Node or on an Edge. `reach/edges.rs` counts what only
+an Edge or a Replacement has, and `reach/aliases.rs` the Aliases. A new kind of Statement or call in
+the generator gets a line there, and a line in `against_model/text.rs`, which prints a failing case.
 
 Calls in any order rarely reach some rules. `aimed` in `against_model/generator.rs` has a list of
-calls for each of those. A new rule that a small fault can break unseen gets a list there.
+calls for each of those. Half of the time a list about one property is about a property of an Edge
+that was first said to hold. A new rule that a small fault can break unseen gets a list there.
 
 ### The promises of the new model
 
 `statement_properties.rs` states the promises of ADR-0066 about the model alone. Each property
 compares belief about every Node and Edge of a case. The first three do so at each known-at where an
-answer can change, the instant before it, and now. The doc comment on each function is its exact
-statement.
+answer can change, the instant before it, and now. Each test named here passes one function to
+`holds`, and the doc comment on that function is the exact statement: `retract_reads_as_erase`,
+`erasures_commute`, `a_write_changes_no_earlier_read` and
+`belief_changes_only_when_something_is_recorded`, in the order below.
 
 - `retract_episode_reads_as_erase_episode_from_then_on`. From an Episode Retraction on, belief is
   what an Erasure of the Episode leaves, whatever was written after the Retraction. Before it, a
@@ -95,9 +105,18 @@ sets that number:
 GNOMON_MODEL_CASES=100000 cargo test -p gnomon-model --test statement_properties
 ```
 
-`the_generator_reaches_what_the_properties_are_about` counts, on one fixed seed, the cases where each
-kind of Statement, an Episode Retraction and an Erasure change belief. It fails when fewer than 100
-of 2,000 reach one.
+`the_generator_reaches_what_the_properties_are_about` counts cases on one fixed seed, and fails when
+fewer than 100 of 2,000 reach one of these:
+
+- a Correction, a Retraction, an End of validity, a Bound statement or a Replacement changes belief
+- a Node has an Alias at the end
+- an Episode waited to be processed, so that a write has an earlier Recorded time than the one before
+  it
+- an Episode Retraction changes belief
+- an Erasure of an Episode changes belief
+- an Erasure of an Edge changes belief about another Node or Edge
+
+It does not count what a Contribution changes, nor an Erasure of a Node.
 
 The rest of this page is about the model of the core on `main`.
 

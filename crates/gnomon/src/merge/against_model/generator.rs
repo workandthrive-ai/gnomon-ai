@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use gnomon_model::statement::{
-    Belief, Body, Call, Corrected, Date, Episode, EpisodeId, History, Instant, NewStatement,
-    NodeId, Period, Place, Precision, Property, PropertyName, Run, Side, Statement, StatementId,
-    Value,
+    Belief, Body, Call, Corrected, Date, EdgeId, Episode, EpisodeId, History, Instant,
+    NewStatement, NodeId, Period, Place, Precision, Property, PropertyName, Run, Side, Statement,
+    StatementId, Value,
 };
 use jiff::Timestamp;
 use proptest::prelude::*;
@@ -14,7 +14,21 @@ use proptest::sample::{select, subsequence};
 
 use super::Stored;
 
-pub(super) const NODES: [Place; 2] = [Place::Node(NodeId(1)), Place::Node(NodeId(2))];
+/// What the calls are about, each named by its index here. Most are about the
+/// first Node, or about the first two Edges, of which one can replace the other.
+pub(super) const PLACES: [Place; 5] = [
+    Place::Node(NodeId(1)),
+    Place::Node(NodeId(2)),
+    Place::Edge(EdgeId(1)),
+    Place::Edge(EdgeId(2)),
+    Place::Edge(EdgeId(3)),
+];
+const NODE: usize = 0;
+const EDGE: usize = 2;
+const NEWER: usize = 3;
+
+/// Stands for [`Property::Holds`] among the names of properties.
+const HOLDS: &str = "Holds";
 
 /// The instants that dates, Reference times and looks are drawn from. Each
 /// gives a year, a month, a day and an instant. The first of a year or a month
@@ -34,6 +48,26 @@ const INSTANTS: [&str; 7] = [
 /// each is also a read just before the next.
 const FIRST_RECORDED: &str = "2024-06-01T00:00:00Z";
 
+/// Names, each row with spellings of one Alias or with names that look alike and
+/// are not one. The blank ones are no name.
+const NAMES: [&[&str]; 5] = [
+    &["Ada", "ada", " ADA ", "\tAda\n", "aDa"],
+    // The last is spelled with a combining accent, which makes it another name.
+    &[
+        "Émile",
+        "émile",
+        "\u{a0}ÉMILE",
+        "éMILE\u{3000}",
+        "E\u{301}mile",
+    ],
+    // In lower case a capital sigma at the end of a word is another letter than
+    // one that stands alone, so the last is another name.
+    &["ΟΔΟΣ", " οδος", "Οδος ", "οδοσ"],
+    // The capitals of ß are two letters, which are another name.
+    &["Straße", "STRAẞE", " straße", "STRASSE"],
+    &["", "  ", "\u{3000}\t"],
+];
+
 /// The ticks before the first write, at which a waiting Episode can arrive.
 const ARRIVALS: u32 = 6;
 
@@ -48,7 +82,10 @@ fn recorded(tick: u32) -> Instant {
 }
 
 fn property(name: &str) -> Property {
-    Property::Named(PropertyName(name.into()))
+    match name {
+        HOLDS => Property::Holds,
+        _ => Property::Named(PropertyName(name.into())),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +151,8 @@ struct Write {
 
 #[derive(Clone, Debug)]
 struct Drawn {
-    node: usize,
+    /// Of [`PLACES`].
+    place: usize,
     asks: Asks,
     /// Where its Statements go in the list, which is in any order.
     listed: usize,
@@ -147,6 +185,36 @@ enum Asks {
         properties: Vec<&'static str>,
         at: Stated,
     },
+    AddAlias(&'static str),
+    RetractAlias(Called),
+    Replace(By),
+}
+
+/// What replaced an Edge.
+#[derive(Clone, Copy, Debug)]
+enum By {
+    /// The other of the first two Edges.
+    TheOther,
+    /// The third, which mostly never holds.
+    TheThird,
+    Itself,
+}
+
+/// The name that a caller says a Node was never known by.
+#[derive(Clone, Copy, Debug)]
+enum Called {
+    /// Whether or not the Node has it.
+    Name(&'static str),
+    /// One that it has, counted round, as it is or in another spelling. With
+    /// none, the first of [`NAMES`].
+    Known(usize, Spelling),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Spelling {
+    AsItIs,
+    /// In capitals, and with outer spaces.
+    Another,
 }
 
 /// Where a caller looks, and what it saw there.
@@ -275,7 +343,7 @@ impl Case {
 
             let mut position = 0;
             for asked in &write.calls {
-                let place = NODES[asked.node];
+                let place = PLACES[asked.place];
                 let belief = believe(&history, place)?;
                 let episode = EpisodeId(index as u128);
                 let call = asked.call(episode, drawn.reference, &belief);
@@ -357,8 +425,8 @@ impl How {
 impl Drawn {
     /// The call that a caller makes who reads `belief`.
     fn call(&self, episode: EpisodeId, reference: Instant, belief: &Belief) -> Call {
-        let place = NODES[self.node];
-        let name = self.asks.first_property();
+        let place = PLACES[self.place];
+        let name = self.asks.first_property(place);
         let read = &dates_read(belief, name);
         match &self.asks {
             Asks::Contribute { values, time } => {
@@ -443,12 +511,63 @@ impl Drawn {
                 properties: properties.iter().map(|name| property(name)).collect(),
                 at: at.date(reference, read),
             },
+            Asks::AddAlias(name) => Call::AddAlias {
+                node: node(place),
+                episode,
+                name: (*name).into(),
+            },
+            Asks::RetractAlias(called) => Call::RetractAlias {
+                node: node(place),
+                episode,
+                name: called.name(belief),
+            },
+            Asks::Replace(newer) => Call::Replace {
+                older: edge(place),
+                newer: edge(match newer {
+                    By::TheOther if self.place == EDGE => PLACES[NEWER],
+                    By::TheOther => PLACES[EDGE],
+                    By::TheThird => PLACES[NEWER + 1],
+                    By::Itself => place,
+                }),
+                episode,
+            },
+        }
+    }
+}
+
+fn node(place: Place) -> NodeId {
+    match place {
+        Place::Node(node) => node,
+        Place::Edge(_) => panic!("an Alias is drawn for an Edge"),
+    }
+}
+
+fn edge(place: Place) -> EdgeId {
+    match place {
+        Place::Edge(edge) => edge,
+        Place::Node(_) => panic!("a Replacement is drawn for a Node"),
+    }
+}
+
+impl Called {
+    fn name(self, belief: &Belief) -> String {
+        let (nth, spelling) = match self {
+            Called::Name(name) => return name.into(),
+            Called::Known(nth, spelling) => (nth, spelling),
+        };
+        let known = belief.aliases.iter().nth(nth % belief.aliases.len().max(1));
+        let name = known.map_or(NAMES[0][0], String::as_str);
+        match spelling {
+            Spelling::AsItIs => name.into(),
+            Spelling::Another => format!(" {}\t", name.to_uppercase()),
         }
     }
 }
 
 impl Asks {
-    fn first_property(&self) -> &'static str {
+    /// The property that a caller looks at. With none named, that is whether an
+    /// Edge holds.
+    fn first_property(&self, place: Place) -> &'static str {
         let first = match self {
             Asks::Contribute { values, .. } | Asks::Correct { values, .. } => {
                 values.first().map(|(name, _)| *name)
@@ -457,8 +576,12 @@ impl Asks {
                 properties.first().copied()
             }
             Asks::MoveDate { property, .. } => Some(*property),
+            Asks::AddAlias(_) | Asks::RetractAlias(_) | Asks::Replace(_) => None,
         };
-        first.unwrap_or("p")
+        first.unwrap_or(match place {
+            Place::Node(_) => "p",
+            Place::Edge(_) => HOLDS,
+        })
     }
 }
 
@@ -519,21 +642,61 @@ impl Look {
 // The strategies.
 
 pub(super) fn case() -> impl Strategy<Value = Case> {
-    let any_calls = proptest::collection::vec(write(asks().boxed(), 15), 1..14);
-    let contributions = proptest::collection::vec(write(contribute().boxed(), 9), 1..14);
-    let writes = prop_oneof![
-        2 => (write(contribute().boxed(), 15), any_calls).prop_map(|(first, mut writes)| {
+    prop_oneof![
+        2 => in_any_order(drawn_episodes(1..7, 1), about_nodes()),
+        2 => in_any_order(drawn_episodes(1..7, 1), about_edges()),
+        2 => in_any_order(alias_episodes(), about_aliases()),
+        6 => aimed(),
+    ]
+}
+
+fn in_any_order(
+    episodes: impl Strategy<Value = Vec<DrawnEpisode>>,
+    writes: impl Strategy<Value = Vec<Write>>,
+) -> impl Strategy<Value = Case> {
+    (episodes, writes).prop_map(|(episodes, writes)| Case { episodes, writes })
+}
+
+/// Mostly alike, so that often the Recorded time decides.
+fn alias_episodes() -> impl Strategy<Value = Vec<DrawnEpisode>> {
+    prop_oneof![1 => drawn_episodes(1..7, 1), 2 => drawn_episodes(1..7, 6)]
+}
+
+/// Mostly about the first Node. All but one in `second` are.
+fn a_node(second: u32) -> impl Strategy<Value = usize> {
+    prop_oneof![second - 1 => Just(NODE), 1 => Just(NODE + 1)]
+}
+
+fn about_nodes() -> impl Strategy<Value = Vec<Write>> {
+    let any_calls = proptest::collection::vec(write(a_node(15), asks(Of::Node)), 1..14);
+    let contributions = proptest::collection::vec(write(a_node(9), contribute(Of::Node)), 1..14);
+    prop_oneof![
+        2 => (write(a_node(15), contribute(Of::Node)), any_calls).prop_map(|(first, mut writes)| {
             writes.insert(0, first);
             writes
         }),
         1 => contributions,
-    ];
-    let in_any_order =
-        (drawn_episodes(1..7, 1), writes).prop_map(|(episodes, writes)| Case { episodes, writes });
-    prop_oneof![1 => in_any_order, 1 => aimed()]
+    ]
 }
 
-/// A call about the property `p`, for the lists in [`aimed`].
+/// The first two Edges are each said to hold, and then come any calls.
+fn about_edges() -> impl Strategy<Value = Vec<Write>> {
+    let any_edge = prop_oneof![7 => Just(EDGE), 5 => Just(NEWER), 1 => Just(NEWER + 1)];
+    (
+        write(Just(EDGE), contribute(Of::Edge)),
+        write(Just(NEWER), contribute(Of::Edge)),
+        proptest::collection::vec(write(any_edge, asks(Of::Edge)), 1..13),
+    )
+        .prop_map(|(first, second, writes)| [first, second].into_iter().chain(writes).collect())
+}
+
+/// So many that several are of one name, and now and then another call.
+fn about_aliases() -> impl Strategy<Value = Vec<Write>> {
+    let asks = prop_oneof![12 => alias(), 1 => asks(Of::Node)];
+    proptest::collection::vec(write(a_node(15), asks), 5..14)
+}
+
+/// A call about one property, for the lists in [`aimed`].
 #[derive(Clone, Copy, Debug)]
 enum Step {
     /// A value, its start and its end.
@@ -547,7 +710,11 @@ enum Step {
     MoveLast(On),
     /// Its date.
     End(On),
+    Replace(By),
 }
+
+/// The index in [`PLACES`] of what a call is about, and the property.
+type About = (usize, &'static str);
 
 /// A side in a [`Step`].
 #[derive(Clone, Copy, Debug)]
@@ -564,27 +731,39 @@ enum On {
     Read,
     /// The month or the year of a date that is read.
     Around,
+    /// The month or the year of the nth of the three instants.
+    AroundNth(usize),
 }
 
 /// A list of calls, each with the Authority of its Episode, if the list needs
 /// one.
 #[derive(Clone, Debug)]
 struct Steps {
-    calls: Vec<(Option<i32>, Step)>,
+    calls: Vec<(Option<i32>, About, Step)>,
     /// The Episode of this call is retracted after the last one.
     retracted: Option<usize>,
+    /// The Reference time of every Episode, if the list needs one.
+    reference: Option<&'static str>,
 }
+
+/// Before and after every date in [`INSTANTS`].
+const BEFORE: &str = "2023-06-01T00:00:00Z";
+const AFTER: &str = "2024-05-01T00:00:00Z";
 
 /// Lists of calls, each for something that calls in any order rarely reach.
 /// Each call is by an Episode of its own. The dates in words are from three
 /// instants, earliest first, so that they meet.
 fn aimed() -> impl Strategy<Value = Case> {
-    use On::{Any, Around, Nth, Open, Read, Reference};
+    use By::{TheOther, TheThird};
+    use On::{Any, Around, AroundNth, Nth, Open, Read, Reference};
     use Side::{From, To};
-    use Step::{Contribute, Correct, End, MoveDate, MoveLast, Retract};
-    let steps = |calls| Steps {
-        calls,
+    use Step::{Contribute, Correct, End, MoveDate, MoveLast, Replace, Retract};
+    let steps = |calls: Vec<(Option<i32>, Step)>| Steps {
+        calls: (calls.into_iter())
+            .map(|(by, step)| (by, (NODE, "p"), step))
+            .collect(),
         retracted: None,
+        reference: None,
     };
     let of_any_authority = |calls: Vec<Step>| steps(calls.into_iter().map(|s| (None, s)).collect());
     // A run that ends only because a retracted Correction rejects up to there
@@ -631,6 +810,13 @@ fn aimed() -> impl Strategy<Value = Case> {
         (Some(2), End(Any)),
         (Some(1), Correct("b", Open, Any)),
         (Some(0), End(Any)),
+    ]);
+    // An End inside the end of a Correction that is stored before it and ranks
+    // above it, so only the stored order says that it is not taken back.
+    let end_after_the_correction = steps(vec![
+        (Some(0), Contribute("a", Open, Open)),
+        (Some(1), Correct("b", Open, AroundNth(1))),
+        (Some(0), End(Nth(1))),
     ]);
     // The end is moved and moved back, and then the start is moved to where the
     // second move put the end. Without the move back, those two would leave no
@@ -712,12 +898,20 @@ fn aimed() -> impl Strategy<Value = Case> {
         (Some(1), End(Nth(1))),
         (Some(0), Contribute("b", Nth(2), Open)),
     ]);
-    let lists = prop_oneof![
+    // A Correction takes back an end that what it names has only after step 4,
+    // because an earlier Correction was cut to it.
+    let taken_back_after_a_cut = steps(vec![
+        (Some(0), Contribute("a", Any, Nth(1))),
+        (Some(0), Correct("b", Open, Open)),
+        (Some(0), Correct("b", Open, Around)),
+    ]);
+    let of_one_property = prop_oneof![
         3 => Just(ended_by_a_rejection),
-        3 => Just(behind_the_reading),
+        6 => Just(behind_the_reading),
         2 => Just(says_nothing),
         5 => Just(named_and_then_says_nothing),
         3 => Just(ends_that_stay),
+        2 => Just(end_after_the_correction),
         3 => Just(moves_that_leave_no_time),
         2 => Just(goes_back),
         2 => Just(moved_to_itself),
@@ -726,48 +920,220 @@ fn aimed() -> impl Strategy<Value = Case> {
         3 => Just(taken_back_past_a_start),
         2 => Just(taken_back_narrows_nothing),
         2 => Just(cut_by_the_finest),
-        1 => Just(end_before_a_lower_end),
+        2 => Just(end_before_a_lower_end),
+        3 => Just(taken_back_after_a_cut),
     ];
-    let instants = subsequence(INSTANTS.to_vec(), 3);
-    let writes = (lists, instants).prop_flat_map(|(steps, mut instants)| {
-        instants.sort_unstable();
-        let writes = steps
-            .calls
-            .into_iter()
-            .enumerate()
-            .map(|(episode, (by, step))| {
-                (0..3u32, step.asks(&instants), any::<usize>()).prop_map(
-                    move |(after, asks, listed)| {
-                        let write = Write {
-                            episode,
-                            after,
-                            calls: vec![Drawn {
-                                node: 0,
-                                asks,
-                                listed,
-                            }],
-                        };
-                        (by, write)
-                    },
-                )
-            });
-        (writes.collect::<Vec<_>>(), Just(steps.retracted))
+    let of_one_property = (of_one_property, any::<bool>()).prop_map(|(steps, on_an_edge)| {
+        if on_an_edge {
+            steps.on_an_edge()
+        } else {
+            steps
+        }
     });
-    (drawn_episodes(6..7, 5), writes).prop_map(|(mut episodes, (writes, retracted))| {
-        for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
-            episode.authority = by.unwrap_or(episode.authority);
-        }
-        if let Some(call) = retracted {
-            episodes[call].gone = Some(Gone {
-                after: writes.len() - 1,
-                how: How::Retracted,
-            });
-        }
-        Case {
-            episodes,
-            writes: writes.into_iter().map(|(_, write)| write).collect(),
-        }
-    })
+    const HELD: About = (EDGE, HOLDS);
+    const BY: About = (NEWER, HOLDS);
+    let about_edges = |calls| Steps {
+        calls,
+        retracted: None,
+        reference: None,
+    };
+    // A repeat of a property leaves a lower End of its Edge out of its base, and
+    // so takes the start that the property had until then. The last call makes
+    // the Edge hold before that start, where a repeat with an open one reads.
+    let past_a_lower_end = Steps {
+        reference: Some(AFTER),
+        ..about_edges(vec![
+            (Some(0), (EDGE, "p"), Contribute("a", Nth(1), Open)),
+            (Some(0), HELD, End(Nth(2))),
+            (Some(1), (EDGE, "p"), Contribute("a", Open, Open)),
+            (Some(1), HELD, Contribute("", Nth(0), Open)),
+        ])
+    };
+    // The same with a lower Replacement.
+    let past_a_lower_replacement = Steps {
+        reference: Some(AFTER),
+        ..about_edges(vec![
+            (Some(0), (EDGE, "p"), Contribute("a", Nth(1), Open)),
+            (Some(0), BY, Contribute("", Nth(2), Open)),
+            (Some(0), HELD, Replace(TheOther)),
+            (Some(1), (EDGE, "p"), Contribute("a", Open, Open)),
+            (Some(1), HELD, Contribute("", Nth(0), Open)),
+        ])
+    };
+    // A Correction of the newer Edge that ends where that Edge starts says
+    // nothing, and the older Edge still ends at the start that it states.
+    let start_of_one_that_says_nothing = Steps {
+        reference: Some(BEFORE),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Open, Open)),
+            (Some(0), BY, Contribute("", Nth(1), Any)),
+            (Some(0), HELD, Replace(TheOther)),
+            (Some(0), BY, Correct("", Nth(0), Nth(1))),
+        ])
+    };
+    // The start of the newer Edge is moved, corrected or retracted, before or
+    // after the Replacement is said.
+    let moved_start = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), BY, Contribute("", Nth(1), Any)),
+        (Some(0), HELD, Replace(TheOther)),
+        (Some(0), BY, MoveDate(From, Any)),
+    ]);
+    let corrected_start = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), BY, Contribute("", Nth(1), Any)),
+        (Some(0), HELD, Replace(TheOther)),
+        (None, BY, Correct("", Any, Open)),
+        (Some(0), BY, Contribute("", Any, Any)),
+    ]);
+    let corrected_before = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Any)),
+        (Some(0), BY, Contribute("", Nth(1), Open)),
+        (Some(0), BY, Correct("", Open, Any)),
+        (Some(0), HELD, Replace(TheOther)),
+        (Some(0), BY, Contribute("", Any, Any)),
+    ]);
+    let retracted_start = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), BY, Contribute("", Nth(1), Open)),
+        (Some(0), HELD, Replace(TheOther)),
+        (None, BY, Retract),
+        (Some(0), BY, Contribute("", Any, Any)),
+    ]);
+    // The older Edge stops holding and then holds again, and the Replacement
+    // lasts only until one of those.
+    let holds_again = Steps {
+        reference: Some(BEFORE),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Open, Nth(1))),
+            (Some(0), HELD, Contribute("", Nth(2), Any)),
+            (Some(0), BY, Contribute("", Any, Any)),
+            (Some(0), BY, Contribute("", Nth(0), Open)),
+            (Some(0), HELD, Replace(TheOther)),
+        ])
+    };
+    let replaced_twice = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), BY, Contribute("", Nth(2), Open)),
+        (Some(0), (NEWER + 1, HOLDS), Contribute("", Nth(1), Open)),
+        (None, HELD, Replace(TheOther)),
+        (Some(0), HELD, Replace(TheThird)),
+        (None, (EDGE, "p"), Contribute("a", Any, Open)),
+    ]);
+    let replaced_by_each_other = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), BY, Contribute("", Nth(1), Open)),
+        (Some(0), HELD, Replace(TheOther)),
+        (Some(0), BY, Replace(TheOther)),
+        (Some(0), HELD, Contribute("", Nth(2), Any)),
+    ]);
+    // A rejection of a start of the newer Edge goes on to the end of the same
+    // statement.
+    let start_taken_back = Steps {
+        reference: Some(BEFORE),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Open, Open)),
+            (Some(0), BY, Contribute("", Open, Nth(0))),
+            (Some(0), BY, Contribute("", Nth(0), Nth(1))),
+            (Some(0), HELD, Replace(TheOther)),
+            (Some(0), BY, Correct("", Open, Around)),
+        ])
+    };
+    // A retracted statement still says since when the older Edge was there.
+    let there_since_a_retracted_start = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), HELD, Retract),
+        (Some(0), HELD, Contribute("", Nth(2), Open)),
+        (Some(0), BY, Contribute("", Nth(1), Open)),
+        (Some(0), HELD, Replace(TheOther)),
+    ]);
+    // A Replacement lasts until an End of lower Authority, and the Edge is said
+    // to hold again from there.
+    let replaced_before_a_lower_end = about_edges(vec![
+        (Some(0), HELD, Contribute("", Nth(0), Open)),
+        (Some(0), HELD, End(Nth(2))),
+        (Some(0), BY, Contribute("", Nth(1), Open)),
+        (Some(1), HELD, Replace(TheOther)),
+        (Some(0), HELD, Contribute("", Nth(2), Open)),
+    ]);
+    // A Correction of whether the Edge holds takes back an End, and a repeat of
+    // a property leaves that End out of its base.
+    let end_of_the_edge_taken_back = Steps {
+        reference: Some(AFTER),
+        ..about_edges(vec![
+            (Some(0), (EDGE, "p"), Contribute("a", Open, Open)),
+            (Some(0), HELD, End(Nth(1))),
+            (Some(0), HELD, Correct("", Open, Around)),
+            (Some(1), (EDGE, "p"), Contribute("a", Any, Any)),
+            (Some(1), HELD, Contribute("", Nth(0), Open)),
+        ])
+    };
+    let of_edges = prop_oneof![
+        1 => Just(past_a_lower_end),
+        1 => Just(past_a_lower_replacement),
+        2 => Just(start_of_one_that_says_nothing),
+        2 => Just(moved_start),
+        1 => Just(corrected_start),
+        1 => Just(corrected_before),
+        1 => Just(retracted_start),
+        1 => Just(holds_again),
+        1 => Just(replaced_twice),
+        1 => Just(replaced_by_each_other),
+        1 => Just(start_taken_back),
+        1 => Just(there_since_a_retracted_start),
+        1 => Just(replaced_before_a_lower_end),
+        1 => Just(end_of_the_edge_taken_back),
+    ];
+    let lists = prop_oneof![1 => of_one_property, 1 => of_edges];
+    let instants = subsequence(INSTANTS.to_vec(), 3);
+    let writes =
+        (lists, instants).prop_flat_map(|(steps, mut instants)| {
+            instants.sort_unstable();
+            let writes = steps.calls.into_iter().enumerate().map(
+                |(episode, (by, (place, property), step))| {
+                    (0..3u32, step.asks(property, &instants), any::<usize>()).prop_map(
+                        move |(after, asks, listed)| {
+                            let write = Write {
+                                episode,
+                                after,
+                                calls: vec![Drawn {
+                                    place,
+                                    asks,
+                                    listed,
+                                }],
+                            };
+                            (by, write)
+                        },
+                    )
+                },
+            );
+            (
+                writes.collect::<Vec<_>>(),
+                Just((steps.retracted, steps.reference)),
+            )
+        });
+    (drawn_episodes(7..8, 5), writes).prop_map(
+        |(mut episodes, (writes, (retracted, reference)))| {
+            if let Some(reference) = reference {
+                for episode in &mut episodes {
+                    episode.reference = instant(reference);
+                }
+            }
+            for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
+                episode.authority = by.unwrap_or(episode.authority);
+            }
+            if let Some(call) = retracted {
+                episodes[call].gone = Some(Gone {
+                    after: writes.len() - 1,
+                    how: How::Retracted,
+                });
+            }
+            Case {
+                episodes,
+                writes: writes.into_iter().map(|(_, write)| write).collect(),
+            }
+        },
+    )
 }
 
 /// After every date, by a caller that saw what is believed.
@@ -776,8 +1142,29 @@ const LAST: Look = Look {
     saw: Saw::WhatIsBelieved,
 };
 
+impl Steps {
+    /// The same about a property of an Edge, which was first said to hold.
+    fn on_an_edge(self) -> Steps {
+        let holds = Step::Contribute("", On::Open, On::Open);
+        let calls = (self.calls.into_iter()).map(|(by, _, step)| (by, (EDGE, "p"), step));
+        Steps {
+            calls: [(Some(0), (EDGE, HOLDS), holds)]
+                .into_iter()
+                .chain(calls)
+                .collect(),
+            retracted: self.retracted.map(|call| call + 1),
+            reference: self.reference,
+        }
+    }
+}
+
 impl Step {
-    fn asks(self, instants: &[&'static str]) -> BoxedStrategy<Asks> {
+    fn asks(self, property: &'static str, instants: &[&'static str]) -> BoxedStrategy<Asks> {
+        // That an Edge holds is said with no value.
+        let values = move |value| match property {
+            HOLDS => vec![],
+            _ => vec![(property, value)],
+        };
         let time = |from: On, to: On| {
             (from.stated(instants), to.stated(instants)).prop_map(|(from, to)| Time {
                 from,
@@ -788,34 +1175,39 @@ impl Step {
         match self {
             Step::Contribute(value, from, to) => time(from, to)
                 .prop_map(move |time| Asks::Contribute {
-                    values: vec![("p", value)],
+                    values: values(value),
                     time,
                 })
                 .boxed(),
             Step::Correct(value, from, to) => (aimed_look(), time(from, to))
                 .prop_map(move |(look, time)| Asks::Correct {
                     look,
-                    values: vec![("p", value)],
+                    values: values(value),
                     time,
                 })
                 .boxed(),
             Step::Retract => Just(Asks::Retract {
                 look: LAST,
-                properties: vec!["p"],
+                properties: vec![property],
             })
             .boxed(),
             Step::MoveDate(side, to) => {
-                move_date(aimed_look(), Just("p"), Just(side), to.date(instants)).boxed()
+                move_date(aimed_look(), Just(property), Just(side), to.date(instants)).boxed()
             }
-            Step::MoveLast(to) => {
-                move_date(Just(LAST), Just("p"), Just(Side::From), to.date(instants)).boxed()
-            }
+            Step::MoveLast(to) => move_date(
+                Just(LAST),
+                Just(property),
+                Just(Side::From),
+                to.date(instants),
+            )
+            .boxed(),
             Step::End(at) => (at.date(instants))
-                .prop_map(|at| Asks::End {
-                    properties: vec!["p"],
+                .prop_map(move |at| Asks::End {
+                    properties: vec![property],
                     at,
                 })
                 .boxed(),
+            Step::Replace(newer) => Just(Asks::Replace(newer)).boxed(),
         }
     }
 }
@@ -825,7 +1217,7 @@ impl On {
         match self {
             On::Open => Just(None).boxed(),
             On::Any => proptest::option::of(self.date(instants)).boxed(),
-            On::Nth(_) | On::Reference | On::Read | On::Around => {
+            On::Nth(_) | On::Reference | On::Read | On::Around | On::AroundNth(_) => {
                 self.date(instants).prop_map(Some).boxed()
             }
         }
@@ -833,6 +1225,7 @@ impl On {
 
     fn date(self, instants: &[&'static str]) -> BoxedStrategy<Stated> {
         let fine = select(vec![Precision::Day, Precision::Instant]);
+        let vague = select(vec![Precision::Year, Precision::Month]);
         let read =
             |precision| (any::<usize>(), precision).prop_map(|(nth, at)| Stated::Read(nth, at));
         match self {
@@ -844,7 +1237,13 @@ impl On {
             }
             On::Reference => fine.prop_map(Stated::Reference).boxed(),
             On::Read => read(fine).boxed(),
-            On::Around => read(select(vec![Precision::Year, Precision::Month])).boxed(),
+            On::Around => read(vague).boxed(),
+            On::AroundNth(nth) => {
+                let at = instant(instants[nth]);
+                vague
+                    .prop_map(move |precision| Stated::InWords(at, precision))
+                    .boxed()
+            }
         }
     }
 }
@@ -894,11 +1293,17 @@ fn any_instant() -> impl Strategy<Value = Instant> {
     })
 }
 
-/// One to three calls, all but one in `second` of them about the first Node.
-fn write(asks: BoxedStrategy<Asks>, second: u32) -> impl Strategy<Value = Write> {
-    let node = prop_oneof![second - 1 => Just(0usize), 1 => Just(1)];
-    let drawn = (node, asks, any::<usize>())
-        .prop_map(|(node, asks, listed)| Drawn { node, asks, listed })
+/// One to three calls.
+fn write(
+    place: impl Strategy<Value = usize> + 'static,
+    asks: impl Strategy<Value = Asks> + 'static,
+) -> impl Strategy<Value = Write> {
+    let drawn = (place, asks, any::<usize>())
+        .prop_map(|(place, asks, listed)| Drawn {
+            place,
+            asks,
+            listed,
+        })
         .boxed();
     let calls = prop_oneof![
         3 => proptest::collection::vec(drawn.clone(), 1),
@@ -911,21 +1316,57 @@ fn write(asks: BoxedStrategy<Asks>, second: u32) -> impl Strategy<Value = Write>
     })
 }
 
-/// Any of the calls.
-fn asks() -> impl Strategy<Value = Asks> {
-    prop_oneof![
-        5 => contribute(),
-        3 => (look(), values(), time(ANY, &INSTANTS))
-            .prop_map(|(look, values, time)| Asks::Correct { look, values, time }),
-        1 => (look(), properties())
-            .prop_map(|(look, properties)| Asks::Retract { look, properties }),
-        3 => move_date(look(), one_property(), select(&[Side::From, Side::To][..]), stated(&INSTANTS)),
-        2 => (properties(), stated(&INSTANTS)).prop_map(|(properties, at)| Asks::End { properties, at }),
-    ]
+/// What a call is about.
+#[derive(Clone, Copy, Debug)]
+enum Of {
+    Node,
+    Edge,
 }
 
-fn contribute() -> impl Strategy<Value = Asks> {
-    (values(), time(ANY, &INSTANTS)).prop_map(|(values, time)| Asks::Contribute { values, time })
+/// Any of the calls.
+fn asks(of: Of) -> impl Strategy<Value = Asks> {
+    let of_either = prop_oneof![
+        5 => contribute(of),
+        3 => (look(), values(of), time(ANY, &INSTANTS))
+            .prop_map(|(look, values, time)| Asks::Correct { look, values, time }),
+        2 => (look(), properties(of))
+            .prop_map(|(look, properties)| Asks::Retract { look, properties }),
+        3 => move_date(look(), one_property(of), select(&[Side::From, Side::To][..]), stated(&INSTANTS)),
+        2 => (properties(of), stated(&INSTANTS))
+            .prop_map(|(properties, at)| Asks::End { properties, at }),
+    ];
+    match of {
+        Of::Node => prop_oneof![14 => of_either, 1 => alias()].boxed(),
+        Of::Edge => prop_oneof![14 => of_either, 4 => replace()].boxed(),
+    }
+}
+
+fn contribute(of: Of) -> impl Strategy<Value = Asks> {
+    (values(of), time(ANY, &INSTANTS)).prop_map(|(values, time)| Asks::Contribute { values, time })
+}
+
+fn replace() -> impl Strategy<Value = Asks> {
+    prop_oneof![10 => Just(By::TheOther), 1 => Just(By::TheThird), 1 => Just(By::Itself)]
+        .prop_map(Asks::Replace)
+}
+
+fn alias() -> impl Strategy<Value = Asks> {
+    let spelling = select(&[Spelling::AsItIs, Spelling::Another][..]);
+    let called = prop_oneof![
+        3 => (any::<usize>(), spelling).prop_map(|(nth, spelling)| Called::Known(nth, spelling)),
+        1 => name().prop_map(Called::Name),
+    ];
+    prop_oneof![3 => name().prop_map(Asks::AddAlias), 1 => called.prop_map(Asks::RetractAlias)]
+}
+
+fn name() -> impl Strategy<Value = &'static str> {
+    prop_oneof![
+        6 => select(NAMES[0]),
+        4 => select(NAMES[1]),
+        2 => select(NAMES[2]),
+        2 => select(NAMES[3]),
+        1 => select(NAMES[4]),
+    ]
 }
 
 fn move_date(
@@ -947,23 +1388,35 @@ fn value() -> impl Strategy<Value = &'static str> {
     prop_oneof![6 => Just("a"), 2 => Just("b"), 1 => Just("c")]
 }
 
-fn values() -> impl Strategy<Value = Values> {
+fn values(of: Of) -> impl Strategy<Value = Values> {
+    // With no value, a call about an Edge says only that it holds.
+    let none = match of {
+        Of::Node => 1,
+        Of::Edge => 32,
+    };
     prop_oneof![
         32 => value().prop_map(|p| vec![("p", p)]),
         4 => value().prop_map(|q| vec![("q", q)]),
         4 => (value(), value()).prop_map(|(p, q)| vec![("p", p), ("q", q)]),
-        1 => Just(vec![]),
+        none => Just(vec![]),
     ]
 }
 
-fn one_property() -> impl Strategy<Value = &'static str> {
-    prop_oneof![9 => Just("p"), 1 => Just("q")]
+fn one_property(of: Of) -> impl Strategy<Value = &'static str> {
+    match of {
+        Of::Node => prop_oneof![9 => Just("p"), 1 => Just("q")].boxed(),
+        Of::Edge => prop_oneof![9 => Just(HOLDS), 9 => Just("p"), 1 => Just("q")].boxed(),
+    }
 }
 
-fn properties() -> impl Strategy<Value = Vec<&'static str>> {
+fn properties(of: Of) -> impl Strategy<Value = Vec<&'static str>> {
+    let several = match of {
+        Of::Node => vec!["p", "q"],
+        Of::Edge => vec!["p", HOLDS],
+    };
     prop_oneof![
-        32 => one_property().prop_map(|name| vec![name]),
-        6 => Just(vec!["p", "q"]),
+        32 => one_property(of).prop_map(|name| vec![name]),
+        6 => Just(several),
         1 => Just(vec![]),
     ]
 }

@@ -2,17 +2,17 @@
 //! (ADR-0066). The two are written apart from `RULES.md`, so a history on which
 //! they differ is settled from that text, and the side that is wrong is fixed.
 //!
-//! A case is a list of calls about two Nodes, by Episodes that can wait to be
-//! processed and can be retracted or erased between two calls. Each call is made
-//! from what is believed when its turn comes, as a caller makes it, so the
-//! history holds only what calls can store. Dates, Reference times and Recorded
-//! times each come from a few instants, so that they meet often.
+//! A case is a list of calls about two Nodes or about three Edges that can
+//! replace each other, by Episodes that can wait to be processed and can be
+//! retracted or erased between two calls. Each call is made from what is
+//! believed when its turn comes, as a caller makes it, so the history holds only
+//! what calls can store. Dates, Reference times and Recorded times each come
+//! from a few instants, and Aliases from a few names, so that they meet often.
 //!
-//! At each call, both sides are asked for belief now about its Node, and for
-//! what the call stores or why it is refused. After the last call they are
-//! asked for belief about both Nodes at every known-at where it can change.
-//!
-//! An Edge, an Alias and a Replacement are not drawn yet (#809, #810).
+//! At each call, both sides are asked for belief now about its Node or Edge, and
+//! for what the call stores or why it is refused. After the last call they are
+//! asked for belief about every Node and Edge at every known-at where it can
+//! change.
 //!
 //! `GNOMON_MODEL_CASES` sets how many cases are compared, by default [`CASES`],
 //! on a new random seed each run. nextest ends a test after 180 s, so run a long
@@ -30,7 +30,7 @@ use gnomon_model::statement_model;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestError, TestRunner};
 
-use generator::{Case, NODES, case};
+use generator::{Case, PLACES, case};
 
 /// The cases compared by default.
 const CASES: u32 = 5_000;
@@ -90,7 +90,7 @@ fn agrees(case: &Case) -> Result<(), TestCaseError> {
         agree_on_call,
     )?;
     for known_at in known_ats(&history) {
-        for place in NODES {
+        for place in PLACES {
             agree_on_belief(&history, place, known_at)?;
         }
     }

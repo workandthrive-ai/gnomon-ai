@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 
 use gnomon_model::statement::{
-    Belief, Body, Call, Date, History, Instant, Period, Precision, Property, PropertyName, Side,
-    Statement, StatementId, Value,
+    Belief, Body, Call, Date, History, Instant, Period, Place, Precision, Property, PropertyName,
+    Side, Statement, StatementId, Value,
 };
 use jiff::Timestamp;
 
@@ -124,7 +124,7 @@ pub(super) fn body(body: &Body) -> String {
             )),
             date(*at)
         ),
-        Body::Replacement { newer } => format!("replaced by {newer:?}"),
+        Body::Replacement { newer } => format!("replaced by {:?}", Place::Edge(*newer)),
     }
 }
 
@@ -215,9 +215,34 @@ pub(super) fn call(call: &Call) -> String {
             listed(properties, |name| property(name).into()),
             date(*at)
         ),
-        Call::AddAlias { .. } | Call::RetractAlias { .. } | Call::Replace { .. } => {
-            format!("{call:?}")
-        }
+        Call::AddAlias {
+            node,
+            episode,
+            name,
+        } => format!(
+            "AddAlias about {:?}, Episode {}: {name:?}",
+            Place::Node(*node),
+            episode.0
+        ),
+        Call::RetractAlias {
+            node,
+            episode,
+            name,
+        } => format!(
+            "RetractAlias about {:?}, Episode {}: {name:?}",
+            Place::Node(*node),
+            episode.0
+        ),
+        Call::Replace {
+            older,
+            newer,
+            episode,
+        } => format!(
+            "Replace about {:?}, Episode {}: by {:?}",
+            Place::Edge(*older),
+            episode.0,
+            Place::Edge(*newer)
+        ),
     }
 }
 
@@ -253,7 +278,7 @@ pub(super) fn history(history: &History) -> String {
 /// A kind of Statement that a failing case leaves out would hide what it shows.
 #[test]
 fn a_history_prints_every_kind_of_statement_that_is_drawn() {
-    use gnomon_model::statement::{Episode, EpisodeId, NodeId, Place};
+    use gnomon_model::statement::{EdgeId, Episode, EpisodeId, NodeId};
     use std::collections::BTreeSet;
 
     let at = |text: &str, precision| Date {
@@ -298,13 +323,26 @@ fn a_history_prints_every_kind_of_statement_that_is_drawn() {
             targets: BTreeSet::from([(generator::id(1, 0), Side::From)]),
             at: day,
         },
+        Body::Alias {
+            name: " Émile".into(),
+        },
+        Body::Replacement { newer: EdgeId(2) },
+        Body::Contribution {
+            property: Property::Holds,
+            value: Value::held(),
+            from: None,
+            to: None,
+        },
     ];
     let recorded = at("2024-06-01T00:00:00Z", Precision::Instant)
         .period
         .start();
     let statements = (1..).zip(bodies).map(|(number, body)| Statement {
         id: generator::id(number, 0),
-        place: Place::Node(NodeId(1)),
+        place: match number {
+            ..=6 => Place::Node(NodeId(1)),
+            _ => Place::Edge(EdgeId(1)),
+        },
         episode: EpisodeId(u128::from(number > 1)),
         recorded,
         number,
@@ -327,6 +365,7 @@ fn a_history_prints_every_kind_of_statement_that_is_drawn() {
         "{recorded}, Episode 1: Authority 1, Reference time 2024-06-01T00:00:00Z, retracted never"
     );
     let node = "Node(NodeId(1))";
+    let edge = "Edge(EdgeId(1))";
     assert_eq!(
         printed.lines().collect::<Vec<_>>(),
         [
@@ -335,6 +374,9 @@ fn a_history_prints_every_kind_of_statement_that_is_drawn() {
             format!("  3.0 {node} retract 1.0. {stays}"),
             format!("  4.0 {node} p ended on 2024-03-15. {stays}"),
             format!("  5.0 {node} move the start of 1.0 to 2024-03-15. {stays}"),
+            format!("  6.0 {node} the Alias \" Émile\". {stays}"),
+            format!("  7.0 {edge} replaced by Edge(EdgeId(2)). {stays}"),
+            format!("  8.0 {edge} Holds: true. {stays}"),
         ]
     );
 }
