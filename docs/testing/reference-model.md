@@ -13,10 +13,14 @@ function are beside them in `mod.rs`, which says where each side lives and how i
 to a merge rule changes `RULES.md` first, and then both sides, each written from that text.
 
 - `crates/gnomon-model/src/statement_model.rs` is the model, behind the feature `model`, which is on
-  by default. So far it computes belief about a Node from its Contributions. It panics on an Edge,
-  and on any other kind of Statement that counts.
-- `crates/gnomon-model/tests/statement_nodes.rs` checks that belief on cases worked out by hand from
-  `RULES.md`. The command under "Running the model's tests" runs it too.
+  by default. `belief` computes what is believed about a Node, and `call` what a call about one
+  stores, or why it is refused. So far they cover every kind of Statement about a Node except an
+  Alias. They panic on an Alias and on an Edge, and `call` on a Replacement.
+- Three test files of `crates/gnomon-model/tests` check it on cases worked out by hand from
+  `RULES.md`. `statement_nodes.rs` has belief from Contributions, `statement_kinds.rs` belief from
+  Corrections, Retractions, Ends of validity and Bound statements, and `statement_calls.rs` the
+  calls. They write a history with the helpers in `support/mod.rs`. The command under "Running the
+  model's tests" runs them too.
 - `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
   histories, with no database.
 

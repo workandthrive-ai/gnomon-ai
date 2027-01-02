@@ -5,181 +5,15 @@
 
 #![cfg(feature = "model")]
 
-use std::collections::{BTreeMap, BTreeSet};
+mod support;
+
+use std::collections::BTreeMap;
 
 use gnomon_model::statement::{
-    Body, Date, EdgeId, Episode, EpisodeId, History, Instant, NodeId, Period, Place, Precision,
-    Property, PropertyName, Run, Statement, StatementId, Value,
+    Body, EdgeId, EpisodeId, Instant, NodeId, Period, Place, Precision, Run,
 };
 use gnomon_model::statement_model::belief;
-
-const NODE: Place = Place::Node(NodeId(1));
-
-/// The first instant of a day of 2024.
-fn midnight(month: i8, day: i8) -> Instant {
-    let first: jiff::Timestamp = format!("2024-{month:02}-{day:02}T00:00:00Z")
-        .parse()
-        .expect("a day");
-    Instant::from_microsecond(first.as_microsecond()).expect("in range")
-}
-
-fn day(month: i8, day: i8) -> Period {
-    Period::containing(midnight(month, day), Precision::Day)
-}
-
-fn month(month: i8) -> Period {
-    Period::containing(midnight(month, 1), Precision::Month)
-}
-
-fn year() -> Period {
-    Period::containing(midnight(1, 1), Precision::Year)
-}
-
-/// One Contribution, and the Episode of its own that it comes from.
-#[derive(Clone)]
-struct Said {
-    property: &'static str,
-    value: &'static str,
-    from: Option<Date>,
-    to: Option<Date>,
-    reference: Option<Instant>,
-    authority: i32,
-    recorded: Option<Instant>,
-    retracted: Option<Instant>,
-}
-
-/// `value` of the property `p`, with no dates and Authority 0.
-fn say(value: &'static str) -> Said {
-    Said {
-        property: "p",
-        value,
-        from: None,
-        to: None,
-        reference: None,
-        authority: 0,
-        recorded: None,
-        retracted: None,
-    }
-}
-
-fn stated(period: Period) -> Option<Date> {
-    Some(Date {
-        period,
-        from_reference: false,
-    })
-}
-
-fn from_reference(period: Period) -> Option<Date> {
-    Some(Date {
-        period,
-        from_reference: true,
-    })
-}
-
-impl Said {
-    fn of(self, property: &'static str) -> Said {
-        Said { property, ..self }
-    }
-    fn from(self, period: Period) -> Said {
-        Said {
-            from: stated(period),
-            ..self
-        }
-    }
-    fn until(self, period: Period) -> Said {
-        Said {
-            to: stated(period),
-            ..self
-        }
-    }
-    fn reference(self, at: Instant) -> Said {
-        Said {
-            reference: Some(at),
-            ..self
-        }
-    }
-    fn authority(self, authority: i32) -> Said {
-        Said { authority, ..self }
-    }
-    fn recorded(self, at: Instant) -> Said {
-        Said {
-            recorded: Some(at),
-            ..self
-        }
-    }
-    fn retracted(self, at: Instant) -> Said {
-        Said {
-            retracted: Some(at),
-            ..self
-        }
-    }
-}
-
-/// The Contributions in stored order. One that gives no Reference time has an
-/// instant in December, in stored order, so a test of undated Contributions
-/// gives its own. One that gives no Recorded time has its Reference time.
-fn history(said: &[Said]) -> History {
-    let mut history = History::default();
-    for (i, said) in said.iter().enumerate() {
-        let order = i8::try_from(i).expect("a short history");
-        let episode = EpisodeId(i as u128);
-        let reference = said.reference.unwrap_or(midnight(12, 1 + order));
-        history.episodes.insert(
-            episode,
-            Episode {
-                reference,
-                authority: said.authority,
-                retracted: said.retracted,
-            },
-        );
-        history.statements.push(Statement {
-            id: StatementId(i as u128),
-            place: NODE,
-            episode,
-            recorded: said.recorded.unwrap_or(reference),
-            number: i as u64,
-            position: 0,
-            body: Body::Contribution {
-                property: named(said.property),
-                value: Value(said.value.into()),
-                from: said.from,
-                to: said.to,
-            },
-        });
-    }
-    history
-}
-
-fn named(property: &str) -> Property {
-    Property::Named(PropertyName(property.into()))
-}
-
-fn run(value: &str, from: Option<Period>, to: Option<Period>) -> Run {
-    Run {
-        value: Value(value.into()),
-        from,
-        to,
-    }
-}
-
-/// Asserts all of the belief held now about the Node, which has only `p`.
-#[track_caller]
-fn reads(said: &[Said], runs: &[Run]) {
-    reads_at(&history(said), None, runs);
-}
-
-/// As [`reads`], at a known-at. No runs means that `p` has no entry.
-#[track_caller]
-fn reads_at(history: &History, known_at: Option<Instant>, runs: &[Run]) {
-    let belief = belief(history, NODE, known_at);
-    let expected = if runs.is_empty() {
-        BTreeMap::new()
-    } else {
-        BTreeMap::from([(named("p"), runs.to_vec())])
-    };
-    assert_eq!(belief.properties, expected);
-    assert!(belief.aliases.is_empty());
-}
+use support::*;
 
 #[test]
 fn a_contribution_reads_over_the_dates_it_states() {
@@ -369,14 +203,6 @@ fn what_is_said_of_another_node_does_not_count() {
     reads_at(&history, None, &[run("a", None, None)]);
 }
 
-/// As [`Said::from`], with a date taken from the Reference time.
-fn undated_change(value: &'static str, from: Period) -> Said {
-    Said {
-        from: from_reference(from),
-        ..say(value)
-    }
-}
-
 #[test]
 fn a_vaguer_date_reads_as_a_finer_one_inside_it() {
     let from_the_day = [run("a", Some(day(3, 15)), None)];
@@ -479,11 +305,11 @@ fn only_an_equal_or_higher_authority_narrows_a_date() {
 #[test]
 fn a_date_from_the_reference_time_narrows_nothing_and_can_be_narrowed() {
     reads(
-        &[say("a").from(month(3)), undated_change("a", day(3, 15))],
+        &[say("a").from(month(3)), say("a").from(day(3, 15)).undated()],
         &[run("a", Some(month(3)), None)],
     );
     reads(
-        &[undated_change("a", month(3)), say("a").from(day(3, 15))],
+        &[say("a").from(month(3)).undated(), say("a").from(day(3, 15))],
         &[run("a", Some(day(3, 15)), None)],
     );
 }
@@ -711,7 +537,9 @@ fn a_date_from_the_reference_time_is_a_stated_date_of_a_repeat() {
     reads(
         &[
             say("a").from(day(1, 10)),
-            undated_change("a", day(3, 15))
+            say("a")
+                .from(day(3, 15))
+                .undated()
                 .reference(midnight(3, 15))
                 .authority(1),
             say("b").from(day(2, 1)).until(day(3, 1)),
@@ -768,11 +596,9 @@ fn an_edge_is_not_covered_yet() {
 }
 
 #[test]
-#[should_panic(expected = "a Statement that is not a Contribution of a property")]
-fn another_kind_of_statement_is_not_covered_yet() {
+#[should_panic(expected = "an Alias is #810")]
+fn an_alias_is_not_covered_yet() {
     let mut history = history(&[say("a")]);
-    history.statements[0].body = Body::Retraction {
-        targets: BTreeSet::new(),
-    };
+    history.statements[0].body = Body::Alias { name: "a".into() };
     belief(&history, NODE, None);
 }
