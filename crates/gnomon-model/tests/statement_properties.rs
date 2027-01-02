@@ -588,12 +588,13 @@ fn belief_changes_only_when_something_is_recorded(drawn: &Drawn) -> Result<(), T
     let history = drawn.history();
     let changes = changes(&history);
     let ends = [Instant::MIN, Instant::MAX];
-    // Just after each change and a second later, when nothing was recorded, and
-    // the Reference times, which are Valid time and change nothing known.
+    // Just before each change, just after it and a second later, when nothing was
+    // recorded, and the Reference times, which are Valid time and change nothing
+    // known.
     let after = |at: Instant, by| Instant::from_microsecond(at.microsecond() + by).unwrap();
     let between = changes
         .iter()
-        .flat_map(|at| [after(*at, 1), after(*at, 1_000_000)]);
+        .flat_map(|at| [-1, 1, 1_000_000].map(|by| after(*at, by)));
     let references = history.episodes.values().map(|e| e.reference);
     let probes: BTreeSet<Instant> = between.chain(references).chain(ends).collect();
     for place in PLACES {
