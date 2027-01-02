@@ -36,9 +36,9 @@ Belief is asked for at a known-at, or for now. A statement counts when all of th
 
 With no known-at, every stored statement whose Episode is in the History and not retracted counts.
 
-Nothing else has any effect. A Correction, a Retraction or a Bound that names a statement that does
-not count, or that is gone, is computed as if it did not name it. From here on, "statement" means
-one that counts.
+Nothing else has any effect. A Correction, a Retraction or a Bound statement that names a statement
+that does not count, or that is gone, is computed as if it did not name it. From here on,
+"statement" means one that counts.
 
 ## Orders
 
@@ -70,25 +70,30 @@ dates in step 4.
 
 ## Step 2: Bound statements
 
-A Bound applies only if none of the statements it names has a higher Authority than its own.
+A Bound statement applies only if none of the statements it names has a higher Authority than its
+own.
 
-Take one named statement and the Bounds that apply to it, highest rank first. For the side that a
-Bound names, its *proposal* is:
+Take one named statement and the Bound statements that apply to it, highest rank first. For the side
+that a Bound statement names, its *proposal* is:
 
-- the date the statement itself holds on that side, when that date is inside the Bound's date,
-  because a vaguer date never removes a finer one
-- the Bound's date in any other case
+- the date the statement itself holds on that side, when that date is inside the Bound statement's
+  date, because a vaguer date never removes a finer one
+- the Bound statement's date in any other case
 
-The Bound sets the side to its proposal. It does nothing if a higher Bound has set that side, or if
-a higher Bound has set the other side and the two would leave no time. A Bound that did nothing does
-not stop a lower one from setting the side.
+The Bound statement sets the side to its proposal, with that date's mark `from_reference`. It does
+nothing if a higher Bound statement has set that side, or if a higher Bound statement has set the
+other side and the two would leave no time. A Bound statement that did nothing does not stop a lower
+one from setting the side.
 
-After the last Bound, if only one side is set, and it and the date the statement itself holds on the
-other side leave no time, then the side goes back to the date the statement holds. No lower Bound is
-tried again.
+After the last Bound statement, if only one side is set, and it and the date the statement itself
+holds on the other side leave no time, then the side goes back to the date the statement holds. No
+lower Bound statement is tried again.
 
-A Bound can move the `from` of an End. It never names an Alias, a Retraction, a Bound, a Replacement
-or the `to` of an End, and never both sides of one statement.
+Each side that a Bound statement names is worked out by itself, so one can move while another does
+not. The groups of ADR-0008, which move together or not at all, belong to the core on `main` (#757).
+
+A Bound statement can move the `from` of an End. It never names an Alias, a Retraction, a Bound
+statement, a Replacement or the `to` of an End, and never both sides of one statement.
 
 ## Step 3: a vaguer date reads as a finer one
 
@@ -158,9 +163,9 @@ of the starts. There is always one. A side where the reading never changes is op
 
 Every date that any step gives a statement is one that some statement states, so a reading changes
 only where a stated date starts. For one place these are the dates held by its value statements,
-Ends and Bounds and, for an Edge with a Replacement, the dates of the same kinds of statement of
-`Holds` of the newer Edge. Between two neighbouring starts no reading changes. So it is exact to
-read at each start and once before the first.
+Ends and Bound statements and, for an Edge with a Replacement, the dates of the same kinds of
+statement of `Holds` of the newer Edge. Between two neighbouring starts no reading changes. So it is
+exact to read at each start and once before the first.
 
 ## Step 4: dates nobody stated
 
@@ -176,21 +181,25 @@ the Contribution did not state takes the date on that side of the run around the
 those sides stay open. This is how a repeat keeps the dates already held.
 
 **Correction.** It is never a repeat. It applies only where what it replaces applied. Take the
-statements it names that have its own property and some time. With none, it keeps its stated dates.
-Otherwise it is cut:
+statements it names that have its own property and some time, rejected or not, with their dates
+after step 4. With none, it keeps its stated dates. Otherwise it is cut. "Its own" date is its
+stated one.
 
-- Its `from` becomes the earliest `from` of theirs, if that starts later than its own. If one of
-  theirs is open, nothing is cut on that side.
-- Its `to` becomes the latest `to` of theirs, if that starts earlier than its own. If one of theirs
-  is open, nothing is cut on that side.
+- Its `from` becomes the earliest `from` of theirs, if its own is open or starts earlier than that.
+  If one of theirs is open, nothing is cut on that side.
+- Its `to` becomes the latest `to` of theirs, if its own is open or starts later than that. If one
+  of theirs is open, nothing is cut on that side.
 - Where several of theirs start at that same instant, it takes the finest date. Where its own date
   starts there, it keeps its own.
 
-A Correction that this leaves with no time says nothing. It gives no value and has no dates, but it
-still rejects.
+A Correction that this leaves with no time says nothing. It gives no value and has no dates after
+step 4. Its stated dates still count in every rule that uses stated dates: in step 3, for what it
+rejects, for the date where a reading changes, and for the start of a newer Edge. The one exception
+is that MoveDate does not name it.
 
-**End.** Its `to` is the date of the end of the run around the start of its `at`, in its base. So it
-lasts until the reading would have changed anyway. Its base leaves nothing out.
+**End.** Its `to` is the date of the end of the run around the start of its stated `from`, which is
+where a Bound statement has moved it, if one has. The run is that of its base. So it lasts until the
+reading would have changed anyway. Its base leaves nothing out.
 
 **Replacement.** It is a statement of `Holds` of the older Edge, and gives it nothing.
 
@@ -198,7 +207,8 @@ lasts until the reading would have changed anyway. Its base leaves nothing out.
   was stored: the start of its stated `from`, or its Episode's Reference time when that side is
   open.
 - The newer Edge has the stated `from` of each value statement of its `Holds`, whenever it was
-  stored, leaving out rejected dates.
+  stored, leaving out rejected dates. A Correction that says nothing gives its stated `from` here
+  too.
 - The Replacement's `from` is the earliest date of the newer Edge that starts after the earliest
   anchor of the older one. Of several at the same instant, it is the finest.
 - Its `to` is worked out from its base as that of an End is, from the start of its `from`.
@@ -206,15 +216,15 @@ lasts until the reading would have changed anyway. Its base leaves nothing out.
 With no anchor, or no such date, it says nothing. The newer Edge's dates are after step 3, so they
 need none of its step 4.
 
-A statement that says nothing has no time and no dates, and is in no base.
+A statement that says nothing has no time and no dates after step 4, and is in no base.
 
 ## Belief
 
 Belief about a place has the runs that read a value, for each property, from all statements with
 their dates after step 4. `Holds` of an Edge is among them.
 
-One property can be computed from its own statements and, on an Edge, those of `Holds`. A Replacement
-also needs the statements of `Holds` of the newer Edge.
+One property can be computed from its own statements and, on an Edge, those of `Holds`. A
+Replacement also needs the statements of `Holds` of the newer Edge.
 
 ## Aliases
 
@@ -222,10 +232,11 @@ Two names are the same Alias when they are equal without outer spaces and withou
 Rust's `str::trim`, and then `str::to_lowercase`.
 
 - Each Alias statement is a Contribution of one name for a Node. It has no Valid time, so no
-  Correction, End or Bound reaches it. Nothing in steps 1 to 5 applies to it.
+  Correction, End or Bound statement reaches it. Nothing in steps 1 to 5 applies to it.
 - A Retraction rejects the Alias statements it names that do not rank above it.
-- Belief about a Node has one Alias for each name that some statement gives and that is not
-  rejected. It is spelled as the highest-ranked of those statements spells it, without outer spaces.
+- Belief about a Node has one Alias for each name that some Alias statement gives that is not
+  rejected. The highest-ranked Alias statement of that name that is not rejected gives the spelling,
+  without outer spaces.
 - A name stated again after a Retraction is an Alias again, because the Retraction names only
   statements stored before it.
 - A value of a property called `name` is not an Alias.
@@ -276,15 +287,17 @@ finer date.
     behind the reading at `at` whose date on that side, after step 4, starts there. A statement that
     says nothing is not named.
   - `Nothing` if that names no side.
-  - `NoTime` if the new date, in place of `old`, would leave the run, or one of the statements named
-    with its dates after step 4, with no time. This check is not made when the new date starts where
-    `old` starts.
-  - It stores one Bound with the new date.
+  - `NoTime` if the run would have no time with the new date on the side moved. Also if a statement
+    named would have none with the new date on the side named and its date after step 4 on the other
+    side. The new date goes on the side named even where step 4 had cut that side to a date other
+    than `old`. Neither check is made when the new date starts where `old` starts.
+  - It stores one Bound statement with the new date.
 - **End.** It stores one End for each property named that reads a value at the start of `at` and the
   same value just before it. `Nothing` if there is none. To end an Edge, a caller names `Holds`.
 - **Replace.** `Nothing` in any of these cases: the two Edges are the same one, one of them never
-  holds, or no value statement of the newer Edge's `Holds` has a stated `from`. It stores one
-  Replacement about the older Edge.
+  holds, or no value statement of the newer Edge's `Holds` has a stated `from`. A rejected `from` is
+  enough here, although it ends nothing while it is rejected. It stores one Replacement about the
+  older Edge.
 
 ## Examples
 
