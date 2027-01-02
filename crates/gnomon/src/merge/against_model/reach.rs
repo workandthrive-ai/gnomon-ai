@@ -5,6 +5,7 @@
 
 mod aliases;
 mod edges;
+mod repeats;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -37,7 +38,7 @@ const FLOOR: u32 = 100;
 const RARE_FLOOR: u32 = 20;
 
 /// What calls seldom reach.
-const RARE: [&str; 24] = [
+const RARE: [&str; 27] = [
     "Correct: NoTime",
     "MoveDate names a start and an end",
     "MoveDate names what a Correction that stays rejects there",
@@ -55,6 +56,9 @@ const RARE: [&str; 24] = [
     "a Retraction rejects the start of a newer Edge",
     "a date from the Reference time does not narrow",
     "a date from the Reference time is moved to itself",
+    "a later Correction would mark a date that a repeat takes",
+    "a repeat looks at an ending of its Edge that a later rejection moves",
+    "a repeat looks at an End that a later rejection moves",
     "a repeat looks past a lower End of its Edge",
     "a repeat looks past a lower Replacement of its Edge",
     "an Edge holds again after a Replacement",
@@ -238,6 +242,7 @@ fn rules(history: &History, place: Place) -> Vec<(&'static str, bool)> {
     ));
     rules.extend(silent(history, place));
     rules.extend(bounds(history, place));
+    rules.extend(repeats::rules(history, place));
     rules
 }
 
@@ -360,6 +365,25 @@ fn cut_to(
     let belief = statement_model::belief(&history, place, None);
     let run = (belief.properties[property].iter()).find(|run| run.value == mark);
     run.expect("nothing ranks above it").clone()
+}
+
+/// The history in which a Contribution states these dates on the sides that it
+/// left open.
+fn taking(history: &History, contribution: StatementId, dates: &Run) -> History {
+    let taken = |own: Option<Date>, taken: Option<Period>, side| {
+        own.or(Some(Date {
+            period: taken.unwrap_or(limit(side)),
+            from_reference: false,
+        }))
+    };
+    let mut history = history.clone();
+    for s in (history.statements.iter_mut()).filter(|s| s.id == contribution) {
+        if let Body::Contribution { from, to, .. } = &mut s.body {
+            *from = taken(*from, dates.from, Side::From);
+            *to = taken(*to, dates.to, Side::To);
+        }
+    }
+    history
 }
 
 /// Whether the Correction `s` says nothing. A Contribution far after every other

@@ -75,6 +75,14 @@ about a property counts when it is reached on a Node or on an Edge. `reach/edges
 an Edge or a Replacement has, and `reach/aliases.rs` the Aliases. A new kind of Statement or call in
 the generator gets a line there, and a line in `against_model/text.rs`, which prints a failing case.
 
+`reach/repeats.rs` counts the repeats whose dates a later rejection would change, if a repeat used
+it. `RULES.md` works out a Contribution with only the rejections stored before it. Each count works
+out the dates that one repeat would have if it broke that rule in one way, and asks whether belief
+with those dates differs. The ways are to use a later Correction or a later Retraction of its
+source, to look at an End or a Replacement with its dates in belief, to look at when its Edge holds
+in belief, and to take a date that a later Correction marks. A case where the dates that the repeat
+has now, once stated, already change belief is not counted, because it cannot tell.
+
 Calls in any order rarely reach some rules. `aimed` in `against_model/generator.rs` has a list of
 calls for each of those. Half of the time a list about one property is about a property of an Edge
 that was first said to hold. A new rule that a small fault can break unseen gets a list there.
@@ -119,7 +127,9 @@ fewer than 100 of 2,000 reach one of these:
 - an Erasure of an Episode changes belief
 - an Erasure of an Edge changes belief about another Node or Edge
 
-It does not count what a Contribution changes, nor an Erasure of a Node.
+It does not count what a Contribution changes, nor an Erasure of a Node. Nor does it count a repeat
+whose dates a later rejection would change. Few cases have one that shows in belief: 9 of the 2,000,
+measured for #811.
 
 The rest of this page is about the model of the core on `main`.
 

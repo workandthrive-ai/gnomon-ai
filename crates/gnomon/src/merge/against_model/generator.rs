@@ -644,9 +644,9 @@ impl Look {
 pub(super) fn case() -> impl Strategy<Value = Case> {
     prop_oneof![
         4 => in_any_order(drawn_episodes(1..7, 1), about_nodes()),
-        4 => in_any_order(drawn_episodes(1..7, 1), about_edges()),
-        5 => in_any_order(alias_episodes(), about_aliases()),
-        12 => aimed(),
+        5 => in_any_order(drawn_episodes(1..7, 1), about_edges()),
+        7 => in_any_order(alias_episodes(), about_aliases()),
+        22 => aimed(),
     ]
 }
 
@@ -702,6 +702,8 @@ enum Step {
     /// A value, its start and its end.
     Contribute(&'static str, On, On),
     Correct(&'static str, On, On),
+    /// The same, of what is read there.
+    CorrectAt(Look, &'static str, On, On),
     /// Of what is read after every date.
     Retract,
     /// The side moved, and the new date.
@@ -742,6 +744,9 @@ struct Steps {
     calls: Vec<(Option<i32>, About, Step)>,
     /// What becomes of the Episode of this call after the last one.
     gone: Option<(usize, How)>,
+    /// That happens before the last call instead. The Episode of the last call
+    /// had then waited, since before the others were written.
+    gone_before_the_last: bool,
     /// The Reference time of every Episode, if the list needs one.
     reference: Option<&'static str>,
 }
@@ -757,12 +762,13 @@ fn aimed() -> impl Strategy<Value = Case> {
     use By::{TheOther, TheThird};
     use On::{Any, Around, AroundNth, Nth, Open, Read, Reference};
     use Side::{From, To};
-    use Step::{Contribute, Correct, End, MoveDate, MoveLast, Replace, Retract};
+    use Step::{Contribute, Correct, CorrectAt, End, MoveDate, MoveLast, Replace, Retract};
     let steps = |calls: Vec<(Option<i32>, Step)>| Steps {
         calls: (calls.into_iter())
             .map(|(by, step)| (by, (NODE, "p"), step))
             .collect(),
         gone: None,
+        gone_before_the_last: false,
         reference: None,
     };
     let of_any_authority = |calls: Vec<Step>| steps(calls.into_iter().map(|s| (None, s)).collect());
@@ -906,6 +912,85 @@ fn aimed() -> impl Strategy<Value = Case> {
         (Some(0), Correct("b", Open, Open)),
         (Some(0), Correct("b", Open, Around)),
     ]);
+    // A repeat takes a start, and then its source is corrected (#811). The
+    // Correction names both and is cut to the start that the repeat took.
+    let source_corrected_later = Steps {
+        reference: Some(AFTER),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Open)),
+            (Some(0), Contribute("a", Open, Open)),
+            (Some(0), CorrectAt(LAST, "b", Any, Open)),
+        ])
+    };
+    // The same with an end.
+    let end_corrected_later = Steps {
+        reference: Some(BEFORE),
+        ..steps(vec![
+            (Some(0), Contribute("a", Open, Nth(2))),
+            (Some(0), Contribute("a", Open, Open)),
+            (Some(0), Correct("b", Open, Any)),
+        ])
+    };
+    // The same with a Retraction, which the repeat ranks above.
+    let source_retracted_later = Steps {
+        reference: Some(AFTER),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Any)),
+            (Some(1), Contribute("a", Open, Open)),
+            (Some(0), Retract),
+        ])
+    };
+    // A source is retracted before the repeat and again after it, which takes
+    // that the first Retraction is itself gone by then. The second has an
+    // earlier Recorded time than that. So at a known-at before it, both reject
+    // the source, and the first leaves the repeat nothing to take.
+    let source_retracted_twice = Steps {
+        gone: Some((1, How::Retracted)),
+        gone_before_the_last: true,
+        reference: Some(AFTER),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Open)),
+            (Some(0), Retract),
+            (Some(1), Contribute("a", Open, Open)),
+            (Some(1), Contribute("a", Open, Open)),
+            (Some(0), Retract),
+        ])
+    };
+    // An End lasts until the value that is then repeated. Once the first
+    // statement of that value is rejected, the End has no end in belief, and it
+    // would hide the value where the repeat looks.
+    let end_then_corrected = Steps {
+        reference: Some(AFTER),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Open)),
+            (Some(0), Contribute("b", Nth(2), Open)),
+            (Some(0), End(Nth(1))),
+            (Some(0), Contribute("b", Open, Open)),
+            (Some(0), CorrectAt(LAST, "c", Open, Open)),
+        ])
+    };
+    let end_then_retracted = Steps {
+        reference: Some(AFTER),
+        ..steps(vec![
+            (Some(0), Contribute("a", Nth(0), Open)),
+            (Some(0), Contribute("b", Nth(2), Open)),
+            (Some(1), End(Nth(1))),
+            (Some(1), Contribute("b", Open, Open)),
+            (Some(0), Retract),
+        ])
+    };
+    // A repeat starts where another value stops, in a month. A later Correction
+    // of that value starts at the same instant, on a day. So it says nothing,
+    // and marks the day.
+    let marked_later = Steps {
+        reference: Some(AFTER),
+        ..steps(vec![
+            (Some(0), Contribute("a", Open, Open)),
+            (Some(0), Contribute("b", Open, AroundNth(1))),
+            (Some(1), Contribute("a", Open, Open)),
+            (Some(0), CorrectAt(FIRST, "c", Read, Open)),
+        ])
+    };
     // A Bound statement or a Retraction names two statements, and one of them is
     // erased. It still does what it says to the other.
     let names_an_erased_one = |last| Steps {
@@ -917,22 +1002,29 @@ fn aimed() -> impl Strategy<Value = Case> {
         ])
     };
     let of_one_property = prop_oneof![
-        3 => Just(ended_by_a_rejection),
-        8 => Just(behind_the_reading),
-        2 => Just(says_nothing),
+        4 => Just(ended_by_a_rejection),
+        13 => Just(behind_the_reading),
+        13 => Just(says_nothing),
         5 => Just(named_and_then_says_nothing),
         3 => Just(ends_that_stay),
         2 => Just(end_after_the_correction),
-        3 => Just(moves_that_leave_no_time),
+        6 => Just(moves_that_leave_no_time),
         2 => Just(goes_back),
-        2 => Just(moved_to_itself),
-        3 => Just(two_finer_ends),
-        3 => Just(moved_end_taken_back),
+        4 => Just(moved_to_itself),
+        4 => Just(two_finer_ends),
+        7 => Just(moved_end_taken_back),
         3 => Just(taken_back_past_a_start),
         2 => Just(taken_back_narrows_nothing),
         2 => Just(cut_by_the_finest),
         2 => Just(end_before_a_lower_end),
-        3 => Just(taken_back_after_a_cut),
+        12 => Just(taken_back_after_a_cut),
+        8 => Just(source_corrected_later),
+        2 => Just(end_corrected_later),
+        3 => Just(source_retracted_later),
+        3 => Just(source_retracted_twice),
+        5 => Just(end_then_corrected),
+        5 => Just(end_then_retracted),
+        7 => Just(marked_later),
         1 => Just(names_an_erased_one(MoveDate(From, Nth(1)))),
         1 => Just(names_an_erased_one(Retract)),
     ];
@@ -948,6 +1040,7 @@ fn aimed() -> impl Strategy<Value = Case> {
     let about_edges = |calls| Steps {
         calls,
         gone: None,
+        gone_before_the_last: false,
         reference: None,
     };
     // A repeat of a property leaves a lower End of its Edge out of its base, and
@@ -1089,17 +1182,76 @@ fn aimed() -> impl Strategy<Value = Case> {
         (Some(0), BY, Contribute("", Nth(1), Open)),
         (Some(0), HELD, Replace(TheOther)),
     ]);
+    // A repeat ends where a Replacement starts. Then the start of the newer Edge
+    // is retracted, so in belief the Replacement says nothing, and so is the
+    // first statement that the older Edge holds.
+    let replaced_until_a_retraction = Steps {
+        reference: Some(BEFORE),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Nth(0), Open)),
+            (Some(0), BY, Contribute("", Nth(1), Open)),
+            (Some(1), HELD, Replace(TheOther)),
+            (Some(1), HELD, Contribute("", Nth(0), Open)),
+            (Some(0), BY, Retract),
+            (Some(0), HELD, Retract),
+        ])
+    };
+    // A Replacement lasts until the older Edge holds again, and that is said
+    // again. Once the first statement of it is retracted, the Replacement has no
+    // end in belief.
+    let replaced_for_good_by_a_retraction = Steps {
+        reference: Some(AFTER),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Nth(0), Open)),
+            (Some(0), HELD, Retract),
+            (Some(0), HELD, Contribute("", Nth(2), Open)),
+            (Some(0), BY, Contribute("", Nth(1), Open)),
+            (Some(1), HELD, Replace(TheOther)),
+            (Some(1), HELD, Contribute("", Open, Open)),
+            (Some(0), HELD, Retract),
+        ])
+    };
+    // A property is said again while its Edge holds. Then that the Edge holds is
+    // retracted, and said again from an earlier date.
+    let held_until_a_retraction = Steps {
+        reference: Some(AFTER),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Any, Open)),
+            (Some(0), (EDGE, "p"), Contribute("a", Nth(1), Open)),
+            (Some(0), (EDGE, "p"), Contribute("a", Open, Open)),
+            (Some(0), HELD, Retract),
+            (Some(0), HELD, Contribute("", Nth(0), Open)),
+        ])
+    };
+    // The same for a repeat of a property, which reads only until the Edge was
+    // then replaced. Its own source is retracted too.
+    let property_until_a_retraction = Steps {
+        reference: Some(BEFORE),
+        ..about_edges(vec![
+            (Some(0), HELD, Contribute("", Nth(0), Open)),
+            (Some(0), BY, Contribute("", Nth(1), Open)),
+            (Some(1), HELD, Replace(TheOther)),
+            (Some(0), (EDGE, "p"), Contribute("a", Nth(0), Open)),
+            (Some(1), (EDGE, "p"), Contribute("a", Nth(0), Open)),
+            (Some(0), BY, Retract),
+            (Some(0), (EDGE, "p"), Retract),
+        ])
+    };
     let of_edges = prop_oneof![
+        5 => Just(property_until_a_retraction),
+        4 => Just(replaced_until_a_retraction),
+        3 => Just(replaced_for_good_by_a_retraction),
+        3 => Just(held_until_a_retraction),
         2 => Just(past_a_lower_end),
         2 => Just(past_a_lower_replacement),
-        2 => Just(start_of_one_that_says_nothing),
-        3 => Just(moved_start),
+        3 => Just(start_of_one_that_says_nothing),
+        6 => Just(moved_start),
         1 => Just(corrected_start),
         2 => Just(corrected_before),
         2 => Just(retracted_start),
-        2 => Just(holds_again),
+        4 => Just(holds_again),
         2 => Just(replaced_twice),
-        3 => Just(replaced_by_each_other),
+        4 => Just(replaced_by_each_other),
         1 => Just(start_taken_back),
         1 => Just(there_since_a_retracted_start),
         1 => Just(replaced_before_a_lower_end),
@@ -1131,34 +1283,48 @@ fn aimed() -> impl Strategy<Value = Case> {
             );
             (
                 writes.collect::<Vec<_>>(),
-                Just((steps.gone, steps.reference)),
+                Just((steps.gone, steps.gone_before_the_last, steps.reference)),
             )
         });
-    (drawn_episodes(7..8, 5), writes).prop_map(|(mut episodes, (writes, (gone, reference)))| {
-        if let Some(reference) = reference {
-            for episode in &mut episodes {
-                episode.reference = instant(reference);
+    (drawn_episodes(7..8, 5), writes).prop_map(
+        |(mut episodes, (writes, (gone, before_the_last, reference)))| {
+            if let Some(reference) = reference {
+                for episode in &mut episodes {
+                    episode.reference = instant(reference);
+                }
             }
-        }
-        for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
-            episode.authority = by.unwrap_or(episode.authority);
-        }
-        if let Some((call, how)) = gone {
-            episodes[call].gone = Some(Gone {
-                after: writes.len() - 1,
-                how,
-            });
-        }
-        Case {
-            episodes,
-            writes: writes.into_iter().map(|(_, write)| write).collect(),
-        }
-    })
+            for (episode, (by, _)) in episodes.iter_mut().zip(&writes) {
+                episode.authority = by.unwrap_or(episode.authority);
+            }
+            if before_the_last {
+                episodes[writes.len() - 1].waited = Some(Waited {
+                    ticks: ARRIVALS,
+                    writes: 1,
+                });
+            }
+            if let Some((call, how)) = gone {
+                episodes[call].gone = Some(Gone {
+                    after: writes.len() - 1 - usize::from(before_the_last),
+                    how,
+                });
+            }
+            Case {
+                episodes,
+                writes: writes.into_iter().map(|(_, write)| write).collect(),
+            }
+        },
+    )
 }
 
 /// After every date, by a caller that saw what is believed.
 const LAST: Look = Look {
     at: At::Instant(Instant::MAX),
+    saw: Saw::WhatIsBelieved,
+};
+
+/// The same before every date.
+const FIRST: Look = Look {
+    at: At::Instant(Instant::MIN),
     saw: Saw::WhatIsBelieved,
 };
 
@@ -1173,6 +1339,7 @@ impl Steps {
                 .chain(calls)
                 .collect(),
             gone: self.gone.map(|(call, how)| (call + 1, how)),
+            gone_before_the_last: self.gone_before_the_last,
             reference: self.reference,
         }
     }
@@ -1192,6 +1359,15 @@ impl Step {
                 ordered: true,
             })
         };
+        let correct = |look: BoxedStrategy<Look>, value, from, to| {
+            (look, time(from, to))
+                .prop_map(move |(look, time)| Asks::Correct {
+                    look,
+                    values: values(value),
+                    time,
+                })
+                .boxed()
+        };
         match self {
             Step::Contribute(value, from, to) => time(from, to)
                 .prop_map(move |time| Asks::Contribute {
@@ -1199,13 +1375,8 @@ impl Step {
                     time,
                 })
                 .boxed(),
-            Step::Correct(value, from, to) => (aimed_look(), time(from, to))
-                .prop_map(move |(look, time)| Asks::Correct {
-                    look,
-                    values: values(value),
-                    time,
-                })
-                .boxed(),
+            Step::Correct(value, from, to) => correct(aimed_look().boxed(), value, from, to),
+            Step::CorrectAt(look, value, from, to) => correct(Just(look).boxed(), value, from, to),
             Step::Retract => Just(Asks::Retract {
                 look: LAST,
                 properties: vec![property],

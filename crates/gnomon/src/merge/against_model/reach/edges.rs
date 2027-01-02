@@ -310,20 +310,7 @@ fn looks_past(history: &History, kind: impl Fn(&Statement) -> bool) -> bool {
             s.episode = alone;
         }
         let other = cut_to(&looks_at_all, EDGE, property, x.id, None);
-        let taken = |own: Option<Date>, taken: Option<Period>, side| {
-            own.or(Some(Date {
-                period: taken.unwrap_or(limit(side)),
-                from_reference: false,
-            }))
-        };
-        let mut as_if = history.clone();
-        for s in as_if.statements.iter_mut().filter(|s| s.id == x.id) {
-            if let Body::Contribution { from, to, .. } = &mut s.body {
-                *from = taken(*from, other.from, Side::From);
-                *to = taken(*to, other.to, Side::To);
-            }
-        }
-        changes(&as_if, EDGE) != changes(history, EDGE)
+        changes(&taking(history, x.id, &other), EDGE) != changes(history, EDGE)
     })
 }
 
