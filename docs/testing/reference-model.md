@@ -23,6 +23,9 @@ to a merge rule changes `RULES.md` first, and then both sides, each written from
   model's tests" runs them too.
 - `statement_properties.rs`, beside them, holds the property tests, which "The promises of the new
   model" describes.
+- `statement_dates.rs`, also there, checks the period that a date covers, which `mod.rs` lays out
+  for both sides. The comparison below cannot find a fault in it, because both sides would share the
+  fault. So its property test takes the calendar of the `jiff` crate as the independent source.
 - `crates/gnomon/src/merge/against_model.rs` compares the merge function with the model on random
   histories, with no database.
 

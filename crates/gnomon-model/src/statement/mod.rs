@@ -42,10 +42,10 @@
 //! | [`History`], [`Call`] | `Result<Vec<NewStatement>, Refusal>` | "What a call stores" |
 //!
 //! - A known-at of `None` reads what is believed now.
-//! - The merge function goes in a new private module of `crates/gnomon`. It may
-//!   take less than a whole History, such as one property's Statements. The
+//! - The merge function is in `crates/gnomon/src/merge`, a private module. It
+//!   may take less than a whole History, such as one property's Statements. The
 //!   version of the merge that a saved belief records (ADR-0062) is its own.
-//! - The model goes in a new module of this crate, behind
+//! - The model is in `src/statement_model.rs` of this crate, behind
 //!   `#[cfg(feature = "model")]`. It picks a winner for one property at one
 //!   instant, and builds a [`Belief`] from the instants that matter, which
 //!   "Instants that matter" in `RULES.md` lists.

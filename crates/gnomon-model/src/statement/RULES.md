@@ -356,6 +356,14 @@ rejections are those of all statements, so the repeat's base no longer reads its
 anchor, and its sides stay open. Both implementations build this as the rules say. Whether to change
 it is decided in [#811](https://github.com/workandthrive-ai/gnomon-ai/issues/811).
 
+Moving a date of a Correction can bring back the value it corrected, when the Correction's date was
+the vaguer one. Take `a` until 15 March, corrected to `b` until March. Moving the end of `b` to 10
+March names only the Correction, because 15 March does not start where March does. 15 March is not
+inside the new date, so it is no longer a finer end, and the rejection stops where 10 March starts.
+So `a` reads again from 10 until 15 March. A start does the same when it moves past the finer start
+of the corrected statement. Both implementations build this as the rules say. Whether to change it
+is decided in [#812](https://github.com/workandthrive-ai/gnomon-ai/issues/812).
+
 ## Examples
 
 All are about one property of one Node, or about `Holds`, and every Episode has the same Authority
@@ -383,6 +391,7 @@ day of 2024.
 | `a` from 10 January. It ended on 15 March, Authority 1. Correct it to `a` until March, Authority 0 | `a` from 10 January until 15 March | The End ranks above the Correction |
 | `a` from 5 March until 15 March. Correct it to `a` until March | `a` from 5 March until 15 March | The Correction's time and the first statement's have no instant in common |
 | `a` from 10 January until 15 March. `a`, no dates, Reference time 1 February. Correct it to `a` until March | `a`, open on both sides | The known limit of #811 |
+| `a` until 15 March. Correct it to `b` until March. Move the end of `b` to 10 March | `b` until 10 March, and `a` from 10 until 15 March | The known limit of #812 |
 | `a` from January. Correct it to `b`, no dates. Move the start of `b` to February | `b` from February | The Correction goes with the call, so the statement it rejects does too |
 | `a` from January. Correct it to `b`, no dates. Correct that to `c`, no dates. Move the start of `c` to February | `c` from February | The first Correction starts in January after step 4, so it goes with the call, and so does the first statement |
 | `a` from January, Authority 1. Retract it, Authority 1. `a` from January, Authority 0. Move its start to February, Authority 0 | `a` from February | The retracted statement is not named, so its Authority does not stop the Bound statement |
