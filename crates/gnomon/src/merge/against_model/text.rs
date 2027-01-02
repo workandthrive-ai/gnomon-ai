@@ -12,14 +12,28 @@ use jiff::Timestamp;
 use super::Stored;
 use super::generator::{self, stored_at};
 
+/// The time as text, or `None` within a day or so of [`Instant::MIN`] or
+/// [`Instant::MAX`], which is out of the range of [`Timestamp`].
+fn timestamp(at: Instant) -> Option<String> {
+    let time = Timestamp::from_microsecond(at.microsecond()).ok()?;
+    Some(time.to_string())
+}
+
+fn limit(at: Instant) -> String {
+    match at.microsecond() < 0 {
+        true => "the start of time".into(),
+        false => "the end of time".into(),
+    }
+}
+
 pub(super) fn time(at: Instant) -> String {
-    Timestamp::from_microsecond(at.microsecond())
-        .expect("a year in range")
-        .to_string()
+    timestamp(at).unwrap_or_else(|| limit(at))
 }
 
 fn period(period: Period) -> String {
-    let mut text = time(period.start());
+    let Some(mut text) = timestamp(period.start()) else {
+        return limit(period.start());
+    };
     match period.precision() {
         Precision::Year => text.truncate(4),
         Precision::Month => text.truncate(7),
@@ -378,5 +392,31 @@ fn a_history_prints_every_kind_of_statement_that_is_drawn() {
             format!("  7.0 {edge} replaced by Edge(EdgeId(2)). {stays}"),
             format!("  8.0 {edge} Holds: true. {stays}"),
         ]
+    );
+}
+
+/// Some callers look after every date, which is past the last time that
+/// `Timestamp` holds. Printing that must not hide why the sides differ.
+#[test]
+fn a_call_that_looks_after_every_date_is_printed() {
+    use gnomon_model::statement::{EpisodeId, NodeId};
+
+    let last = Period::containing(Instant::MAX, Precision::Day);
+    let printed = call(&Call::MoveDate {
+        place: Place::Node(NodeId(1)),
+        episode: EpisodeId(1),
+        at: Instant::MAX,
+        property: Property::Named(PropertyName("p".into())),
+        side: Side::From,
+        saw: last,
+        to: Date {
+            period: last,
+            from_reference: false,
+        },
+    });
+    assert_eq!(
+        printed,
+        "MoveDate about Node(NodeId(1)), Episode 1, at the end of time: \
+         the start of p from the end of time to the end of time"
     );
 }
