@@ -165,9 +165,10 @@ starts, and an End that is later than C.
 
 ## Readings
 
-Every reading is made from a set of statements with their dates. At the end of the work the set is
-all statements. In step 4 it is smaller, and is called a base. The rejections are always those of
-all statements, whatever the set.
+Every reading is made from a set of statements with their dates, and a set of rejections. At the
+end of the work both are those of all statements. In step 4 the set of statements is smaller, and is
+called a base. The rejections are still those of all statements, except while a Contribution is
+worked out, as "Step 4" says. "Rejected", below, means rejected by one of the set's rejections.
 
 The reading of a property at an instant is that of the highest-ranked statement of the property that
 is in the set, covers the instant and is not rejected there. It is nothing when there is no such
@@ -205,6 +206,22 @@ exact to read at each start and once before the first.
 Go through the statements in stored order. Each is worked out from its base: the earlier statements,
 with the dates they have after step 4. What a base reads at an instant, and the dates of its runs,
 are as in "Readings".
+
+**Rejections while a Contribution is worked out.** A Contribution takes dates from what was there
+when it was stored. While it is worked out, only the rejections that earlier statements make apply,
+Corrections' and Retractions' alike. This covers all of its base:
+
+- what the base reads, on an Edge `Holds` too
+- the dates of its runs, including the dates that mark where a Correction's rejection begins and
+  ends, so a later Correction marks none
+- the dates of each End and Replacement in the base. They are worked out again, as this step says,
+  with the same rejections, and so can differ from their dates in belief. This applies to the start
+  of the newer Edge of a Replacement too
+
+Only the rejections change. Steps 1 to 3 are as for belief, and so is which statements give the
+newer Edge of a Replacement its stated dates. Every other rule, and belief itself, uses the
+rejections of all statements. So an End or a Replacement still ends in belief where the reading of
+all that is left would change.
 
 **Contribution.** Its anchor is its Episode's Reference time, moved up to the start of its stated
 `from` if that is later, and then to just before the start of its stated `to` if it is not before
@@ -351,11 +368,6 @@ finer date.
 
 ## Known limits
 
-A repeat loses the dates it took from a statement when a Correction rejects that statement. The
-rejections are those of all statements, so the repeat's base no longer reads its value at the
-anchor, and its sides stay open. Both implementations build this as the rules say. Whether to change
-it is decided in [#811](https://github.com/workandthrive-ai/gnomon-ai/issues/811).
-
 Moving a date of a Correction can bring back the value it corrected, when the Correction's date was
 the vaguer one. Take `a` until 15 March, corrected to `b` until March. Moving the end of `b` to 10
 March names only the Correction, because 15 March does not start where March does. 15 March is not
@@ -390,7 +402,10 @@ day of 2024.
 | `a` from 10 January. Correct it to `a` until March. It ended on 15 March | `a` from 10 January until 15 March | The End is later than the Correction, so its date is not taken back |
 | `a` from 10 January. It ended on 15 March, Authority 1. Correct it to `a` until March, Authority 0 | `a` from 10 January until 15 March | The End ranks above the Correction |
 | `a` from 5 March until 15 March. Correct it to `a` until March | `a` from 5 March until 15 March | The Correction's time and the first statement's have no instant in common |
-| `a` from 10 January until 15 March. `a`, no dates, Reference time 1 February. Correct it to `a` until March | `a`, open on both sides | The known limit of #811 |
+| `a` from 10 January until 15 March. `a`, no dates, Reference time 1 February. Correct it to `a` until March | `a` from 10 January until March | The repeat keeps the dates it took, and the Correction takes back 15 March from both |
+| `a` from January. `b` from 1 March, a date from the Reference time. `b`, no dates, Reference time 1 May. Correct `b` to `c`, no dates | `a` from January until 1 March, and `c` from 1 March | The Correction names the repeat, which keeps its date |
+| `a` from January. `b` from May. It ended on 1 March. `b`, no dates, Reference time 1 June. Correct `b` to `c`, no dates | `a` from January until 1 March, and `c` from May | The repeat's base has the End as it was then, until May |
+| `a` from January. `b` from May. It ended on 1 March. Retract `b` | `a` from January until 1 March | In belief the End uses all rejections, so no later value ends it |
 | `a` until 15 March. Correct it to `b` until March. Move the end of `b` to 10 March | `b` until 10 March, and `a` from 10 until 15 March | The known limit of #812 |
 | `a` from January. Correct it to `b`, no dates. Move the start of `b` to February | `b` from February | The Correction goes with the call, so the statement it rejects does too |
 | `a` from January. Correct it to `b`, no dates. Correct that to `c`, no dates. Move the start of `c` to February | `c` from February | The first Correction starts in January after step 4, so it goes with the call, and so does the first statement |
