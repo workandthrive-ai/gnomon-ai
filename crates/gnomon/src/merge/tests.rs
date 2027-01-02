@@ -1,10 +1,16 @@
 //! Cases worked out by hand from `RULES.md`, most of them its own examples.
 
+mod bound;
+mod call;
+mod correction;
+mod end;
+mod retraction;
+
 use std::collections::BTreeMap;
 
 use gnomon_model::statement::{
     Belief, Body, Date, Episode, EpisodeId, History, Instant, NodeId, Period, Place, Precision,
-    Property, PropertyName, Run, Statement, StatementId, Value,
+    Property, PropertyName, Run, Side, Statement, StatementId, Value,
 };
 use jiff::Timestamp;
 
@@ -34,11 +40,23 @@ fn period(text: &str) -> Period {
     Period::containing(instant(&first), precision)
 }
 
-/// One Contribution, in an Episode of its own. The defaults are Authority 0,
-/// the property `p`, and no dates.
+/// A date at the precision it is written with, as an Episode's words state it.
+fn date(text: &str) -> Date {
+    Date {
+        period: period(text),
+        from_reference: false,
+    }
+}
+
+fn property(name: &str) -> Property {
+    Property::Named(PropertyName(name.into()))
+}
+
+/// One Statement, in an Episode of its own. The defaults are Authority 0, the
+/// property `p`, and no dates.
 struct Said {
+    kind: Kind,
     property: &'static str,
-    value: &'static str,
     from: Option<Date>,
     to: Option<Date>,
     authority: i32,
@@ -48,10 +66,44 @@ struct Said {
     place: Place,
 }
 
+/// A Statement is named by its place in the history, from 1, which is its ID.
+enum Kind {
+    Contribution(&'static str),
+    Correction(&'static str, Vec<u128>),
+    Retraction(Vec<u128>),
+    /// Its date is the `from` of [`Said`].
+    End,
+    /// Its date is the `from` of [`Said`].
+    Bound(Vec<(u128, Side)>),
+}
+
+/// A Contribution.
 fn said(value: &'static str) -> Said {
+    of_kind(Kind::Contribution(value))
+}
+
+fn corrects(named: impl Into<Vec<u128>>, value: &'static str) -> Said {
+    of_kind(Kind::Correction(value, named.into()))
+}
+
+fn retracts(named: impl Into<Vec<u128>>) -> Said {
+    of_kind(Kind::Retraction(named.into()))
+}
+
+/// An End of validity.
+fn ended(at: &str) -> Said {
+    of_kind(Kind::End).from(at)
+}
+
+/// A Bound statement.
+fn moves(named: impl Into<Vec<(u128, Side)>>, at: &str) -> Said {
+    of_kind(Kind::Bound(named.into())).from(at)
+}
+
+fn of_kind(kind: Kind) -> Said {
     Said {
+        kind,
         property: "p",
-        value,
         from: None,
         to: None,
         authority: 0,
@@ -64,10 +116,7 @@ fn said(value: &'static str) -> Said {
 
 impl Said {
     fn from(mut self, text: &str) -> Said {
-        self.from = Some(Date {
-            period: period(text),
-            from_reference: false,
-        });
+        self.from = Some(date(text));
         self
     }
 
@@ -107,15 +156,43 @@ impl Said {
     }
 
     fn to(mut self, text: &str) -> Said {
-        self.to = Some(Date {
-            period: period(text),
-            from_reference: false,
-        });
+        self.to = Some(date(text));
         self
+    }
+
+    fn body(self) -> Body {
+        let property = property(self.property);
+        let (from, to) = (self.from, self.to);
+        let at = || from.expect("an End and a Bound statement have a date");
+        match self.kind {
+            Kind::Contribution(value) => Body::Contribution {
+                property,
+                value: Value(value.into()),
+                from,
+                to,
+            },
+            Kind::Correction(value, named) => Body::Correction {
+                property,
+                value: Value(value.into()),
+                from,
+                to,
+                replaces: named.into_iter().map(StatementId).collect(),
+            },
+            Kind::Retraction(named) => Body::Retraction {
+                targets: named.into_iter().map(StatementId).collect(),
+            },
+            Kind::End => Body::End { property, at: at() },
+            Kind::Bound(named) => Body::Bound {
+                targets: (named.into_iter())
+                    .map(|(id, side)| (StatementId(id), side))
+                    .collect(),
+                at: at(),
+            },
+        }
     }
 }
 
-/// The Contributions stored in the order given. One that sets no Reference time
+/// The Statements stored in the order given. One that sets no Reference time
 /// or Recorded time gets the next day of June 2024, so both follow that order.
 fn history(said: impl IntoIterator<Item = Said>) -> History {
     let mut history = History::default();
@@ -137,12 +214,7 @@ fn history(said: impl IntoIterator<Item = Said>) -> History {
             recorded: said.recorded.unwrap_or(day),
             number: u64::from(index),
             position: 0,
-            body: Body::Contribution {
-                property: Property::Named(PropertyName(said.property.into())),
-                value: Value(said.value.into()),
-                from: said.from,
-                to: said.to,
-            },
+            body: said.body(),
         });
     }
     history
@@ -160,7 +232,7 @@ fn run(value: &str, from: Option<&str>, to: Option<&str>) -> Run {
 fn runs(history: &History, known_at: Option<&str>) -> Vec<Run> {
     belief(history, NODE, known_at.map(instant))
         .properties
-        .remove(&Property::Named(PropertyName("p".into())))
+        .remove(&property("p"))
         .unwrap_or_default()
 }
 
@@ -193,7 +265,6 @@ fn each_property_is_read_from_its_own_contributions() {
         said("a").from("2024-03"),
         said("b").from("2024-04").property("q"),
     ]);
-    let property = |name: &str| Property::Named(PropertyName(name.into()));
     assert_eq!(
         belief(&history, NODE, None).properties,
         BTreeMap::from([
