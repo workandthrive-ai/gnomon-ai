@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gnomon_model::statement::{
-    Body, Call, Corrected, Date, EpisodeId, History, Instant, NewStatement, Period, Place,
+    Body, Call, Corrected, Date, EdgeId, EpisodeId, History, Instant, NewStatement, Period, Place,
     Property, PropertyName, Refusal, Side, StatementId, Value,
 };
 
@@ -18,14 +18,11 @@ pub(crate) fn new_statements(history: &History, call: &Call) -> Result<Vec<NewSt
     if (history.episodes.get(&episode)).is_none_or(|episode| episode.retracted.is_some()) {
         return Err(Refusal::EpisodeGone);
     }
-    if let Place::Edge(_) = place {
-        unimplemented!("calls about Edges (#809)")
-    }
     let now = About::of(history, place, None);
     let bodies = match call {
         Call::Contribute {
             values, from, to, ..
-        } => contribute(values, *from, *to),
+        } => contribute(place, values, *from, *to),
         Call::Correct {
             at,
             values,
@@ -43,9 +40,9 @@ pub(crate) fn new_statements(history: &History, call: &Call) -> Result<Vec<NewSt
             ..
         } => move_date(&now.reading(property), *at, *side, *saw, *to),
         Call::End { properties, at, .. } => end(&now, properties, *at),
-        Call::AddAlias { .. } | Call::RetractAlias { .. } | Call::Replace { .. } => {
-            unimplemented!("calls about Aliases and Replacements (#809)")
-        }
+        Call::AddAlias { name, .. } => add_alias(name),
+        Call::RetractAlias { name, .. } => retract_alias(&now, name),
+        Call::Replace { older, newer, .. } => replace(&now, *older, *newer),
     }?;
     Ok(bodies
         .into_iter()
@@ -69,14 +66,21 @@ fn about(call: &Call) -> (EpisodeId, Place) {
 }
 
 fn contribute(
+    place: Place,
     values: &BTreeMap<PropertyName, Value>,
     from: Option<Date>,
     to: Option<Date>,
 ) -> Result<Vec<Body>, Refusal> {
     refuse_no_time(from, to)?;
-    let bodies = values.iter().map(|(name, value)| Body::Contribution {
-        property: Property::Named(name.clone()),
-        value: value.clone(),
+    let mut values: Vec<(Property, Value)> = (values.iter())
+        .map(|(name, value)| (Property::Named(name.clone()), value.clone()))
+        .collect();
+    if let Place::Edge(_) = place {
+        values.push((Property::Holds, Value::held()));
+    }
+    let bodies = (values.into_iter()).map(|(property, value)| Body::Contribution {
+        property,
+        value,
         from,
         to,
     });
@@ -91,9 +95,17 @@ fn correct(
     to: Option<Date>,
 ) -> Result<Vec<Body>, Refusal> {
     refuse_no_time(from, to)?;
-    let values: Vec<(Property, &Corrected)> = (values.iter())
-        .map(|(name, corrected)| (Property::Named(name.clone()), corrected))
+    let mut values: Vec<(Property, Corrected)> = (values.iter())
+        .map(|(name, corrected)| (Property::Named(name.clone()), corrected.clone()))
         .collect();
+    // On an Edge the caller also saw that it held.
+    if let Place::Edge(_) = now.place {
+        let held = Corrected {
+            saw: Some(Value::held()),
+            value: Value::held(),
+        };
+        values.push((Property::Holds, held));
+    }
     let saw = (values.iter()).map(|(property, corrected)| (property, corrected.saw.as_ref()));
     let replaces = behind_what_was_seen(now, at, saw)?;
     if values.iter().all(|(_, corrected)| corrected.saw.is_none()) {
@@ -102,7 +114,7 @@ fn correct(
     Ok((values.into_iter())
         .map(|(property, corrected)| Body::Correction {
             property,
-            value: corrected.value.clone(),
+            value: corrected.value,
             from,
             to,
             replaces: replaces.clone(),
@@ -120,6 +132,21 @@ fn retract(
     }
     let saw = saw.iter().map(|(property, value)| (property, Some(value)));
     let targets = behind_what_was_seen(now, at, saw)?;
+    Ok(vec![Body::Retraction { targets }])
+}
+
+fn add_alias(name: &str) -> Result<Vec<Body>, Refusal> {
+    if name.trim().is_empty() {
+        return Err(Refusal::Nothing);
+    }
+    Ok(vec![Body::Alias { name: name.into() }])
+}
+
+fn retract_alias(now: &About, name: &str) -> Result<Vec<Body>, Refusal> {
+    let targets = now.statements_of_alias(name);
+    if targets.is_empty() {
+        return Err(Refusal::Changed);
+    }
     Ok(vec![Body::Retraction { targets }])
 }
 
@@ -161,6 +188,19 @@ fn end(now: &About, properties: &BTreeSet<Property>, at: Date) -> Result<Vec<Bod
         at,
     });
     something(bodies.collect())
+}
+
+/// `now` is about the older Edge.
+fn replace(now: &About, older: EdgeId, newer: EdgeId) -> Result<Vec<Body>, Refusal> {
+    let of_newer = About::of(now.history, Place::Edge(newer), None).reading(&Property::Holds);
+    if older == newer
+        || now.reading(&Property::Holds).runs().is_empty()
+        || of_newer.runs().is_empty()
+        || !of_newer.has_stated_start()
+    {
+        return Err(Refusal::Nothing);
+    }
+    Ok(vec![Body::Replacement { newer }])
 }
 
 /// The statements behind the readings at `at` of these properties, each given

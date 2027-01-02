@@ -5,7 +5,7 @@ use super::super::call::new_statements;
 use super::*;
 
 /// What a call from a new Episode of Authority 0 stores.
-fn ask(
+pub(super) fn ask(
     history: &History,
     call: impl FnOnce(EpisodeId) -> Call,
 ) -> Result<Vec<NewStatement>, Refusal> {
@@ -15,7 +15,11 @@ fn ask(
 }
 
 /// The History after a call that is accepted.
-fn then(history: &History, authority: i32, call: impl FnOnce(EpisodeId) -> Call) -> History {
+pub(super) fn then(
+    history: &History,
+    authority: i32,
+    call: impl FnOnce(EpisodeId) -> Call,
+) -> History {
     let mut history = history.clone();
     let id = episode(&mut history, authority);
     let stored = new_statements(&history, &call(id)).expect("the call is accepted");
@@ -48,7 +52,7 @@ fn episode(history: &mut History, authority: i32) -> EpisodeId {
     EpisodeId(id)
 }
 
-fn contribute<const N: usize>(
+pub(super) fn contribute<const N: usize>(
     values: [(&str, &str); N],
     from: Option<&str>,
     to: Option<&str>,
@@ -66,7 +70,7 @@ fn contribute<const N: usize>(
 }
 
 /// Each property with what the caller saw and the right value.
-fn correct<const N: usize>(
+pub(super) fn correct<const N: usize>(
     at: &str,
     values: [(&str, Option<&str>, &str); N],
     from: Option<&str>,
@@ -91,7 +95,10 @@ fn correct<const N: usize>(
     }
 }
 
-fn retract<const N: usize>(at: &str, saw: [(&str, &str); N]) -> impl Fn(EpisodeId) -> Call {
+pub(super) fn retract<const N: usize>(
+    at: &str,
+    saw: [(&str, &str); N],
+) -> impl Fn(EpisodeId) -> Call {
     let at = instant(at);
     let saw = saw.map(|(name, value)| (property(name), Value(value.into())));
     move |episode| Call::Retract {
@@ -103,7 +110,7 @@ fn retract<const N: usize>(at: &str, saw: [(&str, &str); N]) -> impl Fn(EpisodeI
 }
 
 /// Moves a date of `p`.
-fn move_date(at: &str, side: Side, saw: &str, to: &str) -> impl Fn(EpisodeId) -> Call {
+pub(super) fn move_date(at: &str, side: Side, saw: &str, to: &str) -> impl Fn(EpisodeId) -> Call {
     let (at, saw, to) = (instant(at), period(saw), date(to));
     move |episode| Call::MoveDate {
         place: NODE,
@@ -116,7 +123,10 @@ fn move_date(at: &str, side: Side, saw: &str, to: &str) -> impl Fn(EpisodeId) ->
     }
 }
 
-fn end<const N: usize>(properties: [Property; N], at: &str) -> impl Fn(EpisodeId) -> Call {
+pub(super) fn end<const N: usize>(
+    properties: [Property; N],
+    at: &str,
+) -> impl Fn(EpisodeId) -> Call {
     let at = date(at);
     move |episode| Call::End {
         place: NODE,
@@ -126,11 +136,29 @@ fn end<const N: usize>(properties: [Property; N], at: &str) -> impl Fn(EpisodeId
     }
 }
 
-/// The Statements of these, about the Node.
-fn new<const N: usize>(said: [Said; N]) -> Result<Vec<NewStatement>, Refusal> {
+/// The same call about another place.
+pub(super) fn at(other: Place, call: impl Fn(EpisodeId) -> Call) -> impl Fn(EpisodeId) -> Call {
+    move |episode| {
+        let mut call = call(episode);
+        match &mut call {
+            Call::Contribute { place, .. }
+            | Call::Correct { place, .. }
+            | Call::Retract { place, .. }
+            | Call::MoveDate { place, .. }
+            | Call::End { place, .. } => *place = other,
+            Call::AddAlias { .. } | Call::RetractAlias { .. } | Call::Replace { .. } => {
+                panic!("a call about a Node or an Edge of its own")
+            }
+        }
+        call
+    }
+}
+
+/// What a call that stores these gives.
+pub(super) fn new<const N: usize>(said: [Said; N]) -> Result<Vec<NewStatement>, Refusal> {
     Ok(said
         .map(|said| NewStatement {
-            place: NODE,
+            place: said.place,
             body: said.body(),
         })
         .into())

@@ -4,13 +4,13 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use gnomon_model::statement::{Date, Instant, Period, Run, Side, StatementId, Value};
+use gnomon_model::statement::{Date, EdgeId, Instant, Period, Run, Side, StatementId, Value};
 
-use super::timeline::{Rejection, Time, Timeline, just_inside};
+use super::timeline::{Of, Rejection, Time, Timeline, just_inside};
 use super::{About, Bound, Rank};
 
 /// A statement of the property, with the dates it holds ("Step 1").
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct Said<'a> {
     pub(super) id: StatementId,
     pub(super) rank: Rank,
@@ -25,6 +25,9 @@ pub(super) enum Says<'a> {
     Correction(&'a Value, &'a BTreeSet<StatementId>),
     /// An End of validity, whose `at` is its `from`. It gives nothing.
     End,
+    /// That the Edge was replaced by this one. It is of `Holds`, gives nothing
+    /// and holds no date.
+    Replacement(EdgeId),
 }
 
 impl<'a> Said<'a> {
@@ -32,7 +35,7 @@ impl<'a> Said<'a> {
     fn value(&self) -> Option<&'a Value> {
         match self.says {
             Says::Contribution(value) | Says::Correction(value, _) => Some(value),
-            Says::End => None,
+            Says::End | Says::Replacement(_) => None,
         }
     }
 }
@@ -77,8 +80,7 @@ pub(super) struct Reading<'a> {
 
 /// A statement with what the steps made of it.
 struct Worked<'a> {
-    id: StatementId,
-    value: Option<&'a Value>,
+    said: Said<'a>,
     /// The dates after step 3.
     stated: Time,
     /// The dates after step 4, or `None` when it says nothing.
@@ -93,17 +95,30 @@ impl Worked<'_> {
 }
 
 impl<'a> Reading<'a> {
-    pub(super) fn new(mut said: Vec<Said<'a>>, about: &About) -> Self {
-        said.sort_by_key(|statement| statement.rank.stored);
+    /// The reading from every statement of the property, in stored order.
+    /// `holds` is whether the Edge holds, for a property that reads nothing
+    /// where it does not. Its statements are in the base of each statement
+    /// stored after them.
+    pub(super) fn new(said: Vec<Said<'a>>, about: &About<'a>, holds: Option<&Reading<'a>>) -> Self {
         let rejecting = Rejecting::new(&said, about);
-
-        let moved: Vec<Dates> = said.iter().map(|x| moved(x, &about.bounds)).collect();
-        let stated = narrowed(&said, &moved, &rejecting);
+        let stated = stated(&said, about, &rejecting);
 
         let rejections_of = rejecting.over(&stated);
-        let mut bases = Bases::new(&said, &stated);
+        // The anchors of the older Edge, for a Replacement of it.
+        let earliest_anchor = (said.iter().zip(&stated))
+            .filter(|(statement, _)| matches!(statement.says, Says::Contribution(_)))
+            .map(|(statement, stated)| {
+                (stated.from).map_or(statement.rank.reference, Period::start)
+            })
+            .min();
+        let mut bases = Bases::new(&said, &stated, holds);
+        let mut holds = (holds.iter().flat_map(|holds| &holds.worked)).peekable();
         let mut worked: Vec<Worked> = Vec::new();
         for (x, statement) in said.iter().enumerate() {
+            let stored = statement.rank.stored;
+            while let Some(earlier) = holds.next_if(|other| other.said.rank.stored < stored) {
+                bases.add(Of::Holds, earlier);
+            }
             let time = match statement.says {
                 Says::Contribution(value) => {
                     let base = bases.of_contribution(statement.rank.authority);
@@ -113,19 +128,25 @@ impl<'a> Reading<'a> {
                     let named = rejecting.names[x].iter().filter_map(|&y| worked[y].time);
                     cut(stated[x], named)
                 }
-                Says::End => Some(lasting(stated[x], &bases.all)),
+                Says::End => {
+                    let from = stated[x].from.expect("an End states its start");
+                    Some(lasting(from, &bases.all))
+                }
+                Says::Replacement(newer) => earliest_anchor
+                    .and_then(|anchor| first_after(anchor, about.starts_of(newer)))
+                    .map(|from| lasting(from, &bases.all)),
             };
-            let rejections = rejections_of.of(x, time.and_then(|time| time.to));
-            if let Some(time) = time {
-                bases.add(statement, time, &rejections);
-            }
-            worked.push(Worked {
-                id: statement.id,
-                value: statement.value(),
+            let statement = Worked {
+                said: *statement,
                 stated: stated[x],
                 time,
-                rejections,
-            });
+                rejections: rejections_of.of(x, time.and_then(|time| time.to)),
+            };
+            bases.add(Of::Property, &statement);
+            worked.push(statement);
+        }
+        for later in holds {
+            bases.add(Of::Holds, later);
         }
         Reading {
             worked,
@@ -148,6 +169,11 @@ impl<'a> Reading<'a> {
             .collect()
     }
 
+    /// Whether a value statement has a stated `from`, rejected or not.
+    pub(super) fn has_stated_start(&self) -> bool {
+        (self.worked.iter()).any(|x| x.said.value().is_some() && x.stated.from.is_some())
+    }
+
     /// What it reads at an instant, and the run around it.
     pub(super) fn around(&self, at: Instant) -> (Option<&'a Value>, Time) {
         self.timeline.around(at)
@@ -155,14 +181,14 @@ impl<'a> Reading<'a> {
 
     /// The statements behind the reading at an instant.
     pub(super) fn behind(&self, at: Instant) -> impl Iterator<Item = StatementId> {
-        self.worked_behind(at).map(|(x, _)| x.id)
+        self.worked_behind(at).map(|(x, _)| x.said.id)
     }
 
     /// The same, each with its dates after step 4.
     fn worked_behind(&self, at: Instant) -> impl Iterator<Item = (&Worked<'a>, Time)> {
         let (value, run) = self.around(at);
         (self.worked.iter())
-            .filter(move |x| value.is_some() && x.value == value && !x.is_rejected(at))
+            .filter(move |x| value.is_some() && x.said.value() == value && !x.is_rejected(at))
             .filter_map(|x| Some((x, x.time?)))
             .filter(move |(_, time)| time.overlaps(run))
     }
@@ -180,7 +206,7 @@ impl<'a> Reading<'a> {
         let starts_there = |date: Option<Period>| date.is_some_and(|date| date.start() == old);
         let mut sides: Vec<_> = (self.worked_behind(at))
             .filter(|(_, time)| starts_there(time.on(side)))
-            .map(|(x, time)| (x.id, side, time))
+            .map(|(x, time)| (x.said.id, side, time))
             .collect();
         // Whether each side goes with the call. What rejects a statement is
         // stored later, so the latest is worked out first.
@@ -201,7 +227,7 @@ impl<'a> Reading<'a> {
                 if moves_with_all {
                     goes[x].insert(side);
                     if stated {
-                        sides.push((statement.id, side, time));
+                        sides.push((statement.said.id, side, time));
                     }
                 }
             }
@@ -215,30 +241,34 @@ struct Bases<'a> {
     /// The base that leaves nothing out.
     all: Timeline<'a>,
     /// The base of the Contributions of each Authority that is higher than that
-    /// of some End, which their base leaves out.
+    /// of some End or Replacement, which their base leaves out.
     without_lower_ends: BTreeMap<i32, Timeline<'a>>,
 }
 
 impl<'a> Bases<'a> {
-    fn new(said: &[Said<'a>], stated: &[Time]) -> Self {
-        let corrections: Vec<Time> = (said.iter().zip(stated))
+    fn new(said: &[Said<'a>], stated: &[Time], holds: Option<&Reading<'a>>) -> Self {
+        let of_holds = (holds.iter().flat_map(|holds| &holds.worked)).map(|x| (x.said, x.stated));
+        let all: Vec<(Said, Time)> = (said.iter().copied())
+            .zip(stated.iter().copied())
+            .chain(of_holds)
+            .collect();
+        let corrections: Vec<Time> = (all.iter())
             .filter(|(statement, _)| matches!(statement.says, Says::Correction(..)))
             .map(|(_, stated)| *stated)
             .collect();
-        let authorities = |end: bool| {
-            (said.iter())
-                .filter(move |statement| matches!(statement.says, Says::End) == end)
-                .map(|statement| statement.rank.authority)
-        };
-        let without_lower_ends = match authorities(true).min() {
-            None => BTreeMap::new(),
-            Some(lowest) => authorities(false)
-                .filter(|authority| *authority > lowest)
-                .map(|authority| (authority, Timeline::new(&corrections)))
-                .collect(),
-        };
+        let base = || Timeline::new(holds.is_some(), &corrections);
+        let lowest_end = (all.iter())
+            .filter(|(statement, _)| statement.value().is_none())
+            .map(|(statement, _)| statement.rank.authority)
+            .min();
+        let without_lower_ends = (said.iter())
+            .filter(|statement| statement.value().is_some())
+            .map(|statement| statement.rank.authority)
+            .filter(|authority| lowest_end.is_some_and(|lowest| *authority > lowest))
+            .map(|authority| (authority, base()))
+            .collect();
         Bases {
-            all: Timeline::new(&corrections),
+            all: base(),
             without_lower_ends,
         }
     }
@@ -247,16 +277,18 @@ impl<'a> Bases<'a> {
         self.without_lower_ends.get(&authority).unwrap_or(&self.all)
     }
 
-    /// Adds a statement with its time after step 4.
-    fn add(&mut self, statement: &Said<'a>, time: Time, rejections: &[Rejection]) {
-        let rank = statement.rank;
+    /// Adds a statement with its time after step 4. One that says nothing is in
+    /// no base.
+    fn add(&mut self, of: Of, statement: &Worked<'a>) {
+        let Some(time) = statement.time else {
+            return;
+        };
+        let (rank, value) = (statement.said.rank, statement.said.value());
         let bases = (self.without_lower_ends.iter_mut())
-            .filter(|(authority, _)| {
-                !matches!(statement.says, Says::End) || rank.authority >= **authority
-            })
+            .filter(|(authority, _)| value.is_some() || rank.authority >= **authority)
             .map(|(_, base)| base);
         for base in bases.chain([&mut self.all]) {
-            base.add(rank, statement.value(), time, rejections);
+            base.add(of, rank, value, time, &statement.rejections);
         }
     }
 }
@@ -276,10 +308,6 @@ struct Rejecting<'s, 'a> {
 
 impl<'s, 'a> Rejecting<'s, 'a> {
     fn new(said: &'s [Said<'a>], about: &About) -> Self {
-        let retracted = |x: &Said| {
-            (about.retractions.iter())
-                .any(|retraction| retraction.targets.contains(&x.id) && retraction.rank >= x.rank)
-        };
         let index: BTreeMap<StatementId, usize> = (said.iter().enumerate())
             .map(|(x, statement)| (statement.id, x))
             .collect();
@@ -289,7 +317,7 @@ impl<'s, 'a> Rejecting<'s, 'a> {
                 Says::Correction(_, replaces) => (replaces.iter())
                     .filter_map(|id| index.get(id).copied())
                     .collect(),
-                Says::Contribution(_) | Says::End => Vec::new(),
+                Says::Contribution(_) | Says::End | Says::Replacement(_) => Vec::new(),
             })
             .collect();
         let mut corrected_by = vec![Vec::new(); said.len()];
@@ -302,7 +330,7 @@ impl<'s, 'a> Rejecting<'s, 'a> {
         }
         Rejecting {
             said,
-            retracted: said.iter().map(retracted).collect(),
+            retracted: (said.iter().map(|x| about.is_retracted(x.id, x.rank))).collect(),
             names,
             corrected_by,
             ends: (0..said.len())
@@ -380,6 +408,12 @@ impl Rejections<'_, '_, '_> {
     }
 }
 
+/// The stated time of each statement: its dates after steps 2 and 3.
+fn stated(said: &[Said], about: &About, rejecting: &Rejecting) -> Vec<Time> {
+    let moved: Vec<Dates> = said.iter().map(|x| moved(x, &about.bounds)).collect();
+    narrowed(said, &moved, rejecting)
+}
+
 /// The dates of a statement once the Bound statements that apply, highest rank
 /// first, have moved them ("Step 2").
 fn moved(statement: &Said, bounds: &[Bound]) -> Dates {
@@ -423,9 +457,9 @@ fn narrowed(said: &[Said], moved: &[Dates], rejecting: &Rejecting) -> Vec<Time> 
         .collect();
     let names = |x: usize, y: StatementId| match said[x].says {
         Says::Correction(_, replaces) => replaces.contains(&y),
-        Says::Contribution(_) | Says::End => false,
+        Says::Contribution(_) | Says::End | Says::Replacement(_) => false,
     };
-    // An End agrees with nothing, and nothing with it.
+    // An End or a Replacement agrees with nothing, and nothing with it.
     let of_one = |x: usize| {
         let time = times[x];
         let agreeing: Vec<usize> = (0..said.len())
@@ -506,15 +540,40 @@ fn cut(own: Time, named: impl Iterator<Item = Time>) -> Option<Time> {
     (!time.is_empty()).then_some(time)
 }
 
-/// The time of an End, which lasts until what its base reads at its start would
-/// have changed anyway ("Step 4").
-fn lasting(stated: Time, base: &Timeline) -> Time {
-    let from = stated.from.expect("an End states its start");
+/// The time of an End or a Replacement that starts at `from`. It lasts until
+/// what its base reads there would have changed anyway ("Step 4").
+fn lasting(from: Period, base: &Timeline) -> Time {
     let (_, run) = base.around(from.start());
     Time {
         from: Some(from),
         to: run.to,
     }
+}
+
+/// The dates at which an Edge starts for a Replacement by it: the stated `from`
+/// of each value statement of its `Holds`, leaving out rejected dates. A
+/// statement's own end is its stated one here, when it is asked what rejects it.
+pub(super) fn starts(said: Vec<Said>, about: &About) -> Vec<Period> {
+    let rejecting = Rejecting::new(&said, about);
+    let stated = stated(&said, about, &rejecting);
+    let rejections_of = rejecting.over(&stated);
+    (0..said.len())
+        .filter(|&x| said[x].value().is_some())
+        .filter_map(|x| {
+            let from = stated[x].from?;
+            let rejections = rejections_of.of(x, stated[x].to);
+            let rejected = rejections.iter().any(|by| by.time.covers(from.start()));
+            (!rejected).then_some(from)
+        })
+        .collect()
+}
+
+/// The earliest date that starts after the anchor, and the finest of several
+/// that start there.
+fn first_after(anchor: Instant, dates: Vec<Period>) -> Option<Period> {
+    (dates.into_iter())
+        .filter(|date| date.start() > anchor)
+        .min_by_key(|date| (date.start(), Reverse(date.precision())))
 }
 
 /// Whether `date` is inside `other`: it starts there and is as fine or finer.

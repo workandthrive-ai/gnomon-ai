@@ -1,5 +1,5 @@
-//! The merge function: what is believed about a Node, computed from its
-//! Statements with no database (ADR-0062).
+//! The merge function: what is believed about a Node or an Edge, computed
+//! from Statements with no database (ADR-0062).
 //!
 //! It follows `crates/gnomon-model/src/statement/RULES.md`, whose words it
 //! uses. The reference model follows the same text and checks this function, so
@@ -8,10 +8,11 @@
 //! It has two entry points: [`belief`], and [`call::new_statements`], which
 //! gives what a call stores.
 //!
-//! It covers a Node's properties so far (#809). An Edge's properties are read
-//! without asking whether it holds, a Replacement is left out as if it were not
-//! stored, and no Alias is read. A call about an Edge or an Alias panics.
+//! A property of an Edge is computed from its own Statements and those of
+//! whether the Edge holds. A Replacement also needs the Statements of whether
+//! the newer Edge holds, so both take the whole History.
 
+mod alias;
 pub(crate) mod call;
 mod property;
 mod timeline;
@@ -21,13 +22,16 @@ mod against_model;
 #[cfg(test)]
 mod tests;
 
+use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gnomon_model::statement::{
-    Belief, Body, Date, Episode, History, Instant, Place, Property, Side, Statement, StatementId,
+    Belief, Body, Date, EdgeId, Episode, History, Instant, Period, Place, Property, Side,
+    Statement, StatementId,
 };
 
+use alias::Alias;
 use property::{Dates, Reading, Said, Says};
 
 /// The version of the merge that a saved belief records, so that an upgrade can
@@ -50,18 +54,23 @@ pub(crate) fn belief(history: &History, place: Place, known_at: Option<Instant>)
         .collect();
     Belief {
         properties,
-        ..Belief::default()
+        aliases: about.aliases(),
     }
 }
 
 /// The statements that count about one place, by what they do there.
-#[derive(Default)]
 struct About<'a> {
+    history: &'a History,
+    place: Place,
+    known_at: Option<Instant>,
     /// The statements of each property, in any order.
     properties: BTreeMap<&'a Property, Vec<Said<'a>>>,
+    aliases: Vec<Alias<'a>>,
     retractions: Vec<Retraction<'a>>,
     /// The Bound statements that apply, highest rank first.
     bounds: Vec<Bound<'a>>,
+    /// Whether the Edge holds, once a property of it is read.
+    holds: OnceCell<Reading<'a>>,
 }
 
 struct Retraction<'a> {
@@ -77,7 +86,16 @@ struct Bound<'a> {
 
 impl<'a> About<'a> {
     fn of(history: &'a History, place: Place, known_at: Option<Instant>) -> Self {
-        let mut about = About::default();
+        let mut about = About {
+            history,
+            place,
+            known_at,
+            properties: BTreeMap::new(),
+            aliases: Vec::new(),
+            retractions: Vec::new(),
+            bounds: Vec::new(),
+            holds: OnceCell::new(),
+        };
         for statement in &history.statements {
             let Some(episode) = history.episodes.get(&statement.episode) else {
                 continue;
@@ -153,7 +171,19 @@ impl<'a> About<'a> {
                 });
                 return;
             }
-            Body::Alias { .. } | Body::Replacement { .. } => return,
+            Body::Alias { name } => {
+                self.aliases.push(Alias {
+                    id: statement.id,
+                    rank,
+                    name,
+                });
+                return;
+            }
+            Body::Replacement { newer } => (
+                &Property::Holds,
+                Says::Replacement(*newer),
+                Dates::default(),
+            ),
         };
         self.properties.entry(property).or_default().push(Said {
             id: statement.id,
@@ -163,10 +193,37 @@ impl<'a> About<'a> {
         });
     }
 
+    /// Whether a Retraction rejects the statement, which it does only when the
+    /// statement does not rank above it ("Rejections").
+    fn is_retracted(&self, id: StatementId, rank: Rank) -> bool {
+        (self.retractions.iter())
+            .any(|retraction| retraction.targets.contains(&id) && retraction.rank >= rank)
+    }
+
     /// What one property reads. One that nothing was said of reads nothing.
     fn reading(&self, property: &Property) -> Reading<'a> {
-        let said = self.properties.get(property).cloned().unwrap_or_default();
-        Reading::new(said, self)
+        let holds = match (self.place, property) {
+            (Place::Edge(_), Property::Named(_)) => Some(
+                self.holds
+                    .get_or_init(|| Reading::new(self.said(&Property::Holds), self, None)),
+            ),
+            _ => None,
+        };
+        Reading::new(self.said(property), self, holds)
+    }
+
+    /// The dates at which another Edge starts, for a Replacement by it. They
+    /// need none of its step 4, so two Edges can replace each other.
+    fn starts_of(&self, newer: EdgeId) -> Vec<Period> {
+        let newer = About::of(self.history, Place::Edge(newer), self.known_at);
+        property::starts(newer.said(&Property::Holds), &newer)
+    }
+
+    /// The statements of a property, in stored order.
+    fn said(&self, property: &Property) -> Vec<Said<'a>> {
+        let mut said = self.properties.get(property).cloned().unwrap_or_default();
+        said.sort_by_key(|statement| statement.rank.stored);
+        said
     }
 }
 

@@ -1,6 +1,6 @@
 //! What one property reads at every instant, from the statements added so far.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gnomon_model::statement::{Instant, Period, Side, Value};
 
@@ -84,13 +84,21 @@ pub(super) struct Rejection {
     pub(super) stops_at_end: Option<Period>,
 }
 
-/// One property over all of Valid time, cut into stretches with one statement
-/// on top of each.
+/// What a statement is of, in the timeline of a property.
+#[derive(Clone, Copy)]
+pub(super) enum Of {
+    /// The property itself.
+    Property,
+    /// Whether the Edge holds, where the property is another one of an Edge.
+    Holds,
+}
+
+/// One property over all of Valid time. On an Edge, a property other than
+/// whether it holds reads nothing where the Edge does not hold.
 pub(super) struct Timeline<'a> {
-    /// The highest-ranked statement that is not rejected, and its value, from
-    /// each instant on, up to the next one in the map. The key `None` is before
-    /// every instant, and sorts before them.
-    stretches: BTreeMap<Option<Instant>, Option<(Rank, Option<&'a Value>)>>,
+    property: Stretches<'a>,
+    /// Whether the Edge holds, or `None` when the reading does not depend on it.
+    holds: Option<Stretches<'a>>,
     /// The finest date that starts something at each instant.
     starts: Finest,
     /// The finest date that ends something at each instant.
@@ -99,12 +107,13 @@ pub(super) struct Timeline<'a> {
 
 impl<'a> Timeline<'a> {
     /// A property with no statement added yet, and the stated times of all its
-    /// Corrections. Each marks where a rejection begins and ends, whatever
-    /// becomes of the Correction, so its start can end a run and its end can
-    /// start one.
-    pub(super) fn new(corrections: &[Time]) -> Self {
+    /// Corrections, with those of `Holds` when it depends on that. Each marks
+    /// where a rejection begins and ends, whatever becomes of the Correction,
+    /// so its start can end a run and its end can start one.
+    pub(super) fn new(depends_on_holds: bool, corrections: &[Time]) -> Self {
         let mut timeline = Timeline {
-            stretches: BTreeMap::from([(None, None)]),
+            property: Stretches::default(),
+            holds: depends_on_holds.then(Stretches::default),
             starts: Finest::default(),
             ends: Finest::default(),
         };
@@ -118,52 +127,48 @@ impl<'a> Timeline<'a> {
     /// Adds a statement with the value it gives, if any, and what rejects it.
     pub(super) fn add(
         &mut self,
+        of: Of,
         rank: Rank,
         value: Option<&'a Value>,
         time: Time,
         rejections: &[Rejection],
     ) {
-        let rejected = |at| rejections.iter().any(|by| by.time.covers_from(at));
-        let holds = |side, date: &Period| !rejected(Some(just_inside(side, date.start())));
+        let counts = |side, date: &Period| {
+            let at = Some(just_inside(side, date.start()));
+            !is_rejected(rejections, at)
+        };
         self.starts
-            .extend(time.from.filter(|date| holds(Side::From, date)));
+            .extend(time.from.filter(|date| counts(Side::From, date)));
         self.ends
-            .extend(time.to.filter(|date| holds(Side::To, date)));
+            .extend(time.to.filter(|date| counts(Side::To, date)));
         self.starts
             .extend(rejections.iter().filter_map(|by| by.stops_at_end));
-        if time.is_empty() {
-            return;
+        match of {
+            Of::Property => &mut self.property,
+            Of::Holds => (self.holds.as_mut()).expect("the reading depends on whether it holds"),
         }
-        for time in rejections.iter().map(|by| by.time).chain([time]) {
-            for date in [time.from, time.to].into_iter().flatten() {
-                self.cut(date.start());
-            }
-        }
-        let from = time.from.map(Period::start);
-        for (start, on_top) in self.stretches.range_mut(from..) {
-            if !time.covers_from(*start) {
-                break;
-            }
-            if !rejected(*start) && on_top.is_none_or(|(highest, _)| rank > highest) {
-                *on_top = Some((rank, value));
-            }
-        }
+        .add(rank, value, time, rejections);
     }
 
-    /// Makes a stretch start at `at`.
-    fn cut(&mut self, at: Instant) {
-        let before = self.stretches.range(..=Some(at)).next_back();
-        let on_top = before.and_then(|(_, on_top)| *on_top);
-        self.stretches.entry(Some(at)).or_insert(on_top);
+    /// What it reads from `at` on, until a stretch ends.
+    fn read(&self, at: Option<Instant>) -> Option<&'a Value> {
+        match &self.holds {
+            Some(holds) if holds.read(at).is_none() => None,
+            _ => self.property.read(at),
+        }
     }
 
     /// Every run, earliest first, those that read nothing included.
     pub(super) fn runs(&self) -> Vec<(Option<&'a Value>, Time)> {
+        let starts: BTreeSet<Option<Instant>> = ([&self.property].into_iter())
+            .chain(&self.holds)
+            .flat_map(|stretches| stretches.0.keys().copied())
+            .collect();
         let mut changes: Vec<(Option<&'a Value>, Option<Instant>)> = Vec::new();
-        for (start, on_top) in &self.stretches {
-            let value = on_top.and_then(|(_, value)| value);
+        for start in starts {
+            let value = self.read(start);
             if changes.last().is_none_or(|(before, _)| *before != value) {
-                changes.push((value, *start));
+                changes.push((value, start));
             }
         }
         let ends = changes.iter().skip(1).map(|(_, start)| *start);
@@ -192,6 +197,61 @@ impl<'a> Timeline<'a> {
             from: from.map(|at| date(at, &self.starts, &self.ends)),
             to: to.map(|at| date(at, &self.ends, &self.starts)),
         }
+    }
+}
+
+fn is_rejected(rejections: &[Rejection], at: Option<Instant>) -> bool {
+    rejections.iter().any(|by| by.time.covers_from(at))
+}
+
+/// All of Valid time, cut into stretches with one statement on top of each.
+///
+/// It has the highest-ranked statement that is not rejected, and its value,
+/// from each instant on, up to the next one in the map. The key `None` is
+/// before every instant, and sorts before them.
+struct Stretches<'a>(BTreeMap<Option<Instant>, Option<(Rank, Option<&'a Value>)>>);
+
+impl Default for Stretches<'_> {
+    fn default() -> Self {
+        Stretches(BTreeMap::from([(None, None)]))
+    }
+}
+
+impl<'a> Stretches<'a> {
+    fn add(&mut self, rank: Rank, value: Option<&'a Value>, time: Time, rejections: &[Rejection]) {
+        if time.is_empty() {
+            return;
+        }
+        for time in rejections.iter().map(|by| by.time).chain([time]) {
+            for date in [time.from, time.to].into_iter().flatten() {
+                self.cut(date.start());
+            }
+        }
+        let from = time.from.map(Period::start);
+        for (start, on_top) in self.0.range_mut(from..) {
+            if !time.covers_from(*start) {
+                break;
+            }
+            if !is_rejected(rejections, *start) && on_top.is_none_or(|(highest, _)| rank > highest)
+            {
+                *on_top = Some((rank, value));
+            }
+        }
+    }
+
+    /// Makes a stretch start at `at`.
+    fn cut(&mut self, at: Instant) {
+        let on_top = self.on_top(Some(at));
+        self.0.entry(Some(at)).or_insert(on_top);
+    }
+
+    fn on_top(&self, at: Option<Instant>) -> Option<(Rank, Option<&'a Value>)> {
+        let stretch = self.0.range(..=at).next_back();
+        stretch.and_then(|(_, on_top)| *on_top)
+    }
+
+    fn read(&self, at: Option<Instant>) -> Option<&'a Value> {
+        self.on_top(at).and_then(|(_, value)| value)
     }
 }
 

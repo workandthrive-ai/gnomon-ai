@@ -1,22 +1,28 @@
 //! Cases worked out by hand from `RULES.md`, most of them its own examples.
 
+mod alias;
 mod bound;
 mod call;
 mod correction;
+mod edge;
 mod end;
+mod replacement;
 mod retraction;
 
 use std::collections::BTreeMap;
 
 use gnomon_model::statement::{
-    Belief, Body, Date, Episode, EpisodeId, History, Instant, NodeId, Period, Place, Precision,
-    Property, PropertyName, Run, Side, Statement, StatementId, Value,
+    Belief, Body, Date, EdgeId, Episode, EpisodeId, History, Instant, NodeId, Period, Place,
+    Precision, Property, PropertyName, Run, Side, Statement, StatementId, Value,
 };
 use jiff::Timestamp;
 
 use super::belief;
 
 const NODE: Place = Place::Node(NodeId(1));
+const EDGE: Place = Place::Edge(EdgeId(1));
+/// The Edge that replaces [`EDGE`] in the cases that have a Replacement.
+const NEWER: Place = Place::Edge(EdgeId(2));
 
 /// An instant, from a day such as `2024-03-15` or a whole timestamp.
 fn instant(text: &str) -> Instant {
@@ -56,7 +62,7 @@ fn property(name: &str) -> Property {
 /// property `p`, and no dates.
 struct Said {
     kind: Kind,
-    property: &'static str,
+    property: Property,
     from: Option<Date>,
     to: Option<Date>,
     authority: i32,
@@ -75,6 +81,8 @@ enum Kind {
     End,
     /// Its date is the `from` of [`Said`].
     Bound(Vec<(u128, Side)>),
+    Alias(&'static str),
+    Replacement(EdgeId),
 }
 
 /// A Contribution.
@@ -100,10 +108,24 @@ fn moves(named: impl Into<Vec<(u128, Side)>>, at: &str) -> Said {
     of_kind(Kind::Bound(named.into())).from(at)
 }
 
+fn named(name: &'static str) -> Said {
+    of_kind(Kind::Alias(name))
+}
+
+/// That an Edge holds, over the dates added to it.
+fn held() -> Said {
+    said("true").holds()
+}
+
+/// That [`NEWER`] replaced [`EDGE`].
+fn replaced() -> Said {
+    of_kind(Kind::Replacement(EdgeId(2))).about(EDGE)
+}
+
 fn of_kind(kind: Kind) -> Said {
     Said {
         kind,
-        property: "p",
+        property: property("p"),
         from: None,
         to: None,
         authority: 0,
@@ -128,8 +150,19 @@ impl Said {
         self
     }
 
-    fn property(self, property: &'static str) -> Said {
-        Said { property, ..self }
+    fn property(self, name: &str) -> Said {
+        Said {
+            property: property(name),
+            ..self
+        }
+    }
+
+    /// Makes it one of whether an Edge holds.
+    fn holds(self) -> Said {
+        Said {
+            property: Property::Holds,
+            ..self
+        }
     }
 
     fn authority(self, authority: i32) -> Said {
@@ -161,7 +194,7 @@ impl Said {
     }
 
     fn body(self) -> Body {
-        let property = property(self.property);
+        let property = self.property;
         let (from, to) = (self.from, self.to);
         let at = || from.expect("an End and a Bound statement have a date");
         match self.kind {
@@ -188,6 +221,8 @@ impl Said {
                     .collect(),
                 at: at(),
             },
+            Kind::Alias(name) => Body::Alias { name: name.into() },
+            Kind::Replacement(newer) => Body::Replacement { newer },
         }
     }
 }
