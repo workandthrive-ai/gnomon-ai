@@ -409,6 +409,21 @@ fn moving_a_date_names_both_statements_that_meet_there() {
 }
 
 #[test]
+fn moving_an_end_moves_the_start_of_the_next_value() {
+    // `a` states no end. It reads until March only because `b` starts there.
+    let history = history([said("a").from("2024-01"), said("b").from("2024-03")]);
+    let call = move_date("2024-02-01", To, "2024-03", "2024-04");
+    assert_eq!(ask(&history, &call), new([moves([(2, From)], "2024-04")]));
+    assert_eq!(
+        runs(&then(&history, 0, call), None),
+        [
+            run("a", Some("2024-01"), Some("2024-04")),
+            run("b", Some("2024-04"), None),
+        ]
+    );
+}
+
+#[test]
 fn moving_the_date_a_value_ended_moves_the_end_of_validity() {
     let history = history([said("a").from("2024-01"), ended("2024-03-15")]);
     let call = move_date("2024-02-01", To, "2024-03-15", "2024-04-02");
@@ -474,6 +489,32 @@ fn a_corrected_statement_moves_with_its_correction() {
     assert_eq!(
         runs(&then(&again, 0, &call), None),
         [run("c", Some("2024-02"), None)]
+    );
+}
+
+#[test]
+fn a_statement_behind_the_reading_moves_even_if_a_correction_that_stays_rejects_its_date() {
+    // The Correction rejects the second statement in March and not in June. If
+    // that statement stayed, `a` would read from April, where the rejection
+    // stops, and not from May.
+    let history = history([
+        said("a").from("2024-01-10").to("2024-03-01"),
+        said("a").from("2024-03-01"),
+        corrects([1, 2], "b").from("2024-02-01").to("2024-04-01"),
+        said("a").from("2024-03-01"),
+    ]);
+    let call = move_date("2024-06-01", From, "2024-03-01", "2024-05-01");
+    assert_eq!(
+        ask(&history, &call),
+        new([moves([(2, From), (4, From)], "2024-05-01")])
+    );
+    assert_eq!(
+        runs(&then(&history, 0, call), None),
+        [
+            run("a", Some("2024-01-10"), Some("2024-02-01")),
+            run("b", Some("2024-02-01"), Some("2024-04-01")),
+            run("a", Some("2024-05-01"), None),
+        ]
     );
 }
 
